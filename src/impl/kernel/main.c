@@ -1,10 +1,13 @@
 #include "boot_info.h"
 #include "drives.h"
+#include "e1000.h"
 #include "installer.h"
 #include "interrupts.h"
 #include "keyboard.h"
+#include "net.h"
 #include "print.h"
 #include "shell.h"
+#include "timer.h"
 
 // Find the disk Folf-OS was installed to, or use memory if it isn't readable.
 static struct Drive* find_installed_drive() {
@@ -49,7 +52,11 @@ void kernel_main(uint64_t boot_info_address) {
     boot_info_init(boot_info_address);
     interrupts_init();
     keyboard_init();
+    timer_init();
+    interrupts_enable();
     drives_init();
+    net_init(e1000_find());
+    keyboard_set_idle(net_poll); // answer the network while waiting for keys
 
     struct Drive* start = drives_get(0);
     if (boot_info_has_option("installed")) {

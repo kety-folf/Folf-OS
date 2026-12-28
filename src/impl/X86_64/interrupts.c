@@ -85,6 +85,10 @@ void interrupts_set_irq_handler(uint8_t irq, InterruptHandler handler) {
     }
 }
 
+void interrupts_enable() {
+    __asm__ volatile ("sti");
+}
+
 void interrupts_end_irq(uint8_t irq) {
     if (irq >= 8) {
         port_write(PIC2_COMMAND, PIC_END_OF_INTERRUPT);

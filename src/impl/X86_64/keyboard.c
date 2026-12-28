@@ -25,6 +25,8 @@ static volatile char key_buffer[BUFFER_SIZE];
 static volatile size_t read_index = 0;
 static volatile size_t write_index = 0;
 
+static void (*idle_function)() = NULL;
+
 static bool left_shift = false;
 static bool right_shift = false;
 static bool caps_lock = false;
@@ -109,7 +111,16 @@ void keyboard_init() {
     interrupts_set_irq_handler(KEYBOARD_IRQ, keyboard_irq);
 }
 
+void keyboard_set_idle(void (*idle)()) {
+    idle_function = idle;
+}
+
 char keyboard_read_char() {
+    while (idle_function != NULL && read_index == write_index) {
+        idle_function();
+        __asm__ volatile ("hlt"); // the timer wakes this up every millisecond
+    }
+
     // Interrupts are off while checking the buffer, so a key cannot arrive
     // between the check and the hlt. sti only takes effect after the next
     // instruction, so "sti; hlt" always wakes up for that key.

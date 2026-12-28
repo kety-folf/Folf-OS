@@ -12,17 +12,17 @@ this needs Linux (WSL works) or the Docker image in `buildenv`. On Debian or Ubu
 sudo apt install gcc make nasm grub-pc-bin grub-common xorriso mtools
 ```
 
-boot `dist/x86_64/kernel.iso` in a virtual machine (use an IDE disk), then choose to run
+boot `dist/x86_64/kernel.iso` in a virtual machine (use an IDE disk and an Intel e1000 network card), then choose to run
 portable or install. **Installing erases the whole disk.**
 
-to test the file system on your computer run
+to test the file system and network code on your computer run
 ```
 make test
 ```
 
 type `help` in the OS for a list of commands. When running portable, files on `ram:` are lost at shutdown,
 copy them to another drive to keep them (`cp notes.txt hd0:`).
-More in [docs/files-and-installer.md](docs/files-and-installer.md)
+More in [docs/files-and-installer.md](docs/files-and-installer.md) and [docs/networking.md](docs/networking.md)
 
 made from following this repo 
 https://github.com/davidcallanan/os-series

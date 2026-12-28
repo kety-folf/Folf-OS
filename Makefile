@@ -37,9 +37,13 @@ build-x86_64: $(kernel_object_files) $(x86_64_object_files)
 	grub-mkimage -O i386-pc -d $(GRUB) -p "(,msdos1)/boot/grub" -c src/targets/x86_64/installed.cfg -o $(ISO)/boot/install/core.img biosdisk part_msdos fat multiboot2 boot && \
 	grub-mkrescue -d $(GRUB) -o dist/x86_64/kernel.iso $(ISO)
 
-# Test the file system on this computer, without booting
+# Test the file system and network code on this computer, without booting
+TEST_CC := gcc -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover -I src/intf
+
 .PHONY: test
 test:
 	mkdir -p build/tests && \
-	gcc -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover -I src/intf tests/fat_test.c src/impl/kernel/fat.c src/impl/kernel/names.c -o build/tests/fat_test && \
-	build/tests/fat_test
+	$(TEST_CC) tests/fat_test.c src/impl/kernel/fat.c src/impl/kernel/names.c -o build/tests/fat_test && \
+	$(TEST_CC) tests/net_test.c src/impl/kernel/net.c src/impl/kernel/dhcp.c src/impl/kernel/dns.c src/impl/kernel/names.c -o build/tests/net_test && \
+	build/tests/fat_test && \
+	build/tests/net_test

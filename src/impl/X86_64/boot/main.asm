@@ -66,9 +66,16 @@ setup_page_tables:
 	or eax, 0b11 ; present, writable
 	mov [page_table_l4], eax
 	
+	; four level 2 tables, each covering 1 GiB
 	mov eax, page_table_l2
 	or eax, 0b11 ; present, writable
 	mov [page_table_l3], eax
+	add eax, 4096
+	mov [page_table_l3 + 8], eax
+	add eax, 4096
+	mov [page_table_l3 + 16], eax
+	add eax, 4096
+	mov [page_table_l3 + 24], eax
 
 	mov ecx, 0 ; counter
 .loop:
@@ -76,10 +83,14 @@ setup_page_tables:
 	mov eax, 0x200000 ; 2MiB
 	mul ecx
 	or eax, 0b10000011 ; present, writable, huge page
+	cmp ecx, 512 * 3
+	jb .save
+	or eax, 0b11000 ; devices are in the last GiB, so don't cache it
+.save:
 	mov [page_table_l2 + ecx * 8], eax
 
 	inc ecx ; increment counter
-	cmp ecx, 512 ; checks if the whole table is mapped
+	cmp ecx, 512 * 4 ; checks if all four tables (4 GiB) are mapped
 	jne .loop ; if not, continue
 
 	ret
@@ -122,7 +133,7 @@ page_table_l4:
 page_table_l3:
 	resb 4096
 page_table_l2:
-	resb 4096
+	resb 4096 * 4
 stack_bottom:
 	resb 4096 * 4
 stack_top:

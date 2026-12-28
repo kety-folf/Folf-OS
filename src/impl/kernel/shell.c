@@ -2,6 +2,7 @@
 #include "drives.h"
 #include "input.h"
 #include "keyboard.h"
+#include "network_commands.h"
 #include "power.h"
 #include "print.h"
 #include "string.h"
@@ -495,6 +496,9 @@ static const struct Command commands[] = {
     { "cp", "<file> <to>", "copy a file to a folder or drive", 2, command_cp },
     { "mv", "<file> <to>", "move a file to a folder or drive", 2, command_mv },
     { "drives", "", "list drives", 0, command_drives },
+    { "net", "", "show network settings", 0, command_net },
+    { "ping", "<address>", "check a computer answers, like github.com", 1, command_ping },
+    { "hardware", "", "list PCI devices", 0, command_hardware },
     { "clear", "", "clear the screen", 0, command_clear },
     { "reboot", "", "restart the computer", 0, command_reboot },
 };
@@ -506,7 +510,7 @@ static void command_help(char* unused1, char* unused2) {
 
     for (size_t i = 0; i < NUM_COMMANDS; i++) {
         print_str(commands[i].name);
-        print_padding(strlen(commands[i].name), 8);
+        print_padding(strlen(commands[i].name), 10);
         print_str(commands[i].usage);
         print_padding(strlen(commands[i].usage), 16);
         print_str(commands[i].description);

@@ -7,8 +7,8 @@
 #define TAG_OPTIONS 1
 #define TAG_FILE 3
 
-// setup_page_tables in main.asm makes the first 1 GB usable
-#define MEMORY_LIMIT 0x40000000
+// setup_page_tables in main.asm makes the first 4 GB usable
+#define MEMORY_LIMIT 0x100000000
 
 struct Tag {
     uint32_t type;
@@ -68,7 +68,7 @@ bool boot_info_find_file(const char* name, struct BootFile* file) {
     for (const struct Tag* tag = next_tag(NULL); tag != NULL; tag = next_tag(tag)) {
         const struct FileTag* found = (const struct FileTag*) tag;
 
-        if (tag->type == TAG_FILE && strcmp(found->name, name) == 0 && found->end > found->start && found->end <= MEMORY_LIMIT) {
+        if (tag->type == TAG_FILE && strcmp(found->name, name) == 0 && found->end > found->start) {
             file->data = (const uint8_t*) (uint64_t) found->start;
             file->size = found->end - found->start;
             return true;
