@@ -8,6 +8,8 @@
 #define TAG_FILE 3
 #define TAG_MEMORY 6
 #define TAG_SECTIONS 9
+#define TAG_ACPI_OLD 14
+#define TAG_ACPI_NEW 15
 
 #define MEMORY_IS_RAM 1
 #define SECTION_SYMBOLS 2
@@ -252,4 +254,13 @@ bool boot_info_next_program(uint32_t* index, const char** name, struct BootFile*
     }
 
     return false;
+}
+
+const void* boot_info_acpi() {
+    const struct Tag* tag = find_tag(TAG_ACPI_NEW);
+
+    if (tag == NULL) {
+        tag = find_tag(TAG_ACPI_OLD);
+    }
+    return tag != NULL ? tag + 1 : NULL;
 }

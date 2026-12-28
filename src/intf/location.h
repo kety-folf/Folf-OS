@@ -13,8 +13,8 @@ struct Location {
     char path[PATH_SIZE];
 };
 
-// The folder that the user is in.
-extern struct Location location_current;
+// The folder that the current task is in.
+struct Location* location_current();
 
 // Turn what was typed ("notes.txt", "../a", "hd0:/games") into a location.
 // Returns what is wrong with it, or NULL if it is fine.

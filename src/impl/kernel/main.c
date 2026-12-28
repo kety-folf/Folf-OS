@@ -15,10 +15,13 @@
 #include "permissions.h"
 #include "power.h"
 #include "print.h"
+#include "processors.h"
 #include "program.h"
 #include "shell.h"
 #include "string.h"
+#include "tasks.h"
 #include "timer.h"
+#include "user_memory.h"
 #include "user_mode.h"
 
 // Does this drive have the same ID file that GRUB gave us?
@@ -77,6 +80,12 @@ static void run_installed() {
     }
 }
 
+// Things to do while waiting for keys
+static void idle() {
+    net_poll(); // answer the network
+    shell_idle();
+}
+
 // Find out which memory is free.
 static void find_memory() {
     pages_init();
@@ -121,14 +130,17 @@ void kernel_main(uint64_t boot_info_address) {
     interrupts_init();
     crash_init();
     user_mode_init();
+    user_memory_init_processor();
     paging_protect_kernel();
     find_memory();
+    tasks_init();
     keyboard_init();
     timer_init();
     interrupts_enable();
+    processors_start();
     drives_init();
     net_init(e1000_find());
-    keyboard_set_idle(net_poll); // answer the network while waiting for keys
+    keyboard_set_idle(idle);
 
     if (boot_info_has_option("installed")) {
         run_installed();

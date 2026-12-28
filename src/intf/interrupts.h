@@ -29,8 +29,17 @@ void interrupts_set_exception_handler(uint8_t exception, uint64_t address, bool 
 // Set the handler for "int 0x80", the only one programs can use themselves.
 void interrupts_set_system_call_handler(uint64_t address);
 
+// For processors after the first: use the same handlers.
+void interrupts_init_processor();
+
+// Set the handler for an interrupt that a processor gives to itself.
+void interrupts_set_processor_handler(uint8_t vector, InterruptHandler handler);
+
 // Let interrupts happen, once the handlers are ready.
 void interrupts_enable();
+
+// Stop them for a moment. Returns whether they were on.
+bool interrupts_disable();
 
 // Every IRQ handler must call this when it is done.
 void interrupts_end_irq(uint8_t irq);

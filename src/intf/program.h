@@ -1,8 +1,8 @@
 #pragma once
 
-#include "cpu_state.h"
 #include "fat.h"
 #include "location.h"
+#include "tasks.h"
 
 #define MAX_ARGUMENTS 16
 
@@ -13,16 +13,41 @@ enum FatResult program_copy_all(struct FatVolume* volume);
 // something in this folder or in /programs. False if there isn't one.
 bool program_find(const char* name, struct Location* location);
 
-// Run a program until it ends. The first argument is its name.
-void program_run(const struct Location* location, int argc, char** argv);
+enum Ending {
+    ENDED,
+    STOPPED,
+    CRASHED,
+};
 
-// Stop the program that is running.
+// Start a program. The first argument is its name. If it can't start, this says
+// why and returns NULL.
+struct Task* program_start(const struct Location* location, int argc, char** argv);
+
+// ---- For the shell ----
+
+// Bring a program to the foreground, until it ends or Ctrl+Z is pressed.
+void program_wait(struct Task* task);
+
+void program_print_background(const struct Task* task);
+
+// Tell the user about programs in the background that have ended.
+void program_report_ended();
+bool program_has_ended(); // is there anything to report?
+
+void program_stop_task(struct Task* task);
+void program_stop_all();
+
+// Shell commands. They get the words typed after the name, or NULL.
+void command_tasks(char* unused1, char* unused2);
+void command_stop(char* number, char* unused);
+void command_fg(char* number, char* unused);
+
+// ---- For the program itself ----
+
+// End the current task's program.
 __attribute__((noreturn)) void program_exit(int code);
-__attribute__((noreturn)) void program_stop(); // because of Ctrl+C
+__attribute__((noreturn)) void program_stop();
 __attribute__((noreturn)) void program_crashed();
-
-// The name of the program that is running.
-const char* program_name();
 
 // Give the program more memory. Returns its address, or 0 if there is none.
 uint64_t program_grow(uint64_t size);

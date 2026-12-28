@@ -36,6 +36,25 @@ static uint64_t* get_page(uint64_t address) {
     return &table[address / PAGE_SIZE % 512];
 }
 
+// Make the CPU forget the old pages.
+static void reload_pages() {
+    uint64_t cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+    __asm__ volatile ("mov %0, %%cr3" : : "r"(cr3) : "memory");
+}
+
+void paging_forbid_page(uint64_t address) {
+    *get_page(address) = 0;
+    reload_pages();
+}
+
+void paging_init_processor() {
+    // Without this setting, the kernel may write to read-only pages.
+    uint64_t cr0;
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
+    __asm__ volatile ("mov %0, %%cr0" : : "r"(cr0 | 1 << 16));
+}
+
 void paging_protect_kernel() {
     *get_page(0) = 0;
     *get_page((uint64_t) stack_guard) = 0;
@@ -44,13 +63,6 @@ void paging_protect_kernel() {
         *get_page(address) &= ~(uint64_t) PAGE_WRITABLE;
     }
 
-    // Without this setting, the kernel may write to read-only pages.
-    uint64_t cr0;
-    __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
-    __asm__ volatile ("mov %0, %%cr0" : : "r"(cr0 | 1 << 16));
-
-    // make the CPU forget the old pages
-    uint64_t cr3;
-    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
-    __asm__ volatile ("mov %0, %%cr3" : : "r"(cr3) : "memory");
+    paging_init_processor();
+    reload_pages();
 }

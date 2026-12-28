@@ -1,5 +1,6 @@
 #include "print.h"
 #include "port.h"
+#include "tasks.h"
 
 const static size_t NUM_COLS = 80;
 const static size_t NUM_ROWS = 25;
@@ -12,12 +13,17 @@ struct Char {
 struct Char* buffer = (struct Char*) 0xb8000;
 size_t col = 0;
 size_t row = 0;
-uint8_t color = PRINT_COLOR_WHITE | PRINT_COLOR_BLACK << 4;
+static uint8_t first_color = PRINT_COLOR_WHITE | PRINT_COLOR_BLACK << 4;
+
+// Every task has its own color.
+static uint8_t* get_color() {
+    return tasks_current() != NULL ? &tasks_current()->color : &first_color;
+}
 
 void clear_row(size_t row) {
     struct Char empty = (struct Char) {
         character: ' ',
-        color: color,
+        color: *get_color(),
     };
 
     for (size_t col = 0; col < NUM_COLS; col++) {
@@ -73,7 +79,7 @@ void print_char(char character) {
 
     buffer[col + NUM_COLS * row] = (struct Char) {
         character: (uint8_t) character,
-        color: color,
+        color: *get_color(),
     };
 
     col++;
@@ -83,6 +89,12 @@ void print_char(char character) {
     } else {
         update_cursor();
     }
+}
+
+void print_erase_line() {
+    clear_row(row);
+    col = 0;
+    update_cursor();
 }
 
 void print_start_line() {
@@ -103,7 +115,7 @@ void print_backspace() {
 
     buffer[col + NUM_COLS * row] = (struct Char) {
         character: ' ',
-        color: color,
+        color: *get_color(),
     };
 
     update_cursor();
@@ -135,5 +147,5 @@ void print_number(uint64_t number) {
 }
 
 void print_set_color(uint8_t foreground, uint8_t background) {
-    color = foreground + (background << 4);
+    *get_color() = foreground + (background << 4);
 }

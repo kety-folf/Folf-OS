@@ -7,12 +7,12 @@
 // Call after interrupts_init().
 void keyboard_init();
 
-// Set a function to call again and again while waiting for a key.
+// Set a function to call again and again while the shell waits for a key.
 void keyboard_set_idle(void (*idle)());
 
-// Ctrl+C asks the running program to stop. This stays true until cleared.
-bool keyboard_is_stop_wanted();
-void keyboard_clear_stop();
+// Was Ctrl+Z pressed since the last call?
+bool keyboard_take_background_key();
 
-// Wait for a key press and return its character. Ctrl+C is KEY_STOP.
+// Wait for a key press and return its character. Tasks in the background wait
+// until they are in the foreground. KEY_STOP means Ctrl+C.
 char keyboard_read_char();

@@ -8,7 +8,8 @@ count notes.txt
 ```
 
 Folf-OS looks in the current folder, then in `/programs` on the same drive. A
-path such as `hd0:/games/snake` works too. Ctrl+C stops a program.
+path such as `hd0:/games/snake` works too. Ctrl+C stops a program, and `&` after
+it runs it in the background.
 
 ## Writing one
 
@@ -33,6 +34,8 @@ isn't available.
 | `hello` | Arguments and colors |
 | `guess` | Reading from the keyboard |
 | `count` | Reading and writing files |
+| `timer` | Waiting, best in the background: `timer 60 &` |
+| `primes` | A lot of work, to try running something else meanwhile |
 | `naughty` | What happens when a program breaks the rules |
 
 ## How it works
@@ -56,7 +59,7 @@ change the numbers of existing ones, or older programs will stop working.
 
 ## Limits
 
-- One program runs at a time.
+- Up to 15 programs run at a time (see [multitasking.md](multitasking.md)).
 - A program can have 8 files open, and can't list or make folders.
 - A program file can be up to 16 MB, and its stack is 256 KB.
 - Linux and Windows programs don't work.

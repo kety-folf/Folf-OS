@@ -3,7 +3,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// Files that the running program is using. Results below 0 are problems.
+#include "tasks.h"
+#include "fat.h"
+
+// Files that the current task's program is using. Results below 0 are problems.
 #define PROBLEM_BAD_FILE -50
 #define PROBLEM_TOO_MANY_FILES -51
 #define PROBLEM_BAD_ADDRESS -52
@@ -12,6 +15,9 @@
 #define PROBLEM_IN_USE -55
 
 const char* problem_text(int64_t problem);
+
+// Call before a program starts. False if there is no memory left.
+bool open_files_init(struct Task* task);
 
 // Open a file to read it, or make a new one to write. Returns its number.
 int64_t open_files_open(const char* path);
@@ -26,5 +32,9 @@ int64_t open_files_close(uint64_t number);
 
 int64_t open_files_remove(const char* path);
 
-// Close everything. New files are thrown away unless told to keep them.
-void open_files_close_all(bool keep_new);
+// Is any program reading this file? Then it must not be deleted.
+bool open_files_is_used(const struct Location* location, const struct FatEntry* entry);
+
+// Close everything when a program ends. New files are thrown away unless told to
+// keep them.
+void open_files_end(bool keep_new);

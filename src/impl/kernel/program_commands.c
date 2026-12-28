@@ -1,0 +1,67 @@
+#include "print.h"
+#include "processors.h"
+#include "program.h"
+
+// Get a running program from its number, or say what is wrong.
+static struct Task* find_task(const char* number) {
+    int value = 0;
+
+    // one or two digits
+    for (int i = 0; i < 2 && number[i] >= '0' && number[i] <= '9'; i++) {
+        value = value * 10 + (number[i] - '0');
+        if (number[i + 1] == '\0' && value >= 1 && value < MAX_TASKS && tasks_get(value)->state != TASK_FREE) {
+            return tasks_get(value);
+        }
+    }
+
+    print_set_color(PRINT_COLOR_LIGHT_RED, PRINT_COLOR_BLACK);
+    print_str("There is no program with that number (type tasks for a list)\n");
+    print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_BLACK);
+    return NULL;
+}
+
+void command_tasks(char* unused1, char* unused2) {
+    (void) unused1;
+    (void) unused2;
+    int count = 0;
+
+    for (int i = 1; i < MAX_TASKS; i++) {
+        if (tasks_get(i)->state != TASK_FREE) {
+            print_number(i);
+            print_str("  ");
+            print_str(tasks_get(i)->name);
+            if (tasks_get(i)->state == TASK_RUNNING) {
+                print_str("  running on processor ");
+                print_number(tasks_get(i)->processor + 1);
+            } else {
+                print_str("  waiting");
+            }
+            print_newline();
+            count++;
+        }
+    }
+    if (count == 0) {
+        print_str("No programs are running\n");
+    }
+    print_str("Processors: ");
+    print_number(processors_count());
+    print_newline();
+}
+
+void command_stop(char* number, char* unused) {
+    (void) unused;
+    struct Task* task = find_task(number);
+
+    if (task != NULL) {
+        program_stop_task(task);
+    }
+}
+
+void command_fg(char* number, char* unused) {
+    (void) unused;
+    struct Task* task = find_task(number);
+
+    if (task != NULL) {
+        program_wait(task);
+    }
+}

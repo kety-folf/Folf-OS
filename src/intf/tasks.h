@@ -1,0 +1,89 @@
+#pragma once
+
+#include "location.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+// Lets several things run at once, by quickly switching between them. Task 0 is
+// the kernel's own (startup and the shell); each other one runs a program.
+//
+// With several processors, that many programs really run at once. Only one
+// processor at a time runs kernel code (see processors.h).
+//
+// A program can be interrupted at any time, but the kernel can't: it only
+// switches where it calls tasks_yield or timer_rest. So kernel code never has
+// to worry about another task changing something halfway.
+
+#define MAX_TASKS 16
+#define TASK_NAME_SIZE 24
+
+struct OpenFile; // see open_files.c
+
+enum TaskState {
+    TASK_FREE,
+    TASK_READY,
+    TASK_RUNNING,
+    TASK_RESTING, // until rest_end
+    TASK_ENDED, // until the shell has told the user
+};
+
+struct Task {
+    uint8_t float_registers[512] __attribute__((aligned(16)));
+    volatile enum TaskState state;
+    uint64_t stack_pointer; // while another task runs
+    uint64_t stack_bottom;
+    uint64_t stack_top;
+    void (*run)();
+    uint64_t rest_end;
+    int processor; // where it runs, or ran last
+
+    struct Location folder;
+    uint8_t color;
+    uint64_t user_memory; // while another task runs
+
+    // the rest is for program.c
+    char name[TASK_NAME_SIZE];
+    volatile bool is_stop_wanted;
+    bool is_background;
+    int ending;
+    int exit_code;
+    uint64_t start;
+    uint64_t stack;
+    uint64_t argc;
+    uint64_t argv;
+    uint64_t heap_end;
+    struct OpenFile* files;
+};
+
+// Call after paging_protect_kernel().
+void tasks_init();
+
+struct Task* tasks_current();
+struct Task* tasks_get(int number);
+int tasks_number(const struct Task* task);
+
+// Get an unused task, or NULL. It starts at tasks_start, in the same folder.
+struct Task* tasks_new();
+void tasks_start(struct Task* task, void (*run)());
+
+// End the current task. It must be freed by another one.
+__attribute__((noreturn)) void tasks_end();
+void tasks_free(struct Task* task);
+
+// Let other tasks run. tasks_rest also saves power if they have nothing to do.
+void tasks_yield();
+void tasks_rest();
+
+// Called on each processor for every tick of its timer.
+void tasks_tick(bool was_in_program);
+
+// For processors after the first: run programs forever.
+__attribute__((noreturn)) void tasks_run_idle();
+
+// Only one task gets what is typed.
+void tasks_set_foreground(struct Task* task);
+struct Task* tasks_foreground();
+
+// Is this in a page that is only there to notice a full stack?
+bool tasks_is_guard(uint64_t address);

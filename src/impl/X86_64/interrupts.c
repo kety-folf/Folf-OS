@@ -50,16 +50,24 @@ static void ignore_irq(struct InterruptFrame* frame) {
     (void) frame;
 }
 
-void interrupts_init() {
-    for (uint8_t irq = 0; irq < NUM_IRQS; irq++) {
-        set_handler(IRQ_BASE + irq, ignore_irq);
-    }
-
+void interrupts_init_processor() {
     struct IdtPointer pointer = {
         .limit = sizeof(idt) - 1,
         .base = (uint64_t) idt,
     };
     __asm__ volatile ("lidt %0" : : "m"(pointer));
+}
+
+void interrupts_set_processor_handler(uint8_t vector, InterruptHandler handler) {
+    set_handler(vector, handler);
+}
+
+void interrupts_init() {
+    for (uint8_t irq = 0; irq < NUM_IRQS; irq++) {
+        set_handler(IRQ_BASE + irq, ignore_irq);
+    }
+
+    interrupts_init_processor();
 
     // By default IRQs 0-7 use the same numbers as CPU exceptions 8-15, so
     // restart both controllers with new numbers.
@@ -107,4 +115,10 @@ void interrupts_end_irq(uint8_t irq) {
     }
 
     port_write(PIC1_COMMAND, PIC_END_OF_INTERRUPT);
+}
+
+bool interrupts_disable() {
+    uint64_t flags;
+    __asm__ volatile ("pushfq; pop %0; cli" : "=r"(flags) : : "memory");
+    return flags & (1 << 9);
 }

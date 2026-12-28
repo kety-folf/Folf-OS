@@ -1,6 +1,6 @@
 #include "user_memory.h"
-#include "layout.h"
 #include "pages.h"
+#include "processors.h"
 #include "string.h"
 
 #define PAGE_PRESENT (1ull << 0)
@@ -23,7 +23,7 @@ static void reload_pages() {
     __asm__ volatile ("mov %0, %%cr3" : : "r"(cr3) : "memory");
 }
 
-static void allow_no_run_pages() {
+void user_memory_init_processor() {
     uint32_t a = 0x80000001, b, c, d;
     __asm__ volatile ("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
 
@@ -36,11 +36,7 @@ static void allow_no_run_pages() {
 }
 
 void user_memory_create() {
-    if (!has_no_run) {
-        allow_no_run_pages();
-    }
-
-    page_table_l4[USER_SLOT] = 0;
+    processors_page_table()[USER_SLOT] = 0;
 }
 
 // Free a table and everything in it. Level 0 is a page of the program itself.
@@ -57,19 +53,30 @@ static void free_table(uint64_t entry, int level) {
 }
 
 void user_memory_destroy() {
-    uint64_t entry = page_table_l4[USER_SLOT];
+    uint64_t entry = processors_page_table()[USER_SLOT];
 
-    page_table_l4[USER_SLOT] = 0;
+    processors_page_table()[USER_SLOT] = 0;
     reload_pages();
     if (entry & PAGE_PRESENT) {
         free_table(entry, 3);
     }
 }
 
+uint64_t user_memory_switch(uint64_t memory) {
+    uint64_t old = processors_page_table()[USER_SLOT];
+
+    if (memory != old) {
+        processors_page_table()[USER_SLOT] = memory;
+        reload_pages();
+    }
+
+    return old;
+}
+
 // Find the entry for a page. Missing tables are made if asked, otherwise the
 // result is NULL.
 static uint64_t* find_page(uint64_t address, bool make_tables) {
-    uint64_t* entry = &page_table_l4[address >> 39 & (TABLE_SIZE - 1)];
+    uint64_t* entry = &processors_page_table()[address >> 39 & (TABLE_SIZE - 1)];
 
     for (int shift = 30; shift >= 12; shift -= 9) {
         if (!(*entry & PAGE_PRESENT)) {

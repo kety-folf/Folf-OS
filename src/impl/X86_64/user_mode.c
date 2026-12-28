@@ -5,9 +5,12 @@ extern void system_call_entry(); // in exceptions.asm
 
 void user_mode_init() {
     interrupts_set_system_call_handler((uint64_t) system_call_entry);
+    user_mode_init_processor();
+}
 
-    // Allow floating point (SSE). The kernel never uses it, so there is
-    // nothing to save when switching between the two.
+void user_mode_init_processor() {
+    // Allow floating point (SSE). The kernel never uses it, so it only
+    // has to be saved when switching tasks (task_switch.asm).
     uint64_t cr0;
     uint64_t cr4;
     __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));

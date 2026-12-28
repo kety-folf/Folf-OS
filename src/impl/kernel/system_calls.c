@@ -1,9 +1,11 @@
 #include "cpu_state.h"
+#include "input.h"
 #include "keyboard.h"
-#include "net.h"
 #include "open_files.h"
 #include "print.h"
+#include "processors.h"
 #include "program.h"
+#include "tasks.h"
 #include "timer.h"
 #include "user_memory.h"
 
@@ -27,12 +29,23 @@ enum SystemCall {
     CALL_PRINT_PROBLEM = 14,
 };
 
+// Let others run after this much work
+#define LETTERS_PER_TURN 1024
+#define BYTES_PER_TURN 16384
+
 static int64_t call_print(uint64_t address, uint64_t size) {
     if (!user_memory_check(address, size, false)) {
         return PROBLEM_BAD_ADDRESS;
     }
 
-    for (uint64_t i = 0; i < size && !keyboard_is_stop_wanted(); i++) {
+    for (uint64_t i = 0; i < size && !tasks_current()->is_stop_wanted; i++) {
+        if (i % LETTERS_PER_TURN == LETTERS_PER_TURN - 1) {
+            tasks_yield();
+        }
+        if (i % LETTERS_PER_TURN == 0 && tasks_current() != tasks_foreground()) {
+            input_make_room();
+        }
+
         char character = ((const char*) address)[i];
 
         if (character == '\b') {
@@ -50,8 +63,7 @@ static int64_t call_print(uint64_t address, uint64_t size) {
 static int64_t call_sleep(uint64_t time) {
     uint64_t start = timer_ms();
 
-    while (timer_ms() - start < time && !keyboard_is_stop_wanted()) {
-        net_poll();
+    while (timer_ms() - start < time && !tasks_current()->is_stop_wanted) {
         timer_rest();
     }
 
@@ -62,6 +74,50 @@ static int64_t call_with_path(int64_t (*function)(const char*), uint64_t address
     char path[PATH_SIZE];
 
     return user_memory_copy_text(address, path, sizeof(path)) ? function(path) : PROBLEM_BAD_ADDRESS;
+}
+
+static int64_t call_read(uint64_t file, uint64_t address, uint64_t size) {
+    uint64_t done = 0;
+
+    if (!user_memory_check(address, size, true)) {
+        return PROBLEM_BAD_ADDRESS;
+    }
+
+    while (true) {
+        uint64_t length = size - done < BYTES_PER_TURN ? size - done : BYTES_PER_TURN;
+        int64_t result = open_files_read(file, (uint8_t*) address + done, length);
+
+        if (result < 0) {
+            return result;
+        }
+        done += result;
+        if ((uint64_t) result < length || done == size || tasks_current()->is_stop_wanted) {
+            return done;
+        }
+        tasks_yield();
+    }
+}
+
+static int64_t call_write(uint64_t file, uint64_t address, uint64_t size) {
+    uint64_t done = 0;
+
+    if (!user_memory_check(address, size, false)) {
+        return PROBLEM_BAD_ADDRESS;
+    }
+
+    while (true) {
+        uint64_t length = size - done < BYTES_PER_TURN ? size - done : BYTES_PER_TURN;
+        int64_t result = open_files_write(file, (const uint8_t*) address + done, length);
+
+        if (result < 0) {
+            return result;
+        }
+        done += result;
+        if (done == size || tasks_current()->is_stop_wanted) {
+            return done;
+        }
+        tasks_yield();
+    }
 }
 
 // Nothing from a program can be trusted. Every address is checked before use.
@@ -78,9 +134,9 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
         case CALL_FILE_CREATE:
             return call_with_path(open_files_create, a);
         case CALL_FILE_READ:
-            return user_memory_check(b, c, true) ? open_files_read(a, (uint8_t*) b, c) : PROBLEM_BAD_ADDRESS;
+            return call_read(a, b, c);
         case CALL_FILE_WRITE:
-            return user_memory_check(b, c, false) ? open_files_write(a, (const uint8_t*) b, c) : PROBLEM_BAD_ADDRESS;
+            return call_write(a, b, c);
         case CALL_FILE_CLOSE:
             return open_files_close(a);
         case CALL_FILE_REMOVE:
@@ -108,9 +164,12 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
 // Called by exceptions.asm when a program uses "int 0x80".
 void system_call(struct CpuState* state) {
     __asm__ volatile ("sti"); // the keyboard and timer must keep working
+    kernel_lock();
 
     state->rax = run_call(state->rax, state->rdi, state->rsi, state->rdx);
-    if (keyboard_is_stop_wanted()) {
+    if (tasks_current()->is_stop_wanted) {
         program_stop();
     }
+
+    kernel_unlock();
 }

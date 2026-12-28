@@ -1,8 +1,6 @@
 #include "location.h"
 #include "string.h"
 
-struct Location location_current;
-
 bool location_add(char path[PATH_SIZE], const char* name, size_t name_length) {
     size_t length = strlen(path);
 
@@ -40,7 +38,7 @@ const char* location_find(const char* text, struct Location* location) {
         colon++;
     }
 
-    *location = location_current;
+    *location = *location_current();
     if (text[colon] == ':') {
         char name[8] = { 0 };
 

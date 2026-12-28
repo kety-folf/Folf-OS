@@ -1,8 +1,10 @@
 #include "open_files.h"
 #include "fat.h"
 #include "location.h"
+#include "memory.h"
 #include "permissions.h"
 #include "string.h"
+#include "tasks.h"
 
 #define MAX_FILES 8
 
@@ -20,7 +22,10 @@ struct OpenFile {
     uint8_t sector[SECTOR_SIZE];
 };
 
-static struct OpenFile files[MAX_FILES];
+bool open_files_init(struct Task* task) {
+    task->files = memory_alloc(MAX_FILES * sizeof(struct OpenFile));
+    return task->files != NULL;
+}
 
 const char* problem_text(int64_t problem) {
     switch (problem) {
@@ -36,6 +41,8 @@ const char* problem_text(int64_t problem) {
 }
 
 static struct OpenFile* get_file(uint64_t number, bool is_new) {
+    struct OpenFile* files = tasks_current()->files;
+
     if (number >= MAX_FILES || !files[number].is_open || files[number].is_new != is_new) {
         return NULL;
     }
@@ -44,6 +51,7 @@ static struct OpenFile* get_file(uint64_t number, bool is_new) {
 }
 
 static int64_t open_file(const char* path, bool is_new) {
+    struct OpenFile* files = tasks_current()->files;
     int number = 0;
 
     while (number < MAX_FILES && files[number].is_open) {
@@ -178,11 +186,28 @@ static int64_t close_file(struct OpenFile* file, bool keep_new) {
 }
 
 int64_t open_files_close(uint64_t number) {
+    struct OpenFile* files = tasks_current()->files;
+
     if (number >= MAX_FILES || !files[number].is_open) {
         return PROBLEM_BAD_FILE;
     }
 
     return close_file(&files[number], true);
+}
+
+bool open_files_is_used(const struct Location* location, const struct FatEntry* entry) {
+    for (int i = 0; i < MAX_TASKS; i++) {
+        const struct OpenFile* files = tasks_get(i)->files;
+
+        for (int j = 0; files != NULL && j < MAX_FILES; j++) {
+            if (files[j].is_open && !files[j].is_new && files[j].location.drive == location->drive
+                && files[j].entry.folder == entry->folder && files[j].entry.last_index == entry->last_index) {
+                return true;
+            }
+        }
+    }
+
+    return false;
 }
 
 int64_t open_files_remove(const char* path) {
@@ -204,22 +229,22 @@ int64_t open_files_remove(const char* path) {
         return -(int64_t) result;
     }
 
-    for (int i = 0; i < MAX_FILES; i++) {
-        struct OpenFile* file = &files[i];
-
-        if (file->is_open && !file->is_new && file->location.drive == location.drive
-            && file->entry.folder == entry.folder && file->entry.last_index == entry.last_index) {
-            return PROBLEM_IN_USE;
-        }
+    if (open_files_is_used(&location, &entry)) {
+        return PROBLEM_IN_USE;
     }
 
     return -(int64_t) fat_remove(&location.drive->volume, &entry);
 }
 
-void open_files_close_all(bool keep_new) {
+void open_files_end(bool keep_new) {
+    struct Task* task = tasks_current();
+
     for (int i = 0; i < MAX_FILES; i++) {
-        if (files[i].is_open) {
-            close_file(&files[i], keep_new);
+        if (task->files[i].is_open) {
+            close_file(&task->files[i], keep_new);
         }
     }
+
+    memory_free(task->files);
+    task->files = NULL;
 }

@@ -1,28 +1,23 @@
 #include "program.h"
 #include "boot_info.h"
 #include "elf.h"
+#include "interrupts.h"
 #include "memory.h"
 #include "open_files.h"
 #include "keyboard.h"
 #include "pages.h"
 #include "permissions.h"
 #include "print.h"
+#include "processors.h"
+#include "net.h"
 #include "string.h"
+#include "tasks.h"
+#include "timer.h"
 #include "user_memory.h"
 #include "user_mode.h"
 
 #define MAX_FILE_SIZE (16 * 1024 * 1024)
 #define KEEP_FREE_PAGES 256 // 1 MB that programs can't take from the kernel
-
-enum Ending {
-    ENDED,
-    STOPPED,
-    CRASHED,
-};
-
-static const char* running_name = "";
-static int exit_code = 0;
-static uint64_t heap_end = USER_HEAP_START;
 
 // ---- Finding programs ----
 
@@ -63,7 +58,7 @@ bool program_find(const char* name, struct Location* location) {
         }
     }
 
-    location->drive = location_current.drive;
+    location->drive = location_current()->drive;
     memcpy(location->path, "/programs", sizeof("/programs"));
     return location_add(location->path, name, strlen(name)) && is_file(location);
 }
@@ -203,68 +198,169 @@ static const char* load(const struct Location* location, int argc, char** argv, 
 
 // ---- Running ----
 
-static void print_message(const char* message, uint8_t color) {
+static void print_message(const char* name, const char* message, uint8_t color) {
     print_set_color(color, PRINT_COLOR_BLACK);
-    print_start_line();
-    print_str(running_name);
+    print_str(name);
     print_str(": ");
     print_str(message);
     print_newline();
+    print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_BLACK);
 }
 
-void program_run(const struct Location* location, int argc, char** argv) {
-    uint64_t start;
-    uint64_t stack;
-    uint64_t user_argv;
+// Every program's task starts here.
+static void run() {
+    const struct Task* task = tasks_current();
 
-    running_name = argv[0];
-    heap_end = USER_HEAP_START;
-    exit_code = 0;
-    keyboard_clear_stop();
+    kernel_unlock();
+    user_enter(task->start, task->stack, task->argc, task->argv);
+}
 
+struct Task* program_start(const struct Location* location, int argc, char** argv) {
+    struct Task* task = tasks_new();
+    const char* problem = NULL;
+
+    if (task == NULL) {
+        print_message(argv[0], "too many programs are running", PRINT_COLOR_LIGHT_RED);
+        return NULL;
+    }
+
+    size_t length = strlen(argv[0]);
+    memcpy(task->name, argv[0], length < TASK_NAME_SIZE ? length : TASK_NAME_SIZE - 1);
+    task->argc = argc;
+    task->heap_end = USER_HEAP_START;
+
+    // Fill the program's memory from here, then hand it over to the new task.
+    // Nothing in between lets other tasks run.
     user_memory_create();
-    const char* problem = load(location, argc, argv, &start, &stack, &user_argv);
-
+    problem = load(location, argc, argv, &task->start, &task->stack, &task->argv);
+    if (problem == NULL && !open_files_init(task)) {
+        problem = "not enough memory";
+    }
     if (problem != NULL) {
-        print_message(problem, PRINT_COLOR_LIGHT_RED);
-    } else {
-        enum Ending ending = user_enter(start, stack, argc, user_argv);
+        user_memory_destroy();
+        print_message(argv[0], problem, PRINT_COLOR_LIGHT_RED);
+        return NULL;
+    }
 
-        // a program that ended by itself gets to keep what it was writing
-        open_files_close_all(ending == ENDED);
-        if (ending == STOPPED) {
-            print_message("stopped", PRINT_COLOR_YELLOW);
-        } else if (ending == ENDED && exit_code != 0) {
-            print_message("ended with a problem", PRINT_COLOR_YELLOW);
+    task->user_memory = user_memory_switch(0);
+    tasks_start(task, run);
+    return task;
+}
+
+// Tell the user how a program ended, and make room for another.
+static void finish(struct Task* task) {
+    const char* message = task->ending == STOPPED ? "stopped"
+        : task->ending == CRASHED ? "crashed"
+        : task->exit_code != 0 ? "ended with a problem" : "done";
+    bool is_background = task->is_background;
+
+    // for a program in the foreground, only say what isn't clear already
+    print_start_line();
+    if (is_background) {
+        print_char('[');
+        print_number(tasks_number(task));
+        print_str("] ");
+    }
+    if (is_background || task->ending == STOPPED || (task->ending == ENDED && task->exit_code != 0)) {
+        print_message(task->name, message, PRINT_COLOR_YELLOW);
+    }
+
+    tasks_free(task);
+}
+
+void program_wait(struct Task* task) {
+    task->is_background = false;
+    keyboard_take_background_key(); // forget earlier ones
+    tasks_set_foreground(task);
+
+    while (task->state != TASK_ENDED) {
+        if (keyboard_take_background_key()) {
+            task->is_background = true;
+            tasks_set_foreground(tasks_current());
+            print_start_line();
+            program_print_background(task);
+            return;
+        }
+        net_poll();
+        timer_rest();
+    }
+
+    finish(task);
+}
+
+void program_print_background(const struct Task* task) {
+    print_char('[');
+    print_number(tasks_number(task));
+    print_str("] ");
+    print_str(task->name);
+    print_str(" is running in the background\n");
+}
+
+bool program_has_ended() {
+    for (int i = 1; i < MAX_TASKS; i++) {
+        if (tasks_get(i)->state == TASK_ENDED) {
+            return true;
         }
     }
 
+    return false;
+}
+
+void program_report_ended() {
+    for (int i = 1; i < MAX_TASKS; i++) {
+        if (tasks_get(i)->state == TASK_ENDED) {
+            finish(tasks_get(i));
+        }
+    }
+}
+
+void program_stop_task(struct Task* task) {
+    task->is_stop_wanted = true;
+    while (task->state != TASK_ENDED) {
+        timer_rest();
+    }
+    finish(task);
+}
+
+void program_stop_all() {
+    for (int i = 1; i < MAX_TASKS; i++) {
+        if (tasks_get(i)->state != TASK_FREE) {
+            program_stop_task(tasks_get(i));
+        }
+    }
+}
+
+// ---- Ending ----
+
+__attribute__((noreturn))
+static void end(enum Ending ending) {
+    interrupts_enable(); // this may come from an interrupt, and can take a while
+
+    tasks_current()->ending = ending;
+    // a program that ended by itself gets to keep what it was writing
+    open_files_end(ending == ENDED);
     user_memory_destroy();
-    print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_BLACK);
-    print_start_line();
+    tasks_end();
 }
 
 void program_exit(int code) {
-    exit_code = code;
-    user_leave(ENDED);
+    tasks_current()->exit_code = code;
+    end(ENDED);
 }
 
 void program_stop() {
-    user_leave(STOPPED);
+    end(STOPPED);
 }
 
 void program_crashed() {
-    user_leave(CRASHED);
-}
-
-const char* program_name() {
-    return running_name;
+    end(CRASHED);
 }
 
 uint64_t program_grow(uint64_t size) {
-    uint64_t start = heap_end;
+    struct Task* task = tasks_current();
+    uint64_t start = task->heap_end;
 
-    if (size == 0 || size > USER_HEAP_END - heap_end) {
+    if (size == 0 || size > USER_HEAP_END - start) {
         return 0;
     }
 
@@ -274,11 +370,16 @@ uint64_t program_grow(uint64_t size) {
         return 0;
     }
     for (uint64_t i = 0; i < num_pages; i++) {
-        if (user_memory_add_page(start + i * PAGE_SIZE, true, false) == NULL) {
+        // other programs may take memory while this one waits
+        if (i % 256 == 255) {
+            tasks_yield();
+        }
+        if (task->is_stop_wanted || pages_available() < KEEP_FREE_PAGES
+            || user_memory_add_page(start + i * PAGE_SIZE, true, false) == NULL) {
             return 0;
         }
     }
 
-    heap_end += num_pages * PAGE_SIZE;
+    task->heap_end += num_pages * PAGE_SIZE;
     return start;
 }

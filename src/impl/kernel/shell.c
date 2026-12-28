@@ -4,6 +4,7 @@
 #include "input.h"
 #include "keyboard.h"
 #include "network_commands.h"
+#include "open_files.h"
 #include "location.h"
 #include "login.h"
 #include "permissions.h"
@@ -74,6 +75,16 @@ static bool find_location(const char* text, struct Location* location, enum Acce
 
 static bool find_entry(const char* text, struct Location* location, struct FatEntry* entry, enum Access access) {
     return find_location(text, location, access) && check(text, fat_find(&location->drive->volume, location->path, entry));
+}
+
+// Programs in the background may be using a file.
+static bool check_unused(const char* text, const struct Location* location, const struct FatEntry* entry) {
+    if (open_files_is_used(location, entry)) {
+        print_error(text, "a program is using this file");
+        return false;
+    }
+
+    return true;
 }
 
 static void print_padding(size_t used, size_t width) {
@@ -232,14 +243,16 @@ static void command_rm(char* path, char* unused) {
         // The current folder must always exist. (The folders above it can't be
         // deleted anyway, because they aren't empty.)
         struct FatEntry here;
-        if (entry.is_folder && location.drive == location_current.drive
-            && fat_find(&location_current.drive->volume, location_current.path, &here) == FAT_OK
+        if (entry.is_folder && location.drive == location_current()->drive
+            && fat_find(&location_current()->drive->volume, location_current()->path, &here) == FAT_OK
             && here.cluster == entry.cluster) {
             print_error(path, "you are in this folder");
             return;
         }
 
-        check(path, fat_remove(&location.drive->volume, &entry));
+        if (check_unused(path, &location, &entry)) {
+            check(path, fat_remove(&location.drive->volume, &entry));
+        }
     }
 }
 
@@ -259,7 +272,7 @@ static void command_cd(char* path, char* unused) {
 
     if (find_entry(path, &location, &entry, ACCESS_READ)) {
         if (entry.is_folder) {
-            location_current = location;
+            *location_current() = location;
         } else {
             print_error(path, fat_error(FAT_NOT_A_FOLDER));
         }
@@ -343,6 +356,9 @@ static void command_mv(char* from, char* to) {
         print_error(from, fat_error(FAT_READ_ONLY));
         return;
     }
+    if (!check_unused(from, &source, &entry)) {
+        return;
+    }
 
     // Adding the copy never moves other entries, so this one is still valid.
     if (copy(from, to, &source, &entry) && check(from, fat_remove(&source.drive->volume, &entry))) {
@@ -408,6 +424,8 @@ static void command_logout(char* unused1, char* unused2) {
         print_str("There is nobody to log out in portable mode.\n");
         return;
     }
+    // or they would keep this person's permissions
+    program_stop_all();
     is_logged_out = true;
 }
 
@@ -419,6 +437,7 @@ static void command_reboot(char* unused1, char* unused2) {
     char key = keyboard_read_char();
     print_newline();
     if (key == 'y' || key == 'Y') {
+        program_stop_all();
         power_reboot();
     }
 }
@@ -441,6 +460,9 @@ static const struct Command commands[] = {
     { "cd", "<folder>", "go to a folder or drive, like hd0:", 1, command_cd },
     { "cp", "<file> <to>", "copy a file to a folder or drive", 2, command_cp },
     { "mv", "<file> <to>", "move a file to a folder or drive", 2, command_mv },
+    { "tasks", "", "list running programs", 0, command_tasks },
+    { "stop", "<number>", "stop a program", 1, command_stop },
+    { "fg", "<number>", "bring a program to the foreground", 1, command_fg },
     { "whoami", "", "show who is logged in", 0, command_whoami },
     { "logout", "", "let someone else log in", 0, command_logout },
     { "passwd", "[name]", "change a password", 0, command_passwd },
@@ -463,6 +485,11 @@ static void command_help(char* unused1, char* unused2) {
     (void) unused2;
 
     for (size_t i = 0; i < NUM_COMMANDS; i++) {
+        if (i == LINES_PER_PAGE - 1) {
+            print_str("-- any key for more --");
+            keyboard_read_char();
+            print_newline();
+        }
         print_str(commands[i].name);
         print_padding(strlen(commands[i].name), 10);
         print_str(commands[i].usage);
@@ -470,24 +497,36 @@ static void command_help(char* unused1, char* unused2) {
         print_str(commands[i].description);
         print_newline();
     }
-    print_str("To run a program, type its name. To see them, type: ls /programs\n");
+    print_str("\nTo run a program, type its name. To see them, type: ls /programs\n");
+    print_str("Ctrl+C stops it. Ctrl+Z, or & after the name, runs it in the background.\n");
 }
 
-// Run a program with everything on the line as its arguments. False if there is
-// no program with that name.
+// Run a program with everything on the line as its arguments, in the background
+// if the last one is &. False if there is no program with that name.
 static bool run_program(char* line) {
     struct Location location;
     char* words[MAX_ARGUMENTS];
     int count = 0;
+    bool is_background = false;
 
     while (count < MAX_ARGUMENTS && next_word(&line, &words[count])) {
         count++;
+    }
+    if (count > 1 && strcmp(words[count - 1], "&") == 0) {
+        is_background = true;
+        count--;
     }
     if (count == 0 || !program_find(words[0], &location)) {
         return false;
     }
 
-    program_run(&location, count, words);
+    struct Task* task = program_start(&location, count, words);
+    if (task != NULL && is_background) {
+        task->is_background = true;
+        program_print_background(task);
+    } else if (task != NULL) {
+        program_wait(task);
+    }
     return true;
 }
 
@@ -541,31 +580,42 @@ static void run_line(char* line) {
     }
 }
 
+static void print_prompt() {
+    program_report_ended();
+    print_start_line();
+    print_set_color(PRINT_COLOR_LIGHT_CYAN, PRINT_COLOR_BLACK);
+    print_str(location_current()->drive->name);
+    print_char(':');
+    print_str(location_current()->path);
+    print_str("> ");
+    print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_BLACK);
+}
+
+void shell_idle() {
+    if (program_has_ended()) {
+        input_make_room();
+    }
+    input_idle();
+}
+
 void shell_run(struct Drive* start) {
     char line[LINE_SIZE];
 
-    location_current.drive = start;
-    memcpy(location_current.path, "/", 2);
+    location_current()->drive = start;
+    memcpy(location_current()->path, "/", 2);
     if (!permissions_is_portable()) {
         struct FatEntry entry;
         struct Location home = { .drive = start, .path = "/home" };
 
         location_add(home.path, permissions_user(), strlen(permissions_user()));
         if (fat_find(&start->volume, home.path, &entry) == FAT_OK && entry.is_folder) {
-            location_current = home;
+            *location_current() = home;
         }
     }
 
     is_logged_out = false;
     while (!is_logged_out) {
-        print_set_color(PRINT_COLOR_LIGHT_CYAN, PRINT_COLOR_BLACK);
-        print_str(location_current.drive->name);
-        print_char(':');
-        print_str(location_current.path);
-        print_str("> ");
-        print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_BLACK);
-
-        input_read_line(line, LINE_SIZE);
+        input_read_command(line, LINE_SIZE, print_prompt);
         run_line(line);
     }
 }

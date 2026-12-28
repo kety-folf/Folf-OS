@@ -100,6 +100,84 @@ static int try_files() {
     return problems;
 }
 
+// Check that programs running at the same time don't disturb each other. Run
+// this a few times at once: naughty share a.txt &
+static double calculate(double value) {
+    for (int i = 1; i < 2000; i++) {
+        value = value * 1.0000001 + 1.0 / i;
+    }
+    return value;
+}
+
+static int try_share(const char* path) {
+    static uint8_t memory[65536];
+    uint8_t data[700];
+    uint64_t start = time_ms();
+    uint8_t mark = start * 31;
+    double expected = calculate(mark);
+    int64_t rounds = 0;
+    int64_t parts = 0;
+    int64_t size;
+    int file = path != NULL ? file_create(path) : -1;
+
+    if (path != NULL && file < 0) {
+        print_problem(path, file);
+        return 1;
+    }
+
+    memset(memory, mark, sizeof(memory));
+    while (time_ms() - start < 6000) {
+        if (calculate(mark) != expected) {
+            must_fail("change our numbers", 0);
+            return problems;
+        }
+        for (size_t i = 0; i < sizeof(memory); i++) {
+            if (memory[i] != mark) {
+                must_fail("change our memory", 0);
+                return problems;
+            }
+        }
+        memset(memory, ++mark, sizeof(memory));
+        expected = calculate(mark);
+        rounds++;
+
+        // write a bit at a time, so that every program's parts are mixed
+        if (file >= 0 && rounds % 20 == 0) {
+            memset(data, (uint8_t) (path[0] + parts++), sizeof(data));
+            if (file_write(file, data, sizeof(data)) != sizeof(data)) {
+                must_fail("write a file", 0);
+                return problems;
+            }
+        }
+    }
+
+    if (file >= 0) {
+        int64_t found = 0;
+
+        must_fail("close the file", file_close(file) == 0 ? -1 : 0);
+        file = file_open(path);
+        while ((size = file_read(file, data, sizeof(data))) > 0) {
+            for (int64_t i = 0; i < size; i++) {
+                if (data[i] != (uint8_t) (path[0] + found)) {
+                    must_fail("change our file", 0);
+                    return problems;
+                }
+            }
+            found++;
+        }
+        if (found != parts || size < 0) {
+            must_fail("lose part of our file", 0);
+            return problems;
+        }
+        print_number(parts * sizeof(data));
+        print(" bytes written. ");
+    }
+    print("Nothing was disturbed in ");
+    print_number(rounds);
+    print(" rounds\n");
+    return 0;
+}
+
 // Take all the memory there is. The kernel must keep enough for itself.
 static int take_memory() {
     int64_t megabytes = 0;
@@ -149,6 +227,13 @@ int main(int argc, char** argv) {
         }
     } else if (strcmp(how, "calls") == 0) {
         return try_bad_calls();
+    } else if (strcmp(how, "open") == 0) {
+        // keep a file open for a while: nobody may delete it
+        file_open("/programs/hello");
+        sleep_ms(8000);
+        return 0;
+    } else if (strcmp(how, "share") == 0) {
+        return try_share(argc > 2 ? argv[2] : NULL);
     } else if (strcmp(how, "files") == 0) {
         return try_files();
     } else if (strcmp(how, "memory") == 0) {
@@ -163,7 +248,7 @@ int main(int argc, char** argv) {
     } else {
         print("Usage: naughty <how>, where how is one of:\n");
         print("  null read write jump data code divide cpu port fake stack\n");
-        print("  loop calls files memory file\n");
+        print("  loop calls files memory file open share\n");
         return 1;
     }
 

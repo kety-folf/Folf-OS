@@ -25,6 +25,9 @@ void boot_info_each_used(void (*function)(uint64_t start, uint64_t end));
 // if unknown.
 const char* boot_info_find_function(uint64_t address, uint64_t* offset);
 
+// Where the BIOS's tables start (see acpi.c). NULL if unknown.
+const void* boot_info_acpi();
+
 // Go through the programs on the boot disc. Start with *index = 0; false at
 // the end.
 bool boot_info_next_program(uint32_t* index, const char** name, struct BootFile* file);

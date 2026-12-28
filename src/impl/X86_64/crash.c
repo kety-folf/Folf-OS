@@ -1,11 +1,14 @@
 #include "crash.h"
 #include "boot_info.h"
 #include "cpu_state.h"
+#include "input.h"
 #include "interrupts.h"
 #include "layout.h"
 #include "port.h"
 #include "power.h"
 #include "print.h"
+#include "processors.h"
+#include "tasks.h"
 #include "program.h"
 
 #include <stdbool.h>
@@ -78,8 +81,12 @@ static void print_place(uint64_t address) {
 // Every function saves the old rbp and then points rbp at it, right below the
 // address it returns to. Following those shows who called whom.
 static void print_calls(uint64_t rbp) {
+    const struct Task* task = tasks_current();
+    uint64_t bottom = task != NULL ? task->stack_bottom : (uint64_t) stack_bottom;
+    uint64_t top = task != NULL ? task->stack_top : (uint64_t) stack_top;
+
     for (int i = 0; i < MAX_CALLS; i++) {
-        if (rbp < (uint64_t) stack_bottom || rbp > (uint64_t) stack_top - 16 || rbp % 8 != 0) {
+        if (rbp < bottom || rbp > top - 16 || rbp % 8 != 0) {
             return;
         }
 
@@ -100,13 +107,14 @@ static void print_calls(uint64_t rbp) {
 static void start_screen(const char* reason) {
     __asm__ volatile ("cli");
 
-    // if showing the crash also crashes, give up
-    if (is_crashing) {
+    // Give up if showing the crash also crashes. This also stops the other
+    // processors, which come here because of processors_stop_others.
+    if (__atomic_exchange_n(&is_crashing, true, __ATOMIC_SEQ_CST)) {
         while (1) {
             __asm__ volatile ("hlt");
         }
     }
-    is_crashing = true;
+    processors_stop_others();
 
     print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_RED);
     print_clear();
@@ -139,9 +147,14 @@ static void print_bad_address(const struct CpuState* state, uint64_t address) {
 // Stop a program, but keep everything else running.
 __attribute__((noreturn))
 static void stop_program(const struct CpuState* state, const char* name, uint64_t address) {
+    interrupts_enable();
+    kernel_lock();
+    if (tasks_current() != tasks_foreground()) {
+        input_make_room();
+    }
     print_set_color(PRINT_COLOR_LIGHT_RED, PRINT_COLOR_BLACK);
     print_start_line();
-    print_str(program_name());
+    print_str(tasks_current()->name);
     print_str(" crashed: ");
     print_str(name != NULL ? name : "Unknown problem");
     print_newline();
@@ -171,7 +184,7 @@ void crash_from_exception(const struct CpuState* state) {
     // With no stack left, the CPU can't report the page fault, so it reports a
     // double fault.
     bool is_stack_full = (state->exception == EXCEPTION_DOUBLE_FAULT || state->exception == EXCEPTION_PAGE_FAULT)
-        && address >= (uint64_t) stack_guard && address < (uint64_t) stack_bottom;
+        && tasks_is_guard(address);
 
     start_screen(is_stack_full ? "Out of stack space (too many nested calls?)" : name != NULL ? name : "Unknown problem");
 

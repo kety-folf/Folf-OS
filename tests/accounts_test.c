@@ -49,6 +49,11 @@ static struct BlockDevice disk = { .num_sectors = NUM_SECTORS, .read = disk_read
 static struct Drive drive = { .name = "hd0" };
 static struct Drive other = { .name = "hd1" };
 
+static struct Location current;
+struct Location* location_current() {
+    return &current;
+}
+
 struct Drive* drives_find(const char* name) {
     return same_name(name, "hd0") ? &drive : same_name(name, "hd1") ? &other : NULL;
 }
@@ -212,8 +217,8 @@ static void check_access(const char* path, bool can_read, bool can_write) {
 static void test_permissions() {
     start();
     CHECK(accounts_add("bob", "bob pass", false) == NULL);
-    location_current.drive = &drive;
-    memcpy(location_current.path, "/home/bob", 10);
+    current.drive = &drive;
+    memcpy(current.path, "/home/bob", 10);
 
     permissions_set_user(&drive, "bob", false);
     check_access("/", true, false);

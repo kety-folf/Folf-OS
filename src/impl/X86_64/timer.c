@@ -1,6 +1,8 @@
 #include "timer.h"
 #include "interrupts.h"
 #include "port.h"
+#include "cpu_state.h"
+#include "tasks.h"
 
 #define TIMER_IRQ 0
 #define TIMER_DATA 0x40
@@ -8,14 +10,13 @@
 #define TIMER_FREQUENCY 1193182 // Hz, the same on every PC
 #define TICKS_PER_SECOND 1000
 
-static volatile uint64_t ticks = 0;
+static volatile uint64_t ticks = 0; // only the first processor gets this interrupt
 
 __attribute__((interrupt))
 static void timer_irq(struct InterruptFrame* frame) {
-    (void) frame;
-
     ticks++;
     interrupts_end_irq(TIMER_IRQ);
+    tasks_tick(is_from_program(frame->cs));
 }
 
 void timer_init() {
@@ -33,5 +34,5 @@ uint64_t timer_ms() {
 }
 
 void timer_rest() {
-    __asm__ volatile ("hlt");
+    tasks_rest();
 }
