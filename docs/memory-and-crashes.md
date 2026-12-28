@@ -44,5 +44,5 @@ To stop with a message when the kernel finds a problem itself, call
 
 - Only the first 3 GB of RAM is used.
 - Folf-OS needs at least 12 MB, mostly for the 8 MB `ram:` drive.
-- Any mistake stops everything. There are no separate programs yet to stop
-  instead.
+- A mistake in the kernel stops everything. A mistake in a program only stops
+  that program (see [programs.md](programs.md)).

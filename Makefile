@@ -27,12 +27,24 @@ $(x86_64_asm_object_files): build/x86_64/%.o : src/impl/x86_64/%.asm
 	mkdir -p $(dir $@) && \
 	nasm -f elf64 $(patsubst build/x86_64/%.o, src/impl/x86_64/%.asm, $@) -o $@
 
+# Every .c file in programs becomes a program on the boot disc
+program_files := $(patsubst programs/%.c, build/programs/%, $(wildcard programs/*.c))
+PROGRAM_FLAGS := -I programs/lib -ffreestanding -fpie -fno-stack-protector -Os -Wall -Wextra
+
+build/programs/%: programs/%.c programs/lib/folf.c programs/lib/folf.h programs/lib/program.ld
+	mkdir -p build/programs && \
+	$(CC) -c $(PROGRAM_FLAGS) programs/lib/folf.c -o $@.lib.o && \
+	$(CC) -c $(PROGRAM_FLAGS) $< -o $@.o && \
+	$(LD) -s -z max-page-size=4096 -z noexecstack -T programs/lib/program.ld -o $@ $@.o $@.lib.o
+
 .PHONY: build-x86_64
-build-x86_64: $(kernel_object_files) $(x86_64_object_files)
+build-x86_64: $(kernel_object_files) $(x86_64_object_files) $(program_files)
 	mkdir -p dist/x86_64 && \
 	$(LD) -n -o dist/x86_64/kernel.bin -T src/targets/x86_64/linker.ld $(kernel_object_files) $(x86_64_object_files) && \
 	cp dist/x86_64/kernel.bin $(ISO)/boot/kernel.bin && \
-	mkdir -p $(ISO)/boot/install && \
+	rm -rf $(ISO)/boot/programs && \
+	mkdir -p $(ISO)/boot/install $(ISO)/boot/programs && \
+	cp $(program_files) $(ISO)/boot/programs/ && \
 	cp $(GRUB)/boot.img $(ISO)/boot/install/boot.img && \
 	grub-mkimage -O i386-pc -d $(GRUB) -p "(,msdos1)/boot/grub" -c src/targets/x86_64/installed.cfg -o $(ISO)/boot/install/core.img biosdisk part_msdos fat multiboot2 boot && \
 	grub-mkrescue -d $(GRUB) -o dist/x86_64/kernel.iso $(ISO)
@@ -46,6 +58,8 @@ test:
 	$(TEST_CC) tests/fat_test.c src/impl/kernel/fat.c src/impl/kernel/names.c -o build/tests/fat_test && \
 	$(TEST_CC) tests/net_test.c src/impl/kernel/net.c src/impl/kernel/dhcp.c src/impl/kernel/dns.c src/impl/kernel/names.c -o build/tests/net_test && \
 	$(TEST_CC) tests/memory_test.c src/impl/kernel/pages.c src/impl/kernel/memory.c -o build/tests/memory_test && \
+	$(TEST_CC) tests/elf_test.c src/impl/kernel/elf.c -o build/tests/elf_test && \
 	build/tests/fat_test && \
 	build/tests/net_test && \
-	build/tests/memory_test
+	build/tests/memory_test && \
+	build/tests/elf_test

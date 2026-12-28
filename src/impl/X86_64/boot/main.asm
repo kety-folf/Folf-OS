@@ -3,6 +3,7 @@ global stack_guard
 global stack_bottom
 global stack_top
 global page_table_l2
+global page_table_l4
 extern long_mode_start
 
 section .text
@@ -141,7 +142,7 @@ page_table_l2:
 stack_guard: ; paging.c makes this page unusable, to notice a full stack
 	resb 4096
 stack_bottom:
-	resb 4096 * 4
+	resb 4096 * 8
 stack_top:
 
 section .rodata

@@ -825,6 +825,30 @@ void fat_cancel(struct FatFile* file) {
     file->first_cluster = 0;
 }
 
+enum FatResult fat_write_whole(struct FatVolume* volume, const char* path, const uint8_t* data, uint32_t size) {
+    struct FatFile file;
+    enum FatResult result = FAT_OK;
+
+    fat_create(volume, &file);
+    for (uint32_t done = 0; done < size && result == FAT_OK;) {
+        uint8_t sector[SECTOR_SIZE];
+        uint32_t length = size - done < SECTOR_SIZE ? size - done : SECTOR_SIZE;
+
+        memcpy(sector, data + done, length);
+        result = fat_write(&file, sector, length);
+        done += length;
+    }
+
+    if (result == FAT_OK) {
+        result = fat_finish(&file, path);
+    }
+    if (result != FAT_OK) {
+        fat_cancel(&file);
+    }
+
+    return result;
+}
+
 // ---- Whole drives ----
 
 bool fat_mount(struct FatVolume* volume, struct BlockDevice* device, uint64_t start, uint64_t num_sectors) {

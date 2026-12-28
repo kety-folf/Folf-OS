@@ -1,3 +1,5 @@
 # made by the Makefile
 build/tests/
 src/targets/x86_64/iso/boot/install/
+build/programs/
+src/targets/x86_64/iso/boot/programs/

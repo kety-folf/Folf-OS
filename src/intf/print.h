@@ -28,4 +28,5 @@ void print_str(const char* string);
 void print_number(uint64_t number);
 void print_set_color(uint8_t foreground, uint8_t background);
 void print_newline();
+void print_start_line(); // only if not already at the start of one
 void print_backspace();

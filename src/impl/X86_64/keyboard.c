@@ -1,7 +1,9 @@
 #include "keyboard.h"
+#include "cpu_state.h"
 #include "interrupts.h"
 #include "keyboard_map.h"
 #include "port.h"
+#include "program.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -12,6 +14,8 @@
 
 #define KEY_RELEASED 0x80
 #define KEY_EXTENDED 0xE0
+#define KEY_CONTROL 0x1D
+#define KEY_C 0x2E
 #define KEY_LEFT_SHIFT 0x2A
 #define KEY_RIGHT_SHIFT 0x36
 #define KEY_CAPS_LOCK 0x3A
@@ -30,6 +34,9 @@ static void (*idle_function)() = NULL;
 static bool left_shift = false;
 static bool right_shift = false;
 static bool caps_lock = false;
+static bool left_control = false;
+static bool right_control = false;
+static volatile bool is_stop_wanted = false;
 static bool extended = false;
 
 static void add_to_buffer(char character) {
@@ -53,6 +60,15 @@ static void handle_scancode(uint8_t scancode) {
 
     bool pressed = !(scancode & KEY_RELEASED);
     uint8_t key = scancode & ~KEY_RELEASED;
+
+    if (key == KEY_CONTROL) {
+        if (was_extended) {
+            right_control = pressed;
+        } else {
+            left_control = pressed;
+        }
+        return;
+    }
 
     // Arrows, Delete, etc. share numbers with other keys. The only extended
     // keys that type something are Enter and / on the number pad.
@@ -79,6 +95,14 @@ static void handle_scancode(uint8_t scancode) {
         return;
     }
 
+    if (left_control || right_control) {
+        if (key == KEY_C) {
+            is_stop_wanted = true;
+            add_to_buffer(KEY_STOP); // wakes up anything waiting for a key
+        }
+        return;
+    }
+
     char character = keyboard_map[key];
     bool is_letter = character >= 'a' && character <= 'z';
     bool shift = (left_shift || right_shift) && !was_extended;
@@ -95,10 +119,13 @@ static void handle_scancode(uint8_t scancode) {
 
 __attribute__((interrupt))
 static void keyboard_irq(struct InterruptFrame* frame) {
-    (void) frame;
-
     handle_scancode(port_read(KEYBOARD_DATA));
     interrupts_end_irq(KEYBOARD_IRQ);
+
+    // If the kernel is busy with a system call, that stops the program itself.
+    if (is_stop_wanted && is_from_program(frame->cs)) {
+        program_stop();
+    }
 }
 
 void keyboard_init() {
@@ -109,6 +136,14 @@ void keyboard_init() {
     }
 
     interrupts_set_irq_handler(KEYBOARD_IRQ, keyboard_irq);
+}
+
+bool keyboard_is_stop_wanted() {
+    return is_stop_wanted;
+}
+
+void keyboard_clear_stop() {
+    is_stop_wanted = false;
 }
 
 void keyboard_set_idle(void (*idle)()) {

@@ -2,15 +2,11 @@
 
 #include <stdint.h>
 
+// The CPU has fast instructions for filling and copying.
 void* memcpy(void* to, const void* from, size_t size) {
-    uint8_t* t = to;
-    const uint8_t* f = from;
-
-    for (size_t i = 0; i < size; i++) {
-        t[i] = f[i];
-    }
-
-    return to;
+    void* result = to;
+    __asm__ volatile ("rep movsb" : "+D"(to), "+S"(from), "+c"(size) : : "memory");
+    return result;
 }
 
 void* memmove(void* to, const void* from, size_t size) {
@@ -29,13 +25,9 @@ void* memmove(void* to, const void* from, size_t size) {
 }
 
 void* memset(void* to, int value, size_t size) {
-    uint8_t* t = to;
-
-    for (size_t i = 0; i < size; i++) {
-        t[i] = (uint8_t) value;
-    }
-
-    return to;
+    void* result = to;
+    __asm__ volatile ("rep stosb" : "+D"(to), "+c"(size) : "a"(value) : "memory");
+    return result;
 }
 
 int memcmp(const void* a, const void* b, size_t size) {

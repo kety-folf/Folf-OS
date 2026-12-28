@@ -96,6 +96,9 @@ enum FatResult fat_write(struct FatFile* file, const uint8_t data[SECTOR_SIZE], 
 enum FatResult fat_finish(struct FatFile* file, const char* path);
 void fat_cancel(struct FatFile* file);
 
+// Write a whole file at once.
+enum FatResult fat_write_whole(struct FatVolume* volume, const char* path, const uint8_t* data, uint32_t size);
+
 enum FatResult fat_make_folder(struct FatVolume* volume, const char* path);
 
 // Delete a file or an empty folder.

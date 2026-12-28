@@ -92,6 +92,11 @@ void interrupts_set_exception_handler(uint8_t exception, uint64_t address, bool 
     set_entry(exception, address, use_spare_stack ? 1 : 0);
 }
 
+void interrupts_set_system_call_handler(uint64_t address) {
+    set_entry(0x80, address, 0);
+    idt[0x80].type = 0xEE; // allowed from ring 3
+}
+
 void interrupts_enable() {
     __asm__ volatile ("sti");
 }

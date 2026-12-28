@@ -85,6 +85,12 @@ void print_char(char character) {
     }
 }
 
+void print_start_line() {
+    if (col > 0) {
+        print_newline();
+    }
+}
+
 void print_backspace() {
     if (col > 0) {
         col--;

@@ -4,21 +4,14 @@
 #include "input.h"
 #include "keyboard.h"
 #include "network_commands.h"
+#include "location.h"
 #include "power.h"
 #include "print.h"
+#include "program.h"
 #include "string.h"
 
 #define LINE_SIZE 256
-#define PATH_SIZE 256
 #define LINES_PER_PAGE 23
-
-// A place on a drive. The path always starts with "/" and has no "." or "..".
-struct Location {
-    struct Drive* drive;
-    char path[PATH_SIZE];
-};
-
-static struct Location current;
 
 // Take the next word from a line. Names with spaces can be in "quotes".
 static bool next_word(char** line, char** word) {
@@ -66,82 +59,14 @@ static bool check(const char* name, enum FatResult result) {
     return result == FAT_OK;
 }
 
-// Add one name to a path. "." does nothing and ".." goes up a folder.
-static bool add_to_path(char path[PATH_SIZE], const char* name, size_t name_length) {
-    size_t length = strlen(path);
-
-    if (name_length == 0 || (name_length == 1 && name[0] == '.')) {
-        return true;
-    }
-
-    if (name_length == 2 && name[0] == '.' && name[1] == '.') {
-        while (length > 1 && path[length - 1] != '/') {
-            length--;
-        }
-        if (length > 1) {
-            length--; // the slash
-        }
-        path[length] = '\0';
-        return true;
-    }
-
-    if (length + 1 + name_length >= PATH_SIZE) {
-        return false;
-    }
-    if (length > 1) {
-        path[length++] = '/';
-    }
-    memcpy(path + length, name, name_length);
-    path[length + name_length] = '\0';
-    return true;
-}
-
-// Turn what was typed ("notes.txt", "../a", "hd0:/games") into a location.
 static bool find_location(const char* text, struct Location* location) {
-    const char* rest = text;
-    size_t colon = 0;
+    const char* problem = location_find(text, location);
 
-    while (text[colon] != '\0' && text[colon] != ':') {
-        colon++;
+    if (problem != NULL) {
+        print_error(text, problem);
     }
 
-    *location = current;
-    if (text[colon] == ':') {
-        char name[8] = { 0 };
-
-        if (colon < sizeof(name)) {
-            memcpy(name, text, colon);
-        }
-        location->drive = drives_find(name);
-        if (location->drive == NULL) {
-            print_error(text, "no such drive (type drives to list them)");
-            return false;
-        }
-        memcpy(location->path, "/", 2);
-        rest = text + colon + 1;
-    }
-
-    if (*rest == '/') {
-        memcpy(location->path, "/", 2);
-    }
-
-    while (*rest != '\0') {
-        size_t length = 0;
-
-        while (rest[length] != '\0' && rest[length] != '/') {
-            length++;
-        }
-        if (!add_to_path(location->path, rest, length)) {
-            print_error(text, "path is too long");
-            return false;
-        }
-        rest += length;
-        if (*rest == '/') {
-            rest++;
-        }
-    }
-
-    return true;
+    return problem == NULL;
 }
 
 static bool find_entry(const char* text, struct Location* location, struct FatEntry* entry) {
@@ -304,8 +229,8 @@ static void command_rm(char* path, char* unused) {
         // The current folder must always exist. (The folders above it can't be
         // deleted anyway, because they aren't empty.)
         struct FatEntry here;
-        if (entry.is_folder && location.drive == current.drive
-            && fat_find(&current.drive->volume, current.path, &here) == FAT_OK
+        if (entry.is_folder && location.drive == location_current.drive
+            && fat_find(&location_current.drive->volume, location_current.path, &here) == FAT_OK
             && here.cluster == entry.cluster) {
             print_error(path, "you are in this folder");
             return;
@@ -331,7 +256,7 @@ static void command_cd(char* path, char* unused) {
 
     if (find_entry(path, &location, &entry)) {
         if (entry.is_folder) {
-            current = location;
+            location_current = location;
         } else {
             print_error(path, fat_error(FAT_NOT_A_FOLDER));
         }
@@ -361,7 +286,7 @@ static bool copy(const char* from, const char* to, struct Location* source, stru
     // copying to a folder or drive keeps the file's name
     struct FatVolume* volume = &target.drive->volume;
     if (fat_find(volume, target.path, &folder) == FAT_OK && folder.is_folder) {
-        if (!add_to_path(target.path, entry->name, strlen(entry->name))) {
+        if (!location_add(target.path, entry->name, strlen(entry->name))) {
             print_error(to, "path is too long");
             return false;
         }
@@ -519,13 +444,34 @@ static void command_help(char* unused1, char* unused2) {
         print_str(commands[i].description);
         print_newline();
     }
+    print_str("To run a program, type its name. To see them, type: ls /programs\n");
+}
+
+// Run a program with everything on the line as its arguments. False if there is
+// no program with that name.
+static bool run_program(char* line) {
+    struct Location location;
+    char* words[MAX_ARGUMENTS];
+    int count = 0;
+
+    while (count < MAX_ARGUMENTS && next_word(&line, &words[count])) {
+        count++;
+    }
+    if (count == 0 || !program_find(words[0], &location)) {
+        return false;
+    }
+
+    program_run(&location, count, words);
+    return true;
 }
 
 static void run_line(char* line) {
+    char copy[LINE_SIZE]; // next_word changes the line
     char* name;
     char* words[2] = { NULL, NULL };
     int num_words = 0;
 
+    memcpy(copy, line, LINE_SIZE);
     if (!next_word(&line, &name)) {
         return;
     }
@@ -564,20 +510,22 @@ static void run_line(char* line) {
         return;
     }
 
-    print_error(name, "unknown command (type help for a list)");
+    if (!run_program(copy)) {
+        print_error(name, "unknown command or program (type help for a list)");
+    }
 }
 
 void shell_run(struct Drive* start) {
     char line[LINE_SIZE];
 
-    current.drive = start;
-    memcpy(current.path, "/", 2);
+    location_current.drive = start;
+    memcpy(location_current.path, "/", 2);
 
     while (1) {
         print_set_color(PRINT_COLOR_LIGHT_CYAN, PRINT_COLOR_BLACK);
-        print_str(current.drive->name);
+        print_str(location_current.drive->name);
         print_char(':');
-        print_str(current.path);
+        print_str(location_current.path);
         print_str("> ");
         print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_BLACK);
 

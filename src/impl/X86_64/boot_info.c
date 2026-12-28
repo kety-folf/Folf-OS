@@ -79,6 +79,9 @@ struct SectionsTag {
     uint8_t sections[];
 } __attribute__((packed));
 
+// where grub.cfg gets programs from
+static const char program_folder[] = "/boot/programs/";
+
 static uint64_t info = 0;
 
 void boot_info_init(uint64_t address) {
@@ -225,4 +228,28 @@ const char* boot_info_find_function(uint64_t address, uint64_t* offset) {
     }
     *offset = address - best.address;
     return (const char*) names.address + best.name;
+}
+
+bool boot_info_next_program(uint32_t* index, const char** name, struct BootFile* file) {
+    size_t folder_length = strlen(program_folder);
+    uint32_t position = 0;
+
+    for (const struct Tag* tag = next_tag(NULL); tag != NULL; tag = next_tag(tag)) {
+        const struct FileTag* found = (const struct FileTag*) tag;
+
+        if (tag->type != TAG_FILE || strlen(found->name) <= folder_length
+            || memcmp(found->name, program_folder, folder_length) != 0 || found->end <= found->start) {
+            continue;
+        }
+
+        if (position++ == *index) {
+            (*index)++;
+            *name = found->name + folder_length;
+            file->data = (const uint8_t*) (uint64_t) found->start;
+            file->size = found->end - found->start;
+            return true;
+        }
+    }
+
+    return false;
 }

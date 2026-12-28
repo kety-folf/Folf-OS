@@ -1,0 +1,217 @@
+#include "open_files.h"
+#include "fat.h"
+#include "location.h"
+#include "string.h"
+
+#define MAX_FILES 8
+
+// The file system works with whole sectors, so each file has one here that is
+// partly used.
+struct OpenFile {
+    bool is_open;
+    bool is_new;
+    struct Location location;
+    struct FatEntry entry; // unless it is new
+    struct FatFile file;
+    enum FatResult result; // the first problem with a new file
+    uint32_t position;
+    uint32_t length;
+    uint8_t sector[SECTOR_SIZE];
+};
+
+static struct OpenFile files[MAX_FILES];
+
+const char* problem_text(int64_t problem) {
+    switch (problem) {
+        case PROBLEM_BAD_FILE: return "that file is not open";
+        case PROBLEM_TOO_MANY_FILES: return "too many files are open";
+        case PROBLEM_BAD_ADDRESS: return "bad memory address";
+        case PROBLEM_BAD_CALL: return "unknown system call";
+        case PROBLEM_BAD_PATH: return "no such drive, or the path is too long";
+        case PROBLEM_IN_USE: return "the file is in use";
+    }
+
+    return problem <= 0 && problem >= -FAT_DEVICE_ERROR ? fat_error(-problem) : "unknown problem";
+}
+
+static struct OpenFile* get_file(uint64_t number, bool is_new) {
+    if (number >= MAX_FILES || !files[number].is_open || files[number].is_new != is_new) {
+        return NULL;
+    }
+
+    return &files[number];
+}
+
+static int64_t open_file(const char* path, bool is_new) {
+    int number = 0;
+
+    while (number < MAX_FILES && files[number].is_open) {
+        number++;
+    }
+    if (number == MAX_FILES) {
+        return PROBLEM_TOO_MANY_FILES;
+    }
+
+    struct OpenFile* file = &files[number];
+    memset(file, 0, sizeof(*file));
+    if (location_find(path, &file->location) != NULL) {
+        return PROBLEM_BAD_PATH;
+    }
+
+    struct FatVolume* volume = &file->location.drive->volume;
+    enum FatResult result;
+    if (is_new) {
+        result = fat_can_create(volume, file->location.path);
+    } else {
+        result = fat_find(volume, file->location.path, &file->entry);
+        if (result == FAT_OK && file->entry.is_folder) {
+            result = FAT_IS_A_FOLDER;
+        }
+    }
+    if (result != FAT_OK) {
+        return -(int64_t) result;
+    }
+
+    if (is_new) {
+        fat_create(volume, &file->file);
+    } else {
+        fat_open(volume, &file->entry, &file->file);
+    }
+    file->is_new = is_new;
+    file->is_open = true;
+    return number;
+}
+
+int64_t open_files_open(const char* path) {
+    return open_file(path, false);
+}
+
+int64_t open_files_create(const char* path) {
+    return open_file(path, true);
+}
+
+int64_t open_files_read(uint64_t number, uint8_t* data, uint64_t size) {
+    struct OpenFile* file = get_file(number, false);
+    uint64_t done = 0;
+
+    if (file == NULL) {
+        return PROBLEM_BAD_FILE;
+    }
+
+    while (done < size) {
+        if (file->position == file->length) {
+            enum FatResult result = fat_read(&file->file, file->sector, &file->length);
+
+            file->position = 0;
+            if (result != FAT_OK) {
+                file->length = 0;
+                return -(int64_t) result;
+            }
+            if (file->length == 0) {
+                break;
+            }
+        }
+
+        uint64_t length = file->length - file->position;
+        if (length > size - done) {
+            length = size - done;
+        }
+        memcpy(data + done, file->sector + file->position, length);
+        file->position += length;
+        done += length;
+    }
+
+    return done;
+}
+
+int64_t open_files_write(uint64_t number, const uint8_t* data, uint64_t size) {
+    struct OpenFile* file = get_file(number, true);
+    uint64_t done = 0;
+
+    if (file == NULL) {
+        return PROBLEM_BAD_FILE;
+    }
+
+    while (done < size && file->result == FAT_OK) {
+        uint64_t length = SECTOR_SIZE - file->length;
+        if (length > size - done) {
+            length = size - done;
+        }
+        memcpy(file->sector + file->length, data + done, length);
+        file->length += length;
+        done += length;
+
+        if (file->length == SECTOR_SIZE) {
+            file->result = fat_write(&file->file, file->sector, SECTOR_SIZE);
+            file->length = 0;
+        }
+    }
+
+    return file->result == FAT_OK ? (int64_t) done : -(int64_t) file->result;
+}
+
+static int64_t close_file(struct OpenFile* file, bool keep_new) {
+    enum FatResult result = FAT_OK;
+
+    file->is_open = false;
+    if (!file->is_new) {
+        return 0;
+    }
+
+    result = file->result;
+    if (keep_new && result == FAT_OK) {
+        result = fat_write(&file->file, file->sector, file->length);
+        if (result == FAT_OK) {
+            result = fat_finish(&file->file, file->location.path);
+        }
+    }
+    if (!keep_new || result != FAT_OK) {
+        fat_cancel(&file->file);
+    }
+
+    return -(int64_t) result;
+}
+
+int64_t open_files_close(uint64_t number) {
+    if (number >= MAX_FILES || !files[number].is_open) {
+        return PROBLEM_BAD_FILE;
+    }
+
+    return close_file(&files[number], true);
+}
+
+int64_t open_files_remove(const char* path) {
+    struct Location location;
+    struct FatEntry entry;
+
+    if (location_find(path, &location) != NULL) {
+        return PROBLEM_BAD_PATH;
+    }
+
+    enum FatResult result = fat_find(&location.drive->volume, location.path, &entry);
+    if (result == FAT_OK && entry.is_folder) {
+        result = FAT_IS_A_FOLDER;
+    }
+    if (result != FAT_OK) {
+        return -(int64_t) result;
+    }
+
+    for (int i = 0; i < MAX_FILES; i++) {
+        struct OpenFile* file = &files[i];
+
+        if (file->is_open && !file->is_new && file->location.drive == location.drive
+            && file->entry.folder == entry.folder && file->entry.last_index == entry.last_index) {
+            return PROBLEM_IN_USE;
+        }
+    }
+
+    return -(int64_t) fat_remove(&location.drive->volume, &entry);
+}
+
+void open_files_close_all(bool keep_new) {
+    for (int i = 0; i < MAX_FILES; i++) {
+        if (files[i].is_open) {
+            close_file(&files[i], keep_new);
+        }
+    }
+}

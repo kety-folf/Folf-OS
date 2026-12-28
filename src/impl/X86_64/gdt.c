@@ -21,13 +21,15 @@ struct GdtPointer {
 } __attribute__((packed));
 
 static uint8_t spare_stack[8192] __attribute__((aligned(16)));
-static struct TaskState task_state;
+struct TaskState task_state; // enter_user.asm sets privilege_stacks[0]
 
 static uint64_t gdt[] = {
     0,
     1ull << 43 | 1ull << 44 | 1ull << 47 | 1ull << 53, // code, as in main.asm
     0, // the task state takes two places, filled in below
     0,
+    1ull << 41 | 1ull << 44 | 3ull << 45 | 1ull << 47, // data for programs
+    1ull << 43 | 1ull << 44 | 3ull << 45 | 1ull << 47 | 1ull << 53, // code for programs
 };
 
 void gdt_init() {

@@ -26,6 +26,9 @@ void interrupts_set_irq_handler(uint8_t irq, InterruptHandler handler);
 // the spare stack from gdt_init().
 void interrupts_set_exception_handler(uint8_t exception, uint64_t address, bool use_spare_stack);
 
+// Set the handler for "int 0x80", the only one programs can use themselves.
+void interrupts_set_system_call_handler(uint64_t address);
+
 // Let interrupts happen, once the handlers are ready.
 void interrupts_enable();
 

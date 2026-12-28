@@ -1,17 +1,21 @@
 #include "crash.h"
 #include "boot_info.h"
+#include "cpu_state.h"
 #include "interrupts.h"
 #include "layout.h"
 #include "port.h"
 #include "power.h"
 #include "print.h"
+#include "program.h"
 
 #include <stdbool.h>
 #include <stddef.h>
 
 #define NUM_EXCEPTIONS 32
+#define EXCEPTION_NMI 2
 #define EXCEPTION_DOUBLE_FAULT 8
 #define EXCEPTION_PAGE_FAULT 14
+#define EXCEPTION_MACHINE_CHECK 18
 #define MAX_CALLS 12
 
 extern const uint64_t exception_table[NUM_EXCEPTIONS];
@@ -126,11 +130,43 @@ static void finish_screen() {
     }
 }
 
+static void print_bad_address(const struct CpuState* state, uint64_t address) {
+    print_str(state->error_code & 16 ? "Tried to run " : state->error_code & 2 ? "Tried to write to " : "Tried to read ");
+    print_hex(address);
+    print_str(address < 4096 ? " (a NULL pointer?)\n" : state->error_code & 1 ? " (protected)\n" : " (nothing there)\n");
+}
+
+// Stop a program, but keep everything else running.
 __attribute__((noreturn))
-void crash_from_exception(const struct CrashState* state) {
+static void stop_program(const struct CpuState* state, const char* name, uint64_t address) {
+    print_set_color(PRINT_COLOR_LIGHT_RED, PRINT_COLOR_BLACK);
+    print_start_line();
+    print_str(program_name());
+    print_str(" crashed: ");
+    print_str(name != NULL ? name : "Unknown problem");
+    print_newline();
+    if (state->exception == EXCEPTION_PAGE_FAULT) {
+        print_bad_address(state, address);
+    }
+    print_str("It happened at ");
+    print_hex(state->rip);
+    print_newline();
+
+    program_crashed();
+}
+
+__attribute__((noreturn))
+void crash_from_exception(const struct CpuState* state) {
     const char* name = state->exception < NUM_EXCEPTIONS ? exception_names[state->exception] : NULL;
     uint64_t address;
     __asm__ volatile ("mov %%cr2, %0" : "=r"(address));
+
+    // these three are never a program's fault
+    bool is_hardware = state->exception == EXCEPTION_NMI || state->exception == EXCEPTION_DOUBLE_FAULT
+        || state->exception == EXCEPTION_MACHINE_CHECK;
+    if (is_from_program(state->cs) && !is_hardware) {
+        stop_program(state, name, address);
+    }
 
     // With no stack left, the CPU can't report the page fault, so it reports a
     // double fault.
@@ -140,9 +176,7 @@ void crash_from_exception(const struct CrashState* state) {
     start_screen(is_stack_full ? "Out of stack space (too many nested calls?)" : name != NULL ? name : "Unknown problem");
 
     if (state->exception == EXCEPTION_PAGE_FAULT && !is_stack_full) {
-        print_str(state->error_code & 16 ? "Tried to run " : state->error_code & 2 ? "Tried to write to " : "Tried to read ");
-        print_hex(address);
-        print_str(address < 4096 ? " (a NULL pointer?)\n" : state->error_code & 1 ? " (protected)\n" : " (nothing there)\n");
+        print_bad_address(state, address);
     }
 
     print_str("\nWhere it happened, then what called it:\n");

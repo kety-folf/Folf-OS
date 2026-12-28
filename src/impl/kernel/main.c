@@ -11,8 +11,10 @@
 #include "pages.h"
 #include "paging.h"
 #include "print.h"
+#include "program.h"
 #include "shell.h"
 #include "timer.h"
+#include "user_mode.h"
 
 // Find the disk Folf-OS was installed to, or use memory if it isn't readable.
 static struct Drive* find_installed_drive() {
@@ -70,6 +72,7 @@ void kernel_main(uint64_t boot_info_address) {
     gdt_init();
     interrupts_init();
     crash_init();
+    user_mode_init();
     paging_protect_kernel();
     find_memory();
     keyboard_init();
@@ -84,6 +87,7 @@ void kernel_main(uint64_t boot_info_address) {
         start = find_installed_drive();
     } else {
         boot_menu();
+        program_copy_all(&drives_get(0)->volume);
     }
 
     print_str("\nType help for a list of commands.\n\n");

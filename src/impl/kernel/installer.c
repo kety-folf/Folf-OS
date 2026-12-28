@@ -5,6 +5,7 @@
 #include "keyboard.h"
 #include "power.h"
 #include "print.h"
+#include "program.h"
 #include "string.h"
 
 // How an installed disk is laid out:
@@ -99,30 +100,6 @@ static bool write_sectors(struct BlockDevice* disk, uint64_t start, const uint8_
     return disk->flush(disk);
 }
 
-static enum FatResult write_file(struct FatVolume* volume, const char* path, const struct BootFile* source) {
-    struct FatFile file;
-    enum FatResult result = FAT_OK;
-
-    fat_create(volume, &file);
-    for (uint32_t done = 0; done < source->size && result == FAT_OK; done += SECTOR_SIZE) {
-        uint8_t data[SECTOR_SIZE];
-        uint32_t left = source->size - done;
-        uint32_t length = left < SECTOR_SIZE ? left : SECTOR_SIZE;
-
-        memcpy(data, source->data + done, length);
-        result = fat_write(&file, data, length);
-    }
-
-    if (result == FAT_OK) {
-        result = fat_finish(&file, path);
-    }
-    if (result != FAT_OK) {
-        fat_cancel(&file);
-    }
-
-    return result;
-}
-
 static bool is_same_file(struct FatVolume* volume, const struct FatEntry* entry, const struct BootFile* source) {
     struct FatFile file;
     uint8_t data[SECTOR_SIZE];
@@ -149,7 +126,7 @@ static bool install_kernel(struct FatVolume* volume, const struct BootFile* kern
 
     // read-only, so that rm can't stop Folf-OS from starting
     return fat_make_folder(volume, "/boot") == FAT_OK
-        && write_file(volume, "/boot/kernel.bin", kernel) == FAT_OK
+        && fat_write_whole(volume, "/boot/kernel.bin", kernel->data, kernel->size) == FAT_OK
         && fat_find(volume, "/boot/kernel.bin", &entry) == FAT_OK
         && is_same_file(volume, &entry, kernel)
         && fat_set_read_only(volume, &entry) == FAT_OK;
@@ -204,6 +181,9 @@ static const char* install(struct BlockDevice* disk, const struct InstallFiles* 
     print_str("Copying Folf-OS...\n");
     if (!install_kernel(&volume, &files->kernel)) {
         return "can't copy the kernel";
+    }
+    if (program_copy_all(&volume) != FAT_OK) {
+        return "can't copy the programs";
     }
 
     print_str("Installing GRUB...\n");

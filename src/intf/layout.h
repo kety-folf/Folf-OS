@@ -13,3 +13,4 @@ extern uint8_t stack_bottom[];
 extern uint8_t stack_top[];
 
 extern uint64_t page_table_l2[];
+extern uint64_t page_table_l4[];
