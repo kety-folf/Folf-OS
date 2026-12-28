@@ -27,6 +27,7 @@ struct IdtPointer {
 } __attribute__((packed));
 
 static struct IdtEntry idt[256];
+static void (*end_function)() = 0; // only after interrupts_replace_controller
 
 static void set_entry(uint8_t vector, uint64_t address, uint8_t spare_stack) {
     idt[vector] = (struct IdtEntry) {
@@ -105,11 +106,25 @@ void interrupts_set_system_call_handler(uint64_t address) {
     idt[0x80].type = 0xEE; // allowed from ring 3
 }
 
+void interrupts_replace_controller(void (*end)()) {
+    port_write(PIC1_DATA, 0xFF);
+    port_write(PIC2_DATA, 0xFF);
+    end_function = end;
+}
+
+uint8_t interrupts_irq_vector(uint8_t irq) {
+    return IRQ_BASE + irq;
+}
+
 void interrupts_enable() {
     __asm__ volatile ("sti");
 }
 
 void interrupts_end_irq(uint8_t irq) {
+    if (end_function != 0) {
+        end_function();
+        return;
+    }
     if (irq >= 8) {
         port_write(PIC2_COMMAND, PIC_END_OF_INTERRUPT);
     }

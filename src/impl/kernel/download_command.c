@@ -167,4 +167,7 @@ void command_get(char* address, char* to) {
     print_str(" (");
     print_size(download.size);
     print_str(")\n");
+    if (url.is_secure) {
+        print_str("Nobody could read along, but Folf-OS can't check yet who the server really is\n");
+    }
 }

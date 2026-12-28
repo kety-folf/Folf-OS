@@ -9,6 +9,7 @@
 #define HTTP_PATH_SIZE 1024
 
 struct HttpUrl {
+    bool is_secure; // HTTPS
     char host[HTTP_HOST_SIZE];
     uint16_t port;
     char path[HTTP_PATH_SIZE]; // always starts with "/"

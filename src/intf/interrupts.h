@@ -32,6 +32,11 @@ void interrupts_set_system_call_handler(uint64_t address);
 // For processors after the first: use the same handlers.
 void interrupts_init_processor();
 
+// Stop using the old interrupt controller (PIC). From now on, the same handlers
+// are called by another one, and end tells it that an interrupt was handled.
+void interrupts_replace_controller(void (*end)());
+uint8_t interrupts_irq_vector(uint8_t irq);
+
 // Set the handler for an interrupt that a processor gives to itself.
 void interrupts_set_processor_handler(uint8_t vector, InterruptHandler handler);
 

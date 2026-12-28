@@ -2,6 +2,7 @@
 #include "acpi.h"
 #include "gdt.h"
 #include "interrupts.h"
+#include "keyboard.h"
 #include "layout.h"
 #include "pages.h"
 #include "paging.h"
@@ -36,6 +37,18 @@
 #define APIC_BASE_REGISTER 0x1B
 #define APIC_IS_ON (1 << 11)
 #define APIC_IS_NEW_KIND (1 << 10) // x2APIC, which isn't used through memory
+
+// The I/O APIC: write which register you want, then use the other address.
+#define IO_APIC_REGISTER 0
+#define IO_APIC_VALUE (0x10 / 4)
+#define IO_APIC_VERSION 1
+#define IO_APIC_FIRST_LINE 0x10 // two registers for each line
+#define LINE_IS_LOW (1 << 13)
+#define LINE_IS_LEVEL (1 << 15)
+#define UNCACHED_START 0xC0000000 // see main.asm
+
+#define TIMER_IRQ 0
+#define KEYBOARD_IRQ 1
 
 #define TIMER_VECTOR 0x40
 #define FALSE_VECTOR 0xFF
@@ -131,6 +144,58 @@ void processors_stop_others() {
     }
 }
 
+// ---- Interrupts from devices ----
+// The old interrupt controller (PIC) is from when PCs had one processor. With
+// more, interrupts from it can get lost, and then the clock and keyboard stop.
+
+static void end_interrupt() {
+    APIC[APIC_END] = 0;
+}
+
+static void write_line(volatile uint32_t* io_apic, const struct AcpiMachine* machine, uint8_t irq, uint8_t processor) {
+    uint32_t place = IO_APIC_FIRST_LINE + 2 * machine->irqs[irq].line;
+    uint32_t value = interrupts_irq_vector(irq);
+
+    if (machine->irqs[irq].is_low) {
+        value |= LINE_IS_LOW;
+    }
+    if (machine->irqs[irq].is_level) {
+        value |= LINE_IS_LEVEL;
+    }
+
+    // this line is switched on by the last one
+    io_apic[IO_APIC_REGISTER] = place + 1;
+    io_apic[IO_APIC_VALUE] = (uint32_t) processor << 24;
+    io_apic[IO_APIC_REGISTER] = place;
+    io_apic[IO_APIC_VALUE] = value;
+}
+
+// Let the I/O APIC send the clock and keyboard to this processor. The network
+// card and disks don't use interrupts. False if that isn't possible.
+static bool use_io_apic(const struct AcpiMachine* machine) {
+    volatile uint32_t* io_apic = (volatile uint32_t*) (uint64_t) machine->io_apic;
+
+    if (machine->io_apic < UNCACHED_START || machine->io_apic % 16 != 0) {
+        return false;
+    }
+
+    io_apic[IO_APIC_REGISTER] = IO_APIC_VERSION;
+    uint32_t last_line = io_apic[IO_APIC_VALUE] >> 16 & 0xFF;
+    if (machine->irqs[TIMER_IRQ].line > last_line || machine->irqs[KEYBOARD_IRQ].line > last_line) {
+        return false;
+    }
+
+    uint8_t own_id = APIC[APIC_ID] >> 24;
+    interrupts_disable();
+    interrupts_replace_controller(end_interrupt);
+    APIC[APIC_LINE0] = 1 << 16; // off: this is where the PIC is connected
+    write_line(io_apic, machine, TIMER_IRQ, own_id);
+    write_line(io_apic, machine, KEYBOARD_IRQ, own_id);
+    keyboard_forget(); // a key pressed during the change could block the rest
+    interrupts_enable();
+    return true;
+}
+
 // ---- Starting ----
 
 // This is too early for timer_rest.
@@ -212,31 +277,33 @@ static bool start_one(uint8_t id) {
 
 void processors_start() {
     static uint8_t saved[PAGE_SIZE];
-    uint8_t ids[MAX_PROCESSORS];
-    int found = acpi_find_processors(ids, MAX_PROCESSORS);
+    struct AcpiMachine machine;
 
-    if (found < 2 || !has_apic()) {
+    if (!acpi_find(&machine) || machine.num_processors < 2 || !has_apic()) {
         return;
     }
 
     interrupts_set_processor_handler(TIMER_VECTOR, apic_timer);
     interrupts_set_processor_handler(FALSE_VECTOR, ignore);
-    APIC[APIC_LINE0] = 0x700; // keep getting the timer and keyboard
+    APIC[APIC_LINE0] = 0x700; // keep getting interrupts from the PIC for now
     APIC[APIC_LINE1] = 0x400;
     APIC[APIC_ENABLE] = 0x100 | FALSE_VECTOR;
     APIC[APIC_LINE0] = 0x700; // can only be switched on once it is enabled
     APIC[APIC_LINE1] = 0x400;
     measure_timer();
+    if (!use_io_apic(&machine)) {
+        return;
+    }
 
     // borrow this memory for a moment
     memcpy(saved, (void*) START, PAGE_SIZE);
     memcpy((void*) START, start_processor, start_processor_end - start_processor);
 
     uint8_t own_id = APIC[APIC_ID] >> 24;
-    for (int i = 0; i < found; i++) {
+    for (int i = 0; i < machine.num_processors; i++) {
         // If one doesn't start, stop here: it could still wake up later, and
         // use what is meant for the next one.
-        if (ids[i] != own_id && !start_one(ids[i])) {
+        if (machine.processors[i] != own_id && !start_one(machine.processors[i])) {
             return;
         }
     }

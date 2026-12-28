@@ -22,6 +22,7 @@ enum NetResult {
     NET_SEND_FAILED,
     NET_REFUSED,
     NET_CLOSED,
+    NET_NOT_SECURE,
 };
 
 // Addresses are numbers: 192.168.1.2 is 0xC0A80102. 0 means not set.

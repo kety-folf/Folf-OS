@@ -7,6 +7,10 @@
 // Call after interrupts_init().
 void keyboard_init();
 
+// Throw away keys that weren't handled. The keyboard sends no more interrupts
+// until old data has been read.
+void keyboard_forget();
+
 // Set a function to call again and again while the shell waits for a key.
 void keyboard_set_idle(void (*idle)());
 

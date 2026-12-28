@@ -35,6 +35,7 @@ static const uint8_t everyone[6] = { 255, 255, 255, 255, 255, 255 };
 // ---- Pretend time ----
 
 static uint64_t now = 0;
+void random_bytes(uint8_t* data, size_t size) { while (size--) *data++ = rand(); }
 uint64_t timer_ms() { return now; }
 static void web_tick();
 void timer_rest() { now++; web_tick(); }
@@ -468,7 +469,8 @@ static void test_urls() {
     CHECK(!http_read_url("HTTP://a.b:8080/c/d.txt?e=f#g", &url) && url.port == 8080 && !strcmp(url.path, "/c/d.txt?e=f"));
     CHECK(!http_read_url("a.b?x", &url) && !strcmp(url.host, "a.b") && !strcmp(url.path, "/?x"));
     CHECK(!http_read_url("a:65535", &url) && url.port == 65535);
-    CHECK(says(http_read_url("https://a.b/", &url), "HTTPS"));
+    CHECK(!http_read_url("https://a.b/", &url) && url.is_secure && url.port == 443);
+    CHECK(!http_read_url("http://a.b/", &url) && !url.is_secure);
     const char* bad[] = { "", "http://", "/x", "a:", "a:0/", "a:65536/", "a:99999999999/", "a:1x", "ftp://a", "user@host/", "a/b c", "a/b\r\nX: y", "a/\x80", "a_b/" };
     for (int i = 0; i < 14; i++) CHECK(http_read_url(bad[i], &url) != NULL);
     memset(text, 'a', sizeof(text)); text[1999] = 0; CHECK(http_read_url(text, &url) != NULL);
@@ -511,7 +513,7 @@ static void test_download() {
     // forwards
     web_reset(500); web.forward = "/new?x"; CHECK(!get("example.com/old") && is_right() && !strncmp(web.request, "GET /new?x HTTP", 15));
     web_reset(500); web.forward = "http://www.other.org/z"; CHECK(!get("example.com/old") && is_right() && strstr(web.request, "Host: www.other.org\r\n"));
-    web_reset(500); web.forward = "https://example.com/"; CHECK(says(get("example.com"), "HTTPS") && got_size == 0);
+    web_reset(500); web.forward = "https://example.com/"; CHECK(says(get("example.com"), "no answer") && got_size == 0); // only the port for HTTP answers
     web_reset(500); web.forward = "//evil/"; CHECK(get("example.com") != NULL);
     web_reset(0); strcpy(web.head, "HTTP/1.1 302 Loop\r\nLocation: /\r\n\r\n"); CHECK(says(get("example.com"), "somewhere else") && web.connections == 6);
 }

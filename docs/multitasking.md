@@ -45,6 +45,8 @@ works.
 - **The kernel runs on one processor at a time.** A program that makes a system
   call takes the kernel lock first, and waits if another one has it. That is why
   the rules above are still enough.
+- With more than one processor, the I/O APIC delivers the keyboard's and clock's
+  interrupts, instead of the old PIC. Without an I/O APIC, only one is used.
 - The keyboard and the clock always use the first processor, and their interrupts
   don't take the lock. What they share with the rest must be safe to change at
   any moment.

@@ -95,6 +95,36 @@ void sha256(const void* data, size_t size, uint8_t hash[SHA256_SIZE]) {
     finish(state, 0, data, size, hash);
 }
 
+void sha256_start(struct Sha256* sha) {
+    memcpy(sha->state, start_state, sizeof(sha->state));
+    sha->size = 0;
+}
+
+void sha256_add(struct Sha256* sha, const void* data, size_t size) {
+    const uint8_t* bytes = data;
+
+    while (size > 0) {
+        size_t used = sha->size % BLOCK_SIZE;
+        size_t length = size < BLOCK_SIZE - used ? size : BLOCK_SIZE - used;
+
+        memcpy(sha->block + used, bytes, length);
+        sha->size += length;
+        bytes += length;
+        size -= length;
+        if (used + length == BLOCK_SIZE) {
+            add_block(sha->state, sha->block);
+        }
+    }
+}
+
+void sha256_finish(const struct Sha256* sha, uint8_t hash[SHA256_SIZE]) {
+    uint32_t state[8];
+    size_t used = sha->size % BLOCK_SIZE;
+
+    memcpy(state, sha->state, sizeof(state));
+    finish(state, sha->size - used, sha->block, used, hash);
+}
+
 // HMAC: hash the data together with a key. The key was already mixed into the
 // two states.
 static void hash_with_key(const uint32_t inner[8], const uint32_t outer[8], const uint8_t* data, size_t size, uint8_t hash[SHA256_SIZE]) {
@@ -106,26 +136,39 @@ static void hash_with_key(const uint32_t inner[8], const uint32_t outer[8], cons
     finish(state, BLOCK_SIZE, hash, SHA256_SIZE, hash);
 }
 
-void password_hash(const char* password, const uint8_t salt[SALT_SIZE], uint32_t rounds, uint8_t hash[SHA256_SIZE]) {
-    uint32_t inner[8];
-    uint32_t outer[8];
+// Mix a key into the two states.
+static void use_key(const uint8_t* key, size_t size, uint32_t inner[8], uint32_t outer[8]) {
     uint8_t block[BLOCK_SIZE] = { 0 };
-    uint8_t first[SALT_SIZE + 4] = { 0 };
-    uint8_t round[SHA256_SIZE];
-    size_t length = strlen(password);
 
-    memcpy(block, password, length < BLOCK_SIZE ? length : BLOCK_SIZE);
+    memcpy(block, key, size < BLOCK_SIZE ? size : BLOCK_SIZE);
     for (int i = 0; i < BLOCK_SIZE; i++) {
         block[i] ^= 0x36;
     }
-    memcpy(inner, start_state, sizeof(inner));
+    memcpy(inner, start_state, sizeof(start_state));
     add_block(inner, block);
     for (int i = 0; i < BLOCK_SIZE; i++) {
         block[i] ^= 0x36 ^ 0x5C;
     }
-    memcpy(outer, start_state, sizeof(outer));
+    memcpy(outer, start_state, sizeof(start_state));
     add_block(outer, block);
+    memset(block, 0, sizeof(block));
+}
 
+void sha256_with_key(const uint8_t* key, size_t key_size, const void* data, size_t size, uint8_t hash[SHA256_SIZE]) {
+    uint32_t inner[8];
+    uint32_t outer[8];
+
+    use_key(key, key_size, inner, outer);
+    hash_with_key(inner, outer, data, size, hash);
+}
+
+void password_hash(const char* password, const uint8_t salt[SALT_SIZE], uint32_t rounds, uint8_t hash[SHA256_SIZE]) {
+    uint32_t inner[8];
+    uint32_t outer[8];
+    uint8_t first[SALT_SIZE + 4] = { 0 };
+    uint8_t round[SHA256_SIZE];
+
+    use_key((const uint8_t*) password, strlen(password), inner, outer);
     memcpy(first, salt, SALT_SIZE);
     first[SALT_SIZE + 3] = 1;
     hash_with_key(inner, outer, first, sizeof(first), round);
@@ -137,6 +180,4 @@ void password_hash(const char* password, const uint8_t salt[SALT_SIZE], uint32_t
             hash[j] ^= round[j];
         }
     }
-
-    memset(block, 0, sizeof(block));
 }

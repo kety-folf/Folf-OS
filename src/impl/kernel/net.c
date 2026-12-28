@@ -90,6 +90,7 @@ const char* net_error(enum NetResult result) {
         case NET_SEND_FAILED: return "the network card could not send";
         case NET_REFUSED: return "nothing is listening there";
         case NET_CLOSED: return "the connection was lost";
+        case NET_NOT_SECURE: return "could not make a secure connection";
     }
 
     return "unknown error";

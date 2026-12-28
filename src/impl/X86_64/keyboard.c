@@ -138,13 +138,14 @@ static void keyboard_irq(struct InterruptFrame* frame) {
 }
 
 void keyboard_init() {
-    // Throw away keys pressed during boot: the keyboard sends no more
-    // interrupts until old data has been read.
+    keyboard_forget(); // pressed during boot
+    interrupts_set_irq_handler(KEYBOARD_IRQ, keyboard_irq);
+}
+
+void keyboard_forget() {
     for (int i = 0; i < 16 && (port_read(KEYBOARD_STATUS) & 1); i++) {
         port_read(KEYBOARD_DATA);
     }
-
-    interrupts_set_irq_handler(KEYBOARD_IRQ, keyboard_irq);
 }
 
 bool keyboard_take_background_key() {

@@ -3,6 +3,7 @@
 #include "string.h"
 #include "tcp.h"
 #include "timer.h"
+#include "tls.h"
 
 #include <stddef.h>
 
@@ -13,6 +14,7 @@
 #define BAD_ANSWER "the server gave an answer that makes no sense"
 
 static const struct HttpHandlers* handlers;
+static bool is_secure; // the connection that is open now
 
 // What has arrived but isn't used yet
 static uint8_t received[4096];
@@ -54,10 +56,10 @@ static bool is_host_character(char character) {
 const char* http_read_url(const char* text, struct HttpUrl* url) {
     size_t length = 0;
 
-    if (starts_with(text, "https://")) {
-        return "needs HTTPS, which Folf-OS can't use yet";
-    }
-    if (starts_with(text, "http://")) {
+    url->is_secure = starts_with(text, "https://");
+    if (url->is_secure) {
+        text += 8;
+    } else if (starts_with(text, "http://")) {
         text += 7;
     }
 
@@ -72,7 +74,7 @@ const char* http_read_url(const char* text, struct HttpUrl* url) {
         return "not a web address";
     }
 
-    url->port = 80;
+    url->port = url->is_secure ? 443 : 80;
     if (*text == ':') {
         uint32_t port = 0;
 
@@ -109,6 +111,27 @@ const char* http_read_url(const char* text, struct HttpUrl* url) {
     return NULL;
 }
 
+// ---- Connecting ----
+
+static enum NetResult connect(const struct HttpUrl* url) {
+    uint32_t address;
+
+    is_secure = url->is_secure;
+    enum NetResult result = net_find_address(url->host, &address);
+    if (result != NET_OK) {
+        return result;
+    }
+    return is_secure ? tls_connect(address, url->port, url->host) : tcp_connect(address, url->port);
+}
+
+static void close() {
+    if (is_secure) {
+        tls_close();
+    } else {
+        tcp_close();
+    }
+}
+
 // ---- Sending ----
 
 static bool add_text(char* text, size_t size, size_t* length, const char* more) {
@@ -127,7 +150,7 @@ static const char* send_request(const struct HttpUrl* url) {
     char port[7] = "";
     size_t length = 0;
 
-    if (url->port != 80) {
+    if (url->port != (url->is_secure ? 443 : 80)) {
         char digits[5];
         int count = 0;
         int i = 0;
@@ -152,7 +175,7 @@ static const char* send_request(const struct HttpUrl* url) {
         return "the address is too long";
     }
 
-    enum NetResult result = tcp_send((const uint8_t*) text, length);
+    enum NetResult result = is_secure ? tls_send((const uint8_t*) text, length) : tcp_send((const uint8_t*) text, length);
     return result == NET_OK ? NULL : net_error(result);
 }
 
@@ -163,7 +186,9 @@ static const char* fill() {
     uint64_t start = timer_ms();
 
     while (position == available && !is_ended) {
-        enum NetResult result = tcp_receive(timer_ms() + 100, received, sizeof(received), &available);
+        uint64_t until = timer_ms() + 100;
+        enum NetResult result = is_secure ? tls_receive(until, received, sizeof(received), &available)
+            : tcp_receive(until, received, sizeof(received), &available);
 
         position = 0;
         if (handlers->should_stop()) {
@@ -430,14 +455,9 @@ const char* http_get(const struct HttpUrl* first_url, const struct HttpHandlers*
     handlers = new_handlers;
 
     for (int i = 0; i <= MAX_FORWARDS; i++) {
-        uint32_t address;
-
-        enum NetResult result = net_find_address(url.host, &address);
-        if (result == NET_OK) {
-            result = tcp_connect(address, url.port);
-        }
+        enum NetResult result = connect(&url);
         if (result != NET_OK) {
-            tcp_close();
+            close();
             return net_error(result);
         }
 
@@ -445,7 +465,7 @@ const char* http_get(const struct HttpUrl* first_url, const struct HttpHandlers*
         available = 0;
         is_ended = false;
         const char* problem = get_once(&url, &answer);
-        tcp_close();
+        close();
         if (problem != NULL || answer.forward[0] == '\0') {
             return problem;
         }
@@ -461,9 +481,13 @@ const char* http_get(const struct HttpUrl* first_url, const struct HttpHandlers*
             }
             problem = http_read_url(text, &next);
             next.port = url.port;
+            next.is_secure = url.is_secure;
             url = next;
         } else if (starts_with(answer.forward, "http")) {
             problem = http_read_url(answer.forward, &url);
+            if (problem == NULL && is_secure && !url.is_secure) {
+                problem = "the server wants to continue without HTTPS";
+            }
         } else {
             problem = BAD_ANSWER;
         }
