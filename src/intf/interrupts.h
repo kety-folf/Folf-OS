@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 // What the CPU pushes on the stack before it calls an interrupt handler.
@@ -20,6 +21,10 @@ void interrupts_init();
 
 // Set the handler for a hardware interrupt (0-15) and switch it on.
 void interrupts_set_irq_handler(uint8_t irq, InterruptHandler handler);
+
+// Set the handler for a CPU exception (0-31), written in assembly. It can use
+// the spare stack from gdt_init().
+void interrupts_set_exception_handler(uint8_t exception, uint64_t address, bool use_spare_stack);
 
 // Let interrupts happen, once the handlers are ready.
 void interrupts_enable();

@@ -28,16 +28,19 @@ struct IdtPointer {
 
 static struct IdtEntry idt[256];
 
-static void set_handler(uint8_t vector, InterruptHandler handler) {
-    uint64_t address = (uint64_t) handler;
-
+static void set_entry(uint8_t vector, uint64_t address, uint8_t spare_stack) {
     idt[vector] = (struct IdtEntry) {
         .offset_low = address & 0xFFFF,
         .selector = 0x08, // gdt64.code_segment in main.asm
+        .ist = spare_stack, // 0 for none
         .type = 0x8E, // present, ring 0, 64-bit interrupt gate
         .offset_middle = (address >> 16) & 0xFFFF,
         .offset_high = address >> 32,
     };
+}
+
+static void set_handler(uint8_t vector, InterruptHandler handler) {
+    set_entry(vector, (uint64_t) handler, 0);
 }
 
 // The interrupt controller can raise a false ("spurious") IRQ 7 or 15 even
@@ -83,6 +86,10 @@ void interrupts_set_irq_handler(uint8_t irq, InterruptHandler handler) {
         port_write(PIC2_DATA, port_read(PIC2_DATA) & ~(1 << (irq - 8)));
         port_write(PIC1_DATA, port_read(PIC1_DATA) & ~(1 << 2));
     }
+}
+
+void interrupts_set_exception_handler(uint8_t exception, uint64_t address, bool use_spare_stack) {
+    set_entry(exception, address, use_spare_stack ? 1 : 0);
 }
 
 void interrupts_enable() {

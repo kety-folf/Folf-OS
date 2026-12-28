@@ -17,11 +17,11 @@ x86_64_object_files := $(x86_64_c_object_files) $(x86_64_asm_object_files)
 
 $(kernel_object_files): build/kernel/%.o : src/impl/kernel/%.c
 	mkdir -p $(dir $@) && \
-	$(CC) -c -I src/intf -ffreestanding -mno-red-zone -mgeneral-regs-only $(patsubst build/kernel/%.o, src/impl/kernel/%.c, $@) -o $@
+	$(CC) -c -I src/intf -ffreestanding -mno-red-zone -mgeneral-regs-only -fno-omit-frame-pointer $(patsubst build/kernel/%.o, src/impl/kernel/%.c, $@) -o $@
 
 $(x86_64_c_object_files): build/x86_64/%.o : src/impl/x86_64/%.c
 	mkdir -p $(dir $@) && \
-	$(CC) -c -I src/intf -ffreestanding -mno-red-zone -mgeneral-regs-only $(patsubst build/x86_64/%.o, src/impl/x86_64/%.c, $@) -o $@
+	$(CC) -c -I src/intf -ffreestanding -mno-red-zone -mgeneral-regs-only -fno-omit-frame-pointer $(patsubst build/x86_64/%.o, src/impl/x86_64/%.c, $@) -o $@
 
 $(x86_64_asm_object_files): build/x86_64/%.o : src/impl/x86_64/%.asm
 	mkdir -p $(dir $@) && \
@@ -37,7 +37,7 @@ build-x86_64: $(kernel_object_files) $(x86_64_object_files)
 	grub-mkimage -O i386-pc -d $(GRUB) -p "(,msdos1)/boot/grub" -c src/targets/x86_64/installed.cfg -o $(ISO)/boot/install/core.img biosdisk part_msdos fat multiboot2 boot && \
 	grub-mkrescue -d $(GRUB) -o dist/x86_64/kernel.iso $(ISO)
 
-# Test the file system and network code on this computer, without booting
+# Test the file system, network and memory code on this computer, without booting
 TEST_CC := gcc -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover -I src/intf
 
 .PHONY: test
@@ -45,5 +45,7 @@ test:
 	mkdir -p build/tests && \
 	$(TEST_CC) tests/fat_test.c src/impl/kernel/fat.c src/impl/kernel/names.c -o build/tests/fat_test && \
 	$(TEST_CC) tests/net_test.c src/impl/kernel/net.c src/impl/kernel/dhcp.c src/impl/kernel/dns.c src/impl/kernel/names.c -o build/tests/net_test && \
+	$(TEST_CC) tests/memory_test.c src/impl/kernel/pages.c src/impl/kernel/memory.c -o build/tests/memory_test && \
 	build/tests/fat_test && \
-	build/tests/net_test
+	build/tests/net_test && \
+	build/tests/memory_test

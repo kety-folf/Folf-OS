@@ -12,6 +12,7 @@ long_mode_start:
     mov fs, ax
     mov gs, ax
 
+    xor ebp, ebp ; marks the end of the list of calls for crash.c
     mov edi, edi ; clear the top half of rdi, the first argument
 	call kernel_main
     hlt

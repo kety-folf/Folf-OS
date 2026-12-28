@@ -1,0 +1,48 @@
+# Memory and crashes
+
+## Using memory
+
+```c
+struct Thing* thing = memory_alloc(sizeof(struct Thing)); // NULL if there isn't enough
+memory_free(thing);
+```
+
+Memory starts filled with zeros. For whole 4 KB pages, use `pages_alloc` and
+`pages_free`. Neither can be used in interrupt handlers. The `memory` command
+shows how much is in use.
+
+| File | Job |
+|---|---|
+| `kernel/pages.c` | Hands out 4 KB pages, from the list of RAM that GRUB gives us |
+| `kernel/memory.c` | Hands out pieces of any size |
+| `X86_64/paging.c` | Protects memory that must not be used |
+
+## When something goes wrong
+
+A mistake in the kernel shows a red screen with the problem, the function it
+happened in and what called it. Any key restarts the computer. Type `crash` for
+ways to try it.
+
+These are noticed:
+
+- CPU exceptions, such as dividing by zero or using a bad address
+- using a NULL pointer
+- running out of stack space
+- changing the kernel's code or constants
+- freeing memory twice, or writing past the end of it (noticed when it is freed)
+
+To stop with a message when the kernel finds a problem itself, call
+`crash("What went wrong")`.
+
+| File | Job |
+|---|---|
+| `X86_64/boot/exceptions.asm` | Saves the registers |
+| `X86_64/crash.c` | Shows the screen |
+| `X86_64/gdt.c` | Sets up a spare stack, for when the normal one is full |
+
+## Limits
+
+- Only the first 3 GB of RAM is used.
+- Folf-OS needs at least 12 MB, mostly for the 8 MB `ram:` drive.
+- Any mistake stops everything. There are no separate programs yet to stop
+  instead.

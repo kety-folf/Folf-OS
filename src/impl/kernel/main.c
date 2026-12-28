@@ -1,10 +1,15 @@
 #include "boot_info.h"
+#include "crash.h"
 #include "drives.h"
 #include "e1000.h"
+#include "gdt.h"
 #include "installer.h"
 #include "interrupts.h"
 #include "keyboard.h"
+#include "layout.h"
 #include "net.h"
+#include "pages.h"
+#include "paging.h"
 #include "print.h"
 #include "shell.h"
 #include "timer.h"
@@ -20,6 +25,18 @@ static struct Drive* find_installed_drive() {
     }
 
     return drives_get(0);
+}
+
+// Find out which memory is free.
+static void find_memory() {
+    pages_init();
+    boot_info_each_ram(pages_add);
+    boot_info_each_used(pages_take);
+    pages_take((uint64_t) kernel_start, (uint64_t) kernel_end);
+
+    if (pages_available() == 0) {
+        crash("GRUB did not say how much memory there is");
+    }
 }
 
 static void boot_menu() {
@@ -50,7 +67,11 @@ void kernel_main(uint64_t boot_info_address) {
     print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_BLACK);
 
     boot_info_init(boot_info_address);
+    gdt_init();
     interrupts_init();
+    crash_init();
+    paging_protect_kernel();
+    find_memory();
     keyboard_init();
     timer_init();
     interrupts_enable();

@@ -6,6 +6,13 @@
 #define TAG_END 0
 #define TAG_OPTIONS 1
 #define TAG_FILE 3
+#define TAG_MEMORY 6
+#define TAG_SECTIONS 9
+
+#define MEMORY_IS_RAM 1
+#define SECTION_SYMBOLS 2
+#define SYMBOL_ANY 0
+#define SYMBOL_FUNCTION 2
 
 // setup_page_tables in main.asm makes the first 4 GB usable
 #define MEMORY_LIMIT 0x100000000
@@ -26,6 +33,51 @@ struct FileTag {
     uint32_t end;
     char name[];
 };
+
+struct MemoryPart {
+    uint64_t start;
+    uint64_t size;
+    uint32_t type;
+    uint32_t reserved;
+};
+
+struct MemoryTag {
+    struct Tag tag;
+    uint32_t part_size;
+    uint32_t version;
+    uint8_t parts[];
+};
+
+// The sections of kernel.bin, in the ELF format.
+struct Section {
+    uint32_t name;
+    uint32_t type;
+    uint64_t flags;
+    uint64_t address;
+    uint64_t offset;
+    uint64_t size;
+    uint32_t link;
+    uint32_t extra;
+    uint64_t alignment;
+    uint64_t entry_size;
+};
+
+struct Symbol {
+    uint32_t name;
+    uint8_t type;
+    uint8_t visibility;
+    uint16_t section;
+    uint64_t address;
+    uint64_t size;
+};
+
+struct SectionsTag {
+    struct Tag tag;
+    uint32_t count;
+    uint32_t section_size;
+    uint32_t names;
+    uint8_t sections[];
+} __attribute__((packed));
 
 static uint64_t info = 0;
 
@@ -76,4 +128,101 @@ bool boot_info_find_file(const char* name, struct BootFile* file) {
     }
 
     return false;
+}
+
+static const struct Tag* find_tag(uint32_t type) {
+    const struct Tag* tag = next_tag(NULL);
+
+    while (tag != NULL && tag->type != type) {
+        tag = next_tag(tag);
+    }
+
+    return tag;
+}
+
+void boot_info_each_ram(void (*function)(uint64_t start, uint64_t end)) {
+    const struct MemoryTag* tag = (const struct MemoryTag*) find_tag(TAG_MEMORY);
+
+    if (tag == NULL || tag->part_size < sizeof(struct MemoryPart)) {
+        return;
+    }
+
+    uint32_t size = tag->tag.size - sizeof(*tag);
+    for (uint32_t i = 0; i + tag->part_size <= size; i += tag->part_size) {
+        const struct MemoryPart* part = (const struct MemoryPart*) (tag->parts + i);
+
+        if (part->type == MEMORY_IS_RAM && part->start + part->size > part->start) {
+            function(part->start, part->start + part->size);
+        }
+    }
+}
+
+// Copy a section's details. The list isn't aligned, so don't use it directly.
+static bool get_section(uint32_t number, struct Section* section) {
+    const struct SectionsTag* tag = (const struct SectionsTag*) find_tag(TAG_SECTIONS);
+
+    if (tag == NULL || number >= tag->count || tag->section_size < sizeof(*section)) {
+        return false;
+    }
+
+    memcpy(section, tag->sections + number * tag->section_size, sizeof(*section));
+    return true;
+}
+
+void boot_info_each_used(void (*function)(uint64_t start, uint64_t end)) {
+    if (info != 0) {
+        function(info, info + *(const uint32_t*) info);
+    }
+
+    for (const struct Tag* tag = next_tag(NULL); tag != NULL; tag = next_tag(tag)) {
+        if (tag->type == TAG_FILE) {
+            const struct FileTag* file = (const struct FileTag*) tag;
+            function(file->start, file->end);
+        }
+    }
+
+    struct Section section;
+    for (uint32_t i = 0; get_section(i, &section); i++) {
+        if (section.address != 0) {
+            function(section.address, section.address + section.size);
+        }
+    }
+}
+
+const char* boot_info_find_function(uint64_t address, uint64_t* offset) {
+    struct Section symbols;
+    struct Section names;
+    struct Symbol best = { 0 };
+
+    for (uint32_t i = 0; ; i++) {
+        if (!get_section(i, &symbols)) {
+            return NULL;
+        }
+        if (symbols.type == SECTION_SYMBOLS) {
+            break;
+        }
+    }
+    if (!get_section(symbols.link, &names) || symbols.address == 0 || names.address == 0) {
+        return NULL;
+    }
+    if (symbols.address + symbols.size > MEMORY_LIMIT || names.address + names.size > MEMORY_LIMIT) {
+        return NULL;
+    }
+
+    // the last one that starts before the address
+    const struct Symbol* list = (const struct Symbol*) symbols.address;
+    for (uint64_t i = 0; i < symbols.size / sizeof(*list); i++) {
+        uint8_t type = list[i].type & 15;
+
+        if ((type == SYMBOL_ANY || type == SYMBOL_FUNCTION) && list[i].section != 0
+            && list[i].address <= address && list[i].address >= best.address && list[i].name < names.size) {
+            best = list[i];
+        }
+    }
+
+    if (best.name == 0) {
+        return NULL;
+    }
+    *offset = address - best.address;
+    return (const char*) names.address + best.name;
 }

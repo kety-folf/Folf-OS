@@ -1,5 +1,6 @@
 #include "shell.h"
 #include "drives.h"
+#include "debug_commands.h"
 #include "input.h"
 #include "keyboard.h"
 #include "network_commands.h"
@@ -499,6 +500,8 @@ static const struct Command commands[] = {
     { "net", "", "show network settings", 0, command_net },
     { "ping", "<address>", "check a computer answers, like github.com", 1, command_ping },
     { "hardware", "", "list PCI devices", 0, command_hardware },
+    { "memory", "", "show how much memory is used", 0, command_memory },
+    { "crash", "<how>", "test the crash screen", 0, command_crash },
     { "clear", "", "clear the screen", 0, command_clear },
     { "reboot", "", "restart the computer", 0, command_reboot },
 };
