@@ -51,6 +51,7 @@ const char* fat_error(enum FatResult result) {
         case FAT_FULL: return "drive or folder is full";
         case FAT_DAMAGED: return "drive is damaged";
         case FAT_DEVICE_ERROR: return "drive error";
+        case FAT_NOT_ALLOWED: return "you don't have permission";
     }
 
     return "unknown error";

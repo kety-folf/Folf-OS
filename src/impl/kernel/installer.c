@@ -3,9 +3,11 @@
 #include "drives.h"
 #include "input.h"
 #include "keyboard.h"
+#include "login.h"
 #include "power.h"
 #include "print.h"
 #include "program.h"
+#include "random.h"
 #include "string.h"
 
 // How an installed disk is laid out:
@@ -132,6 +134,18 @@ static bool install_kernel(struct FatVolume* volume, const struct BootFile* kern
         && fat_set_read_only(volume, &entry) == FAT_OK;
 }
 
+// A secret that GRUB gives to the kernel, so that it knows which disk it was
+// started from (see main.c).
+static bool install_disk_id(struct FatVolume* volume) {
+    struct FatEntry entry;
+    uint8_t id[DISK_ID_SIZE];
+
+    random_bytes(id, sizeof(id));
+    return fat_write_whole(volume, DISK_ID_PATH, id, sizeof(id)) == FAT_OK
+        && fat_find(volume, DISK_ID_PATH, &entry) == FAT_OK
+        && fat_set_read_only(volume, &entry) == FAT_OK;
+}
+
 static void set32(uint8_t* data, uint32_t value) {
     for (int i = 0; i < 4; i++) {
         data[i] = value >> (8 * i);
@@ -161,7 +175,7 @@ static void make_first_sector(uint8_t data[SECTOR_SIZE], const struct BootFile* 
 }
 
 // Returns what went wrong, or NULL if it worked.
-static const char* install(struct BlockDevice* disk, const struct InstallFiles* files) {
+static const char* install(struct BlockDevice* disk, const struct InstallFiles* files, const char* name, const char* password) {
     static struct FatVolume volume;
     uint8_t first_sector[SECTOR_SIZE] = { 0 };
     uint64_t space = disk->num_sectors - PARTITION_START;
@@ -179,11 +193,14 @@ static const char* install(struct BlockDevice* disk, const struct InstallFiles* 
     }
 
     print_str("Copying Folf-OS...\n");
-    if (!install_kernel(&volume, &files->kernel)) {
+    if (!install_kernel(&volume, &files->kernel) || !install_disk_id(&volume)) {
         return "can't copy the kernel";
     }
     if (program_copy_all(&volume) != FAT_OK) {
         return "can't copy the programs";
+    }
+    if (accounts_create(&volume, name, password) != NULL) {
+        return "can't make your account";
     }
 
     print_str("Installing GRUB...\n");
@@ -216,12 +233,22 @@ void installer_run() {
         print_str("This disk is too small. It must be at least 16 MB.\n");
         return;
     }
+
+    char name[ACCOUNT_NAME_SIZE];
+    char password[PASSWORD_SIZE];
+    print_str("\nMake your account. It will be an admin.\n");
+    if (!login_ask_new(name, password)) {
+        print_str("Cancelled. No disk was changed.\n");
+        return;
+    }
+
     if (!confirm(number)) {
         print_str("Cancelled. No disk was changed.\n");
         return;
     }
 
-    const char* error = install(disk, &files);
+    const char* error = install(disk, &files, name, password);
+    memset(password, 0, sizeof(password));
     if (error != NULL) {
         print_set_color(PRINT_COLOR_LIGHT_RED, PRINT_COLOR_BLACK);
         print_str("Install failed: ");

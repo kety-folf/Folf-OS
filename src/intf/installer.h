@@ -1,5 +1,9 @@
 #pragma once
 
+// Different on every installed disk
+#define DISK_ID_PATH "/boot/disk.id"
+#define DISK_ID_SIZE 32
+
 #include <stdbool.h>
 
 // Ask which disk to use, then erase it and install Folf-OS. Returns if the

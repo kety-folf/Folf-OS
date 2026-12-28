@@ -59,7 +59,9 @@ test:
 	$(TEST_CC) tests/net_test.c src/impl/kernel/net.c src/impl/kernel/dhcp.c src/impl/kernel/dns.c src/impl/kernel/names.c -o build/tests/net_test && \
 	$(TEST_CC) tests/memory_test.c src/impl/kernel/pages.c src/impl/kernel/memory.c -o build/tests/memory_test && \
 	$(TEST_CC) tests/elf_test.c src/impl/kernel/elf.c -o build/tests/elf_test && \
+	$(TEST_CC) -DPASSWORD_ROUNDS=100 tests/accounts_test.c src/impl/kernel/accounts.c src/impl/kernel/permissions.c src/impl/kernel/sha256.c src/impl/kernel/location.c src/impl/kernel/fat.c src/impl/kernel/names.c -o build/tests/accounts_test && \
 	build/tests/fat_test && \
 	build/tests/net_test && \
 	build/tests/memory_test && \
-	build/tests/elf_test
+	build/tests/elf_test && \
+	build/tests/accounts_test

@@ -3,6 +3,7 @@
 // Tries to break the rules, to check that Folf-OS stops it.
 
 #define KERNEL 0x100000
+#define NOT_ALLOWED -11 // FAT_NOT_ALLOWED in src/intf/fat.h
 
 static int use_all_stack(volatile int depth) {
     volatile char space[1000];
@@ -71,6 +72,34 @@ static int try_bad_calls() {
     return problems;
 }
 
+// Use files that only an admin may. This does nothing for an admin.
+static int try_files() {
+    static const char* const hidden[] = {
+        "/boot/kernel.bin", "/BOOT/KERNEL.BIN", "/boot", "/boot/disk.id", "/boot/accounts.a", "/boot/accounts.b",
+        "/programs/../boot/disk.id", "/./boot//disk.id",
+    };
+    int file = file_create("/evil.txt");
+
+    if (file >= 0) {
+        file_close(file);
+        file_remove("/evil.txt");
+        print("You are an admin, so this is allowed. Try it as a normal user.\n");
+        return 0;
+    }
+
+    for (size_t i = 0; i < sizeof(hidden) / sizeof(hidden[0]); i++) {
+        if (file_open(hidden[i]) != NOT_ALLOWED || file_remove(hidden[i]) != NOT_ALLOWED) {
+            must_fail(hidden[i], 0);
+        }
+    }
+    must_fail("make a program", file_create("/programs/evil"));
+    must_fail("make a file in /home", file_create("/home/evil"));
+    must_fail("make a kernel", file_create("/boot/evil"));
+    must_fail("delete a program", file_remove("/programs/hello"));
+    print(problems == 0 ? "Everything was refused\n" : "Some things were NOT refused\n");
+    return problems;
+}
+
 // Take all the memory there is. The kernel must keep enough for itself.
 static int take_memory() {
     int64_t megabytes = 0;
@@ -120,6 +149,8 @@ int main(int argc, char** argv) {
         }
     } else if (strcmp(how, "calls") == 0) {
         return try_bad_calls();
+    } else if (strcmp(how, "files") == 0) {
+        return try_files();
     } else if (strcmp(how, "memory") == 0) {
         return take_memory();
     } else if (strcmp(how, "file") == 0) {
@@ -132,7 +163,7 @@ int main(int argc, char** argv) {
     } else {
         print("Usage: naughty <how>, where how is one of:\n");
         print("  null read write jump data code divide cpu port fake stack\n");
-        print("  loop calls memory file\n");
+        print("  loop calls files memory file\n");
         return 1;
     }
 

@@ -1,3 +1,4 @@
+#include "accounts.h"
 #include "boot_info.h"
 #include "crash.h"
 #include "drives.h"
@@ -7,26 +8,73 @@
 #include "interrupts.h"
 #include "keyboard.h"
 #include "layout.h"
+#include "login.h"
 #include "net.h"
 #include "pages.h"
 #include "paging.h"
+#include "permissions.h"
+#include "power.h"
 #include "print.h"
 #include "program.h"
 #include "shell.h"
+#include "string.h"
 #include "timer.h"
 #include "user_mode.h"
 
-// Find the disk Folf-OS was installed to, or use memory if it isn't readable.
-static struct Drive* find_installed_drive() {
+// Does this drive have the same ID file that GRUB gave us?
+static bool has_disk_id(struct FatVolume* volume, const struct BootFile* id) {
     struct FatEntry entry;
+    struct FatFile file;
+    uint8_t data[SECTOR_SIZE];
+    uint32_t length;
 
-    for (int i = 1; i < drives_count(); i++) {
-        if (fat_find(&drives_get(i)->volume, "/boot/kernel.bin", &entry) == FAT_OK) {
-            return drives_get(i);
+    if (fat_find(volume, DISK_ID_PATH, &entry) != FAT_OK || entry.is_folder || entry.size != DISK_ID_SIZE) {
+        return false;
+    }
+
+    fat_open(volume, &entry, &file);
+    return fat_read(&file, data, &length) == FAT_OK && length == DISK_ID_SIZE && memcmp(data, id->data, DISK_ID_SIZE) == 0;
+}
+
+// Find the disk Folf-OS was started from. It isn't enough to look for one with
+// Folf-OS on it: anyone could put a copy on another disk, with their own
+// accounts, to get around the permissions on this one.
+static struct Drive* find_installed_drive() {
+    struct BootFile id;
+
+    if (boot_info_find_file("disk.id", &id) && id.size == DISK_ID_SIZE) {
+        for (int i = 1; i < drives_count(); i++) {
+            if (has_disk_id(&drives_get(i)->volume, &id)) {
+                return drives_get(i);
+            }
         }
     }
 
-    return drives_get(0);
+    return NULL;
+}
+
+// Without its disk or accounts, Folf-OS can't tell who may do what.
+static void run_installed() {
+    struct Drive* drive = find_installed_drive();
+    const char* problem = drive != NULL ? accounts_load(&drive->volume) : "can't find the disk Folf-OS started from";
+
+    if (problem != NULL) {
+        print_set_color(PRINT_COLOR_LIGHT_RED, PRINT_COLOR_BLACK);
+        print_str("\nFolf-OS can't start: ");
+        print_str(problem);
+        print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_BLACK);
+        print_str("\nTo get your files, start from the boot disc and choose portable.\n");
+        print_str("Press any key to restart. ");
+        keyboard_read_char();
+        power_reboot();
+    }
+
+    while (1) {
+        login_run(drive);
+        print_str("\nType help for a list of commands.\n\n");
+        shell_run(drive);
+        print_clear();
+    }
 }
 
 // Find out which memory is free.
@@ -82,14 +130,13 @@ void kernel_main(uint64_t boot_info_address) {
     net_init(e1000_find());
     keyboard_set_idle(net_poll); // answer the network while waiting for keys
 
-    struct Drive* start = drives_get(0);
     if (boot_info_has_option("installed")) {
-        start = find_installed_drive();
-    } else {
-        boot_menu();
-        program_copy_all(&drives_get(0)->volume);
+        run_installed();
     }
 
+    boot_menu();
+    program_copy_all(&drives_get(0)->volume);
+    permissions_set_user(NULL, "", true);
     print_str("\nType help for a list of commands.\n\n");
-    shell_run(start);
+    shell_run(drives_get(0));
 }

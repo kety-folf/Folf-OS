@@ -2,7 +2,9 @@
 #include "keyboard.h"
 #include "print.h"
 
-void input_read_line(char* line, size_t size) {
+#include <stdbool.h>
+
+static void read_line(char* line, size_t size, bool is_hidden) {
     size_t length = 0;
 
     while (1) {
@@ -20,8 +22,16 @@ void input_read_line(char* line, size_t size) {
                 length--;
             }
         } else if (character >= ' ' && length < size - 1) {
-            print_char(character);
+            print_char(is_hidden ? '*' : character);
             line[length++] = character;
         }
     }
+}
+
+void input_read_line(char* line, size_t size) {
+    read_line(line, size, false);
+}
+
+void input_read_password(char* line, size_t size) {
+    read_line(line, size, true);
 }

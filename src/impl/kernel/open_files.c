@@ -1,6 +1,7 @@
 #include "open_files.h"
 #include "fat.h"
 #include "location.h"
+#include "permissions.h"
 #include "string.h"
 
 #define MAX_FILES 8
@@ -31,7 +32,7 @@ const char* problem_text(int64_t problem) {
         case PROBLEM_IN_USE: return "the file is in use";
     }
 
-    return problem <= 0 && problem >= -FAT_DEVICE_ERROR ? fat_error(-problem) : "unknown problem";
+    return problem <= 0 && problem >= -FAT_NOT_ALLOWED ? fat_error(-problem) : "unknown problem";
 }
 
 static struct OpenFile* get_file(uint64_t number, bool is_new) {
@@ -59,7 +60,11 @@ static int64_t open_file(const char* path, bool is_new) {
     }
 
     struct FatVolume* volume = &file->location.drive->volume;
-    enum FatResult result;
+    enum FatResult result = permissions_check(&file->location, is_new ? ACCESS_WRITE : ACCESS_READ);
+    if (result != FAT_OK) {
+        return -(int64_t) result;
+    }
+
     if (is_new) {
         result = fat_can_create(volume, file->location.path);
     } else {
@@ -188,7 +193,10 @@ int64_t open_files_remove(const char* path) {
         return PROBLEM_BAD_PATH;
     }
 
-    enum FatResult result = fat_find(&location.drive->volume, location.path, &entry);
+    enum FatResult result = permissions_check(&location, ACCESS_WRITE);
+    if (result == FAT_OK) {
+        result = fat_find(&location.drive->volume, location.path, &entry);
+    }
     if (result == FAT_OK && entry.is_folder) {
         result = FAT_IS_A_FOLDER;
     }

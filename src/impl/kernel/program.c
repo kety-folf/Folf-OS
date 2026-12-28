@@ -5,6 +5,7 @@
 #include "open_files.h"
 #include "keyboard.h"
 #include "pages.h"
+#include "permissions.h"
 #include "print.h"
 #include "string.h"
 #include "user_memory.h"
@@ -46,7 +47,8 @@ enum FatResult program_copy_all(struct FatVolume* volume) {
 static bool is_file(const struct Location* location) {
     struct FatEntry entry;
 
-    return fat_find(&location->drive->volume, location->path, &entry) == FAT_OK && !entry.is_folder;
+    return permissions_check(location, ACCESS_READ) == FAT_OK
+        && fat_find(&location->drive->volume, location->path, &entry) == FAT_OK && !entry.is_folder;
 }
 
 bool program_find(const char* name, struct Location* location) {

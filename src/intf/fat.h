@@ -19,6 +19,7 @@ enum FatResult {
     FAT_FULL,
     FAT_DAMAGED,
     FAT_DEVICE_ERROR,
+    FAT_NOT_ALLOWED, // only from permissions.c
 };
 
 struct FatVolume {

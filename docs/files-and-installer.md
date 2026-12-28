@@ -36,7 +36,8 @@ be moved off it.
 - Disks must use an MBR partition table (or none), with 512-byte sectors.
   FAT12, exFAT, NTFS and GPT are not supported.
 - Starting an installed disk needs a BIOS, or Legacy Boot (CSM) on newer PCs.
-- If two disks have Folf-OS installed, it opens the first one found.
+- To move to a newer Folf-OS, install it again, which erases the disk. Copy your
+  files to another drive first.
 - There is no clock, so files are dated 1 January 1980.
 
 ## Rules that protect files

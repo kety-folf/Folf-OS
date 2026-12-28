@@ -5,6 +5,8 @@
 #include "keyboard.h"
 #include "network_commands.h"
 #include "location.h"
+#include "login.h"
+#include "permissions.h"
 #include "power.h"
 #include "print.h"
 #include "program.h"
@@ -59,18 +61,19 @@ static bool check(const char* name, enum FatResult result) {
     return result == FAT_OK;
 }
 
-static bool find_location(const char* text, struct Location* location) {
+static bool find_location(const char* text, struct Location* location, enum Access access) {
     const char* problem = location_find(text, location);
 
     if (problem != NULL) {
         print_error(text, problem);
+        return false;
     }
 
-    return problem == NULL;
+    return check(text, permissions_check(location, access));
 }
 
-static bool find_entry(const char* text, struct Location* location, struct FatEntry* entry) {
-    return find_location(text, location) && check(text, fat_find(&location->drive->volume, location->path, entry));
+static bool find_entry(const char* text, struct Location* location, struct FatEntry* entry, enum Access access) {
+    return find_location(text, location, access) && check(text, fat_find(&location->drive->volume, location->path, entry));
 }
 
 static void print_padding(size_t used, size_t width) {
@@ -106,7 +109,7 @@ static void command_ls(char* path, char* unused) {
     if (path == NULL) {
         path = ".";
     }
-    if (!find_entry(path, &location, &entry)) {
+    if (!find_entry(path, &location, &entry, ACCESS_READ)) {
         return;
     }
     if (!entry.is_folder) {
@@ -146,7 +149,7 @@ static void command_cat(char* path, char* unused) {
     int line = 0;
     int column = 0;
 
-    if (!find_entry(path, &location, &entry)) {
+    if (!find_entry(path, &location, &entry, ACCESS_READ)) {
         return;
     }
     if (entry.is_folder) {
@@ -197,7 +200,7 @@ static void command_write(char* path, char* text) {
     uint8_t data[SECTOR_SIZE];
     size_t length = strlen(text);
 
-    if (!find_location(path, &location)) {
+    if (!find_location(path, &location, ACCESS_WRITE)) {
         return;
     }
 
@@ -225,7 +228,7 @@ static void command_rm(char* path, char* unused) {
     struct Location location;
     struct FatEntry entry;
 
-    if (find_entry(path, &location, &entry)) {
+    if (find_entry(path, &location, &entry, ACCESS_WRITE)) {
         // The current folder must always exist. (The folders above it can't be
         // deleted anyway, because they aren't empty.)
         struct FatEntry here;
@@ -244,7 +247,7 @@ static void command_mkdir(char* path, char* unused) {
     (void) unused;
     struct Location location;
 
-    if (find_location(path, &location)) {
+    if (find_location(path, &location, ACCESS_WRITE)) {
         check(path, fat_make_folder(&location.drive->volume, location.path));
     }
 }
@@ -254,7 +257,7 @@ static void command_cd(char* path, char* unused) {
     struct Location location;
     struct FatEntry entry;
 
-    if (find_entry(path, &location, &entry)) {
+    if (find_entry(path, &location, &entry, ACCESS_READ)) {
         if (entry.is_folder) {
             location_current = location;
         } else {
@@ -272,14 +275,18 @@ static bool copy(const char* from, const char* to, struct Location* source, stru
     uint8_t data[SECTOR_SIZE];
     uint32_t length;
 
-    if (!find_entry(from, source, entry)) {
+    if (!find_entry(from, source, entry, ACCESS_READ)) {
         return false;
     }
     if (entry->is_folder) {
         print_error(from, "is a folder; only files can be copied");
         return false;
     }
-    if (!find_location(to, &target)) {
+
+    // where it really goes is checked below
+    const char* problem = location_find(to, &target);
+    if (problem != NULL) {
+        print_error(to, problem);
         return false;
     }
 
@@ -291,7 +298,7 @@ static bool copy(const char* from, const char* to, struct Location* source, stru
             return false;
         }
     }
-    if (!check(target.path, fat_can_create(volume, target.path))) {
+    if (!check(target.path, permissions_check(&target, ACCESS_WRITE)) || !check(target.path, fat_can_create(volume, target.path))) {
         return false;
     }
 
@@ -329,7 +336,7 @@ static void command_mv(char* from, char* to) {
     struct Location source;
     struct FatEntry entry;
 
-    if (!find_entry(from, &source, &entry)) {
+    if (!find_entry(from, &source, &entry, ACCESS_WRITE)) {
         return;
     }
     if (entry.is_read_only) {
@@ -391,6 +398,19 @@ static void command_clear(char* unused1, char* unused2) {
     print_clear();
 }
 
+static bool is_logged_out = false;
+
+static void command_logout(char* unused1, char* unused2) {
+    (void) unused1;
+    (void) unused2;
+
+    if (permissions_is_portable()) {
+        print_str("There is nobody to log out in portable mode.\n");
+        return;
+    }
+    is_logged_out = true;
+}
+
 static void command_reboot(char* unused1, char* unused2) {
     (void) unused1;
     (void) unused2;
@@ -421,6 +441,12 @@ static const struct Command commands[] = {
     { "cd", "<folder>", "go to a folder or drive, like hd0:", 1, command_cd },
     { "cp", "<file> <to>", "copy a file to a folder or drive", 2, command_cp },
     { "mv", "<file> <to>", "move a file to a folder or drive", 2, command_mv },
+    { "whoami", "", "show who is logged in", 0, command_whoami },
+    { "logout", "", "let someone else log in", 0, command_logout },
+    { "passwd", "[name]", "change a password", 0, command_passwd },
+    { "users", "", "list accounts", 0, command_users },
+    { "adduser", "<name>", "make an account (admin only)", 1, command_adduser },
+    { "deluser", "<name>", "delete an account (admin only)", 1, command_deluser },
     { "drives", "", "list drives", 0, command_drives },
     { "net", "", "show network settings", 0, command_net },
     { "ping", "<address>", "check a computer answers, like github.com", 1, command_ping },
@@ -520,8 +546,18 @@ void shell_run(struct Drive* start) {
 
     location_current.drive = start;
     memcpy(location_current.path, "/", 2);
+    if (!permissions_is_portable()) {
+        struct FatEntry entry;
+        struct Location home = { .drive = start, .path = "/home" };
 
-    while (1) {
+        location_add(home.path, permissions_user(), strlen(permissions_user()));
+        if (fat_find(&start->volume, home.path, &entry) == FAT_OK && entry.is_folder) {
+            location_current = home;
+        }
+    }
+
+    is_logged_out = false;
+    while (!is_logged_out) {
         print_set_color(PRINT_COLOR_LIGHT_CYAN, PRINT_COLOR_BLACK);
         print_str(location_current.drive->name);
         print_char(':');
