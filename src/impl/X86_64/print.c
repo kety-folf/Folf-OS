@@ -1,4 +1,5 @@
 #include "print.h"
+#include "port.h"
 
 const static size_t NUM_COLS = 80;
 const static size_t NUM_ROWS = 25;
@@ -30,11 +31,22 @@ void print_clear() {
     }
 }
 
+// move the blinking cursor to where the next character will go
+static void update_cursor() {
+    size_t position = col + NUM_COLS * row;
+
+    port_write(0x3D4, 0x0F);
+    port_write(0x3D5, position & 0xFF);
+    port_write(0x3D4, 0x0E);
+    port_write(0x3D5, (position >> 8) & 0xFF);
+}
+
 void print_newline() {
     col = 0;
 
     if (row < NUM_ROWS - 1) {
         row++;
+        update_cursor();
         return;
     }
 
@@ -45,7 +57,8 @@ void print_newline() {
         }
     }
 
-    clear_row(NUM_COLS - 1);
+    clear_row(NUM_ROWS - 1);
+    update_cursor();
 }
 
 void print_char(char character) {
@@ -54,16 +67,36 @@ void print_char(char character) {
         return;
     }
 
-    if (col > NUM_COLS) {
-        print_newline();
-    }
-
     buffer[col + NUM_COLS * row] = (struct Char) {
         character: (uint8_t) character,
         color: color,
     };
 
     col++;
+
+    if (col == NUM_COLS) {
+        print_newline();
+    } else {
+        update_cursor();
+    }
+}
+
+void print_backspace() {
+    if (col > 0) {
+        col--;
+    } else if (row > 0) {
+        row--;
+        col = NUM_COLS - 1;
+    } else {
+        return;
+    }
+
+    buffer[col + NUM_COLS * row] = (struct Char) {
+        character: ' ',
+        color: color,
+    };
+
+    update_cursor();
 }
 
 void print_str(char* str) {

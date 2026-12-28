@@ -1,0 +1,94 @@
+#include "interrupts.h"
+#include "port.h"
+
+#define PIC1_COMMAND 0x20
+#define PIC1_DATA 0x21
+#define PIC2_COMMAND 0xA0
+#define PIC2_DATA 0xA1
+#define PIC_END_OF_INTERRUPT 0x20
+
+// Interrupts 0-31 are CPU exceptions, so hardware interrupts go after them.
+#define IRQ_BASE 32
+#define NUM_IRQS 16
+
+struct IdtEntry {
+    uint16_t offset_low;
+    uint16_t selector;
+    uint8_t ist;
+    uint8_t type;
+    uint16_t offset_middle;
+    uint32_t offset_high;
+    uint32_t reserved;
+} __attribute__((packed));
+
+struct IdtPointer {
+    uint16_t limit;
+    uint64_t base;
+} __attribute__((packed));
+
+static struct IdtEntry idt[256];
+
+static void set_handler(uint8_t vector, InterruptHandler handler) {
+    uint64_t address = (uint64_t) handler;
+
+    idt[vector] = (struct IdtEntry) {
+        .offset_low = address & 0xFFFF,
+        .selector = 0x08, // gdt64.code_segment in main.asm
+        .type = 0x8E, // present, ring 0, 64-bit interrupt gate
+        .offset_middle = (address >> 16) & 0xFFFF,
+        .offset_high = address >> 32,
+    };
+}
+
+// The interrupt controller can raise a false ("spurious") IRQ 7 or 15 even
+// when they are switched off. Those must be ignored, not acknowledged.
+__attribute__((interrupt))
+static void ignore_irq(struct InterruptFrame* frame) {
+    (void) frame;
+}
+
+void interrupts_init() {
+    for (uint8_t irq = 0; irq < NUM_IRQS; irq++) {
+        set_handler(IRQ_BASE + irq, ignore_irq);
+    }
+
+    struct IdtPointer pointer = {
+        .limit = sizeof(idt) - 1,
+        .base = (uint64_t) idt,
+    };
+    __asm__ volatile ("lidt %0" : : "m"(pointer));
+
+    // By default IRQs 0-7 use the same numbers as CPU exceptions 8-15, so
+    // restart both controllers with new numbers.
+    port_write(PIC1_COMMAND, 0x11); // start setup
+    port_write(PIC2_COMMAND, 0x11);
+    port_write(PIC1_DATA, IRQ_BASE);
+    port_write(PIC2_DATA, IRQ_BASE + 8);
+    port_write(PIC1_DATA, 1 << 2); // second controller is on IRQ 2
+    port_write(PIC2_DATA, 2);
+    port_write(PIC1_DATA, 0x01); // 8086 mode
+    port_write(PIC2_DATA, 0x01);
+
+    // switch every IRQ off until it has a handler
+    port_write(PIC1_DATA, 0xFF);
+    port_write(PIC2_DATA, 0xFF);
+}
+
+void interrupts_set_irq_handler(uint8_t irq, InterruptHandler handler) {
+    set_handler(IRQ_BASE + irq, handler);
+
+    if (irq < 8) {
+        port_write(PIC1_DATA, port_read(PIC1_DATA) & ~(1 << irq));
+    } else {
+        port_write(PIC2_DATA, port_read(PIC2_DATA) & ~(1 << (irq - 8)));
+        port_write(PIC1_DATA, port_read(PIC1_DATA) & ~(1 << 2));
+    }
+}
+
+void interrupts_end_irq(uint8_t irq) {
+    if (irq >= 8) {
+        port_write(PIC2_COMMAND, PIC_END_OF_INTERRUPT);
+    }
+
+    port_write(PIC1_COMMAND, PIC_END_OF_INTERRUPT);
+}
