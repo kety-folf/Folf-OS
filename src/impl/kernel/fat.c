@@ -1,0 +1,1009 @@
+#include "fat.h"
+#include "string.h"
+
+#include <stddef.h>
+
+#define NO_SECTOR UINT64_MAX
+#define ENTRY_SIZE 32
+#define ENTRIES_PER_SECTOR (SECTOR_SIZE / ENTRY_SIZE)
+#define MAX_FOLDER_ENTRIES 65536
+#define END_OF_CHAIN 0x0FFFFFFF
+
+#define ENTRY_END 0x00
+#define ENTRY_DELETED 0xE5
+
+#define ATTRIBUTE_READ_ONLY 0x01
+#define ATTRIBUTE_LABEL 0x08
+#define ATTRIBUTE_FOLDER 0x10
+#define ATTRIBUTE_ARCHIVE 0x20
+#define ATTRIBUTE_LONG_NAME 0x0F
+
+#define DATE_1980_01_01 0x0021
+
+static uint16_t get16(const uint8_t* data) {
+    return data[0] | data[1] << 8;
+}
+
+static uint32_t get32(const uint8_t* data) {
+    return get16(data) | (uint32_t) get16(data + 2) << 16;
+}
+
+static void set16(uint8_t* data, uint16_t value) {
+    data[0] = value & 0xFF;
+    data[1] = value >> 8;
+}
+
+static void set32(uint8_t* data, uint32_t value) {
+    set16(data, value & 0xFFFF);
+    set16(data + 2, value >> 16);
+}
+
+const char* fat_error(enum FatResult result) {
+    switch (result) {
+        case FAT_OK: return "OK";
+        case FAT_NOT_FOUND: return "not found";
+        case FAT_EXISTS: return "already exists";
+        case FAT_NOT_A_FOLDER: return "not a folder";
+        case FAT_IS_A_FOLDER: return "is a folder";
+        case FAT_NOT_EMPTY: return "folder is not empty";
+        case FAT_READ_ONLY: return "is read-only";
+        case FAT_BAD_NAME: return "name must be like notes.txt (up to 8 letters, a dot, 3 letters)";
+        case FAT_FULL: return "drive or folder is full";
+        case FAT_DAMAGED: return "drive is damaged";
+        case FAT_DEVICE_ERROR: return "drive error";
+    }
+
+    return "unknown error";
+}
+
+// ---- Clusters and the file allocation table ----
+
+static bool is_cluster(struct FatVolume* volume, uint32_t cluster) {
+    return cluster >= 2 && cluster < volume->num_clusters + 2;
+}
+
+static uint64_t cluster_sector(struct FatVolume* volume, uint32_t cluster) {
+    return volume->data_start + (uint64_t) (cluster - 2) * volume->sectors_per_cluster;
+}
+
+static uint32_t cluster_size(struct FatVolume* volume) {
+    return volume->sectors_per_cluster * SECTOR_SIZE;
+}
+
+static bool write_data(struct FatVolume* volume, uint64_t sector, const void* data) {
+    // the sector may have belonged to a folder before
+    if (volume->folder_sector == sector) {
+        volume->folder_sector = NO_SECTOR;
+    }
+
+    return volume->device->write(volume->device, sector, data);
+}
+
+static bool load_fat(struct FatVolume* volume, uint64_t sector) {
+    if (volume->fat_sector == sector) {
+        return true;
+    }
+
+    volume->fat_sector = NO_SECTOR;
+    if (!volume->device->read(volume->device, volume->fat_start + sector, volume->fat_cache)) {
+        return false;
+    }
+
+    volume->fat_sector = sector;
+    return true;
+}
+
+// Get the cluster after this one: 0 means free, END_OF_CHAIN means the end.
+static bool get_next(struct FatVolume* volume, uint32_t cluster, uint32_t* next) {
+    uint32_t size = volume->is_fat32 ? 4 : 2;
+    uint32_t offset = cluster * size;
+
+    if (!load_fat(volume, offset / SECTOR_SIZE)) {
+        return false;
+    }
+
+    uint8_t* data = volume->fat_cache + offset % SECTOR_SIZE;
+    if (volume->is_fat32) {
+        *next = get32(data) & 0x0FFFFFFF;
+        if (*next >= 0x0FFFFFF8) {
+            *next = END_OF_CHAIN;
+        }
+    } else {
+        *next = get16(data);
+        if (*next >= 0xFFF8) {
+            *next = END_OF_CHAIN;
+        }
+    }
+
+    return true;
+}
+
+static bool set_next(struct FatVolume* volume, uint32_t cluster, uint32_t next) {
+    uint32_t size = volume->is_fat32 ? 4 : 2;
+    uint32_t offset = cluster * size;
+
+    if (!load_fat(volume, offset / SECTOR_SIZE)) {
+        return false;
+    }
+
+    uint8_t* data = volume->fat_cache + offset % SECTOR_SIZE;
+    if (volume->is_fat32) {
+        // the top 4 bits are reserved and must not change
+        set32(data, (get32(data) & 0xF0000000) | next);
+    } else {
+        set16(data, next & 0xFFFF);
+    }
+
+    for (uint32_t i = 0; i < volume->num_fats; i++) {
+        uint64_t sector = volume->fat_start + (uint64_t) i * volume->sectors_per_fat + volume->fat_sector;
+
+        if (!volume->device->write(volume->device, sector, volume->fat_cache)) {
+            volume->fat_sector = NO_SECTOR;
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// FAT32 stores a count of free clusters. We don't keep it up to date, so mark
+// it as unknown and other systems will count again.
+static bool clear_free_count(struct FatVolume* volume) {
+    if (volume->info_sector == 0) {
+        return true;
+    }
+
+    uint8_t data[SECTOR_SIZE];
+    if (!volume->device->read(volume->device, volume->info_sector, data)) {
+        return false;
+    }
+
+    if (get32(data) == 0x41615252 && get32(data + 484) == 0x61417272) {
+        set32(data + 488, 0xFFFFFFFF);
+        set32(data + 492, 0xFFFFFFFF);
+        if (!volume->device->write(volume->device, volume->info_sector, data)) {
+            return false;
+        }
+    }
+
+    volume->info_sector = 0;
+    return true;
+}
+
+// Take a free cluster and add it after another one (0 to start a new chain).
+static enum FatResult add_cluster(struct FatVolume* volume, uint32_t previous, uint32_t* added) {
+    if (!clear_free_count(volume)) {
+        return FAT_DEVICE_ERROR;
+    }
+
+    for (uint32_t i = 0; i < volume->num_clusters; i++) {
+        uint32_t cluster = 2 + (volume->next_free - 2 + i) % volume->num_clusters;
+        uint32_t next;
+
+        if (!get_next(volume, cluster, &next)) {
+            return FAT_DEVICE_ERROR;
+        }
+
+        if (next != 0) {
+            continue;
+        }
+
+        if (!set_next(volume, cluster, END_OF_CHAIN)) {
+            return FAT_DEVICE_ERROR;
+        }
+
+        if (previous != 0 && !set_next(volume, previous, cluster)) {
+            set_next(volume, cluster, 0);
+            return FAT_DEVICE_ERROR;
+        }
+
+        volume->next_free = 2 + (cluster - 1) % volume->num_clusters;
+        *added = cluster;
+        return FAT_OK;
+    }
+
+    return FAT_FULL;
+}
+
+static enum FatResult free_chain(struct FatVolume* volume, uint32_t cluster) {
+    if (!clear_free_count(volume)) {
+        return FAT_DEVICE_ERROR;
+    }
+
+    // Each cluster is freed as we go, so a damaged chain that loops back on
+    // itself reaches a free cluster (0) and stops.
+    while (is_cluster(volume, cluster)) {
+        uint32_t next;
+
+        if (!get_next(volume, cluster, &next) || !set_next(volume, cluster, 0)) {
+            return FAT_DEVICE_ERROR;
+        }
+
+        cluster = next;
+    }
+
+    return FAT_OK;
+}
+
+static enum FatResult flush(struct FatVolume* volume) {
+    return volume->device->flush(volume->device) ? FAT_OK : FAT_DEVICE_ERROR;
+}
+
+// ---- Folders ----
+
+// Load the sector holding a folder entry and point to it. FAT_NOT_FOUND means
+// the index is past the end of the folder.
+static enum FatResult load_entry(struct FatVolume* volume, uint32_t folder, uint32_t index, uint8_t** data) {
+    uint64_t sector = index / ENTRIES_PER_SECTOR;
+
+    if (index >= MAX_FOLDER_ENTRIES) {
+        return FAT_NOT_FOUND;
+    }
+
+    if (folder == 0 && !volume->is_fat32) {
+        if (index >= volume->root_entries) {
+            return FAT_NOT_FOUND;
+        }
+        sector += volume->root_start;
+    } else {
+        uint32_t cluster = folder == 0 ? volume->root_cluster : folder;
+
+        for (uint64_t skip = sector / volume->sectors_per_cluster; skip > 0; skip--) {
+            if (!is_cluster(volume, cluster)) {
+                return FAT_DAMAGED;
+            }
+            if (!get_next(volume, cluster, &cluster)) {
+                return FAT_DEVICE_ERROR;
+            }
+            if (cluster == END_OF_CHAIN) {
+                return FAT_NOT_FOUND;
+            }
+        }
+
+        if (!is_cluster(volume, cluster)) {
+            return FAT_DAMAGED;
+        }
+        sector = cluster_sector(volume, cluster) + sector % volume->sectors_per_cluster;
+    }
+
+    if (volume->folder_sector != sector) {
+        volume->folder_sector = NO_SECTOR;
+        if (!volume->device->read(volume->device, sector, volume->folder_cache)) {
+            return FAT_DEVICE_ERROR;
+        }
+        volume->folder_sector = sector;
+    }
+
+    *data = volume->folder_cache + index % ENTRIES_PER_SECTOR * ENTRY_SIZE;
+    return FAT_OK;
+}
+
+// Save the sector loaded by load_entry.
+static enum FatResult save_entry(struct FatVolume* volume) {
+    if (!volume->device->write(volume->device, volume->folder_sector, volume->folder_cache)) {
+        volume->folder_sector = NO_SECTOR;
+        return FAT_DEVICE_ERROR;
+    }
+
+    return FAT_OK;
+}
+
+static uint8_t short_name_checksum(const uint8_t* name) {
+    uint8_t sum = 0;
+
+    for (int i = 0; i < 11; i++) {
+        sum = (uint8_t) ((sum << 7) | (sum >> 1)) + name[i];
+    }
+
+    return sum;
+}
+
+// "NOTES   TXT" -> "notes.txt"
+static void read_short_name(const uint8_t* data, char* name) {
+    size_t length = 0;
+    bool has_dot = false;
+
+    for (int i = 0; i < 11; i++) {
+        if (data[i] == ' ') {
+            continue;
+        }
+        if (i >= 8 && !has_dot) {
+            name[length++] = '.';
+            has_dot = true;
+        }
+        name[length++] = data[i] > ' ' && data[i] < 127 ? to_lower(data[i]) : '?';
+    }
+
+    name[length] = '\0';
+}
+
+// Copy one piece of a long name (13 characters) into place.
+static void read_long_name_piece(const uint8_t* data, char* name) {
+    static const uint8_t offsets[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
+    size_t start = ((data[0] & 0x1F) - 1) * 13;
+
+    for (size_t i = 0; i < 13 && start + i < FAT_NAME_SIZE - 1; i++) {
+        uint16_t character = get16(data + offsets[i]);
+
+        if (character == 0) {
+            name[start + i] = '\0';
+            return;
+        }
+        name[start + i] = character >= ' ' && character < 127 ? (char) character : '?';
+    }
+}
+
+enum FatResult fat_next_entry(struct FatVolume* volume, uint32_t folder, uint32_t* index, struct FatEntry* entry) {
+    // Long names are stored in pieces, last piece first, before the real entry.
+    int pieces_left = -1;
+    uint8_t checksum = 0;
+    uint32_t first_index = 0;
+
+    while (true) {
+        uint8_t* data;
+        enum FatResult result = load_entry(volume, folder, *index, &data);
+
+        if (result != FAT_OK) {
+            return result;
+        }
+
+        if (data[0] == ENTRY_END) {
+            return FAT_NOT_FOUND;
+        }
+
+        uint32_t current = (*index)++;
+        uint8_t attributes = data[11];
+
+        if (data[0] == ENTRY_DELETED) {
+            pieces_left = -1;
+            continue;
+        }
+
+        if ((attributes & 0x3F) == ATTRIBUTE_LONG_NAME) {
+            int number = data[0] & 0x1F;
+
+            if ((data[0] & 0x40) && number >= 1 && number <= 20) {
+                memset(entry->name, 0, FAT_NAME_SIZE);
+                pieces_left = number;
+                checksum = data[13];
+                first_index = current;
+            }
+
+            if (pieces_left > 0 && number == pieces_left && data[13] == checksum) {
+                read_long_name_piece(data, entry->name);
+                pieces_left--;
+            } else {
+                pieces_left = -1;
+            }
+            continue;
+        }
+
+        if ((attributes & ATTRIBUTE_LABEL) || data[0] == '.') {
+            pieces_left = -1;
+            continue;
+        }
+
+        read_short_name(data, entry->short_name);
+        if (pieces_left != 0 || checksum != short_name_checksum(data) || entry->name[0] == '\0') {
+            memcpy(entry->name, entry->short_name, sizeof(entry->short_name));
+            first_index = current;
+        }
+
+        entry->is_folder = attributes & ATTRIBUTE_FOLDER;
+        entry->is_read_only = attributes & ATTRIBUTE_READ_ONLY;
+        entry->size = entry->is_folder ? 0 : get32(data + 28);
+        entry->cluster = get16(data + 26);
+        if (volume->is_fat32) {
+            entry->cluster |= (uint32_t) (get16(data + 20) & 0x0FFF) << 16;
+        }
+        entry->folder = folder;
+        entry->first_index = first_index;
+        entry->last_index = current;
+
+        // a folder that points at cluster 0 would look like the root folder
+        if (entry->is_folder && !is_cluster(volume, entry->cluster)) {
+            return FAT_DAMAGED;
+        }
+
+        return FAT_OK;
+    }
+}
+
+static enum FatResult find_in_folder(struct FatVolume* volume, uint32_t folder, const char* name, struct FatEntry* entry) {
+    uint32_t index = 0;
+    enum FatResult result;
+
+    while ((result = fat_next_entry(volume, folder, &index, entry)) == FAT_OK) {
+        if (same_name(entry->name, name) || same_name(entry->short_name, name)) {
+            return FAT_OK;
+        }
+    }
+
+    return result;
+}
+
+// Copy the next part of a path and move past it. False at the end of the path.
+static bool next_part(const char** path, char part[FAT_NAME_SIZE]) {
+    size_t length = 0;
+
+    while (**path == '/') {
+        (*path)++;
+    }
+
+    while (**path != '\0' && **path != '/') {
+        if (length < FAT_NAME_SIZE - 1) {
+            part[length++] = **path;
+        }
+        (*path)++;
+    }
+
+    part[length] = '\0';
+    return length > 0;
+}
+
+enum FatResult fat_find(struct FatVolume* volume, const char* path, struct FatEntry* entry) {
+    char part[FAT_NAME_SIZE];
+
+    memset(entry, 0, sizeof(*entry));
+    entry->is_folder = true; // the root folder
+
+    while (next_part(&path, part)) {
+        if (!entry->is_folder) {
+            return FAT_NOT_A_FOLDER;
+        }
+
+        enum FatResult result = find_in_folder(volume, entry->cluster, part, entry);
+        if (result != FAT_OK) {
+            return result;
+        }
+    }
+
+    return FAT_OK;
+}
+
+// "notes.txt" -> "NOTES   TXT"
+static bool make_short_name(const char* name, uint8_t short_name[11]) {
+    size_t position = 0;
+    size_t end = 8;
+
+    memset(short_name, ' ', 11);
+
+    for (; *name != '\0'; name++) {
+        char character = to_upper(*name);
+
+        if (character == '.') {
+            if (position == 0 || end == 11 || name[1] == '\0') {
+                return false;
+            }
+            position = 8;
+            end = 11;
+            continue;
+        }
+
+        bool allowed = (character >= 'A' && character <= 'Z') || (character >= '0' && character <= '9');
+        for (const char* symbol = "!#$%&'()-@^_`{}~"; *symbol != '\0'; symbol++) {
+            allowed |= character == *symbol;
+        }
+
+        if (!allowed || position == end) {
+            return false;
+        }
+        short_name[position++] = character;
+    }
+
+    return position > 0;
+}
+
+// Find the folder a new item would go in, and check its name.
+static enum FatResult prepare_create(struct FatVolume* volume, const char* path, uint32_t* folder, uint8_t short_name[11]) {
+    const char* name = path + strlen(path);
+    while (name > path && name[-1] != '/') {
+        name--;
+    }
+
+    char parent_path[FAT_NAME_SIZE];
+    size_t parent_length = name - path;
+    if (parent_length >= FAT_NAME_SIZE) {
+        return FAT_BAD_NAME;
+    }
+    memcpy(parent_path, path, parent_length);
+    parent_path[parent_length] = '\0';
+
+    struct FatEntry entry;
+    enum FatResult result = fat_find(volume, parent_path, &entry);
+    if (result != FAT_OK) {
+        return result;
+    }
+    if (!entry.is_folder) {
+        return FAT_NOT_A_FOLDER;
+    }
+    *folder = entry.cluster;
+
+    result = find_in_folder(volume, *folder, name, &entry);
+    if (result != FAT_NOT_FOUND) {
+        return result == FAT_OK ? FAT_EXISTS : result;
+    }
+
+    return make_short_name(name, short_name) ? FAT_OK : FAT_BAD_NAME;
+}
+
+enum FatResult fat_can_create(struct FatVolume* volume, const char* path) {
+    uint32_t folder;
+    uint8_t short_name[11];
+
+    return prepare_create(volume, path, &folder, short_name);
+}
+
+static bool clear_cluster(struct FatVolume* volume, uint32_t cluster) {
+    static const uint8_t zeros[SECTOR_SIZE];
+
+    for (uint32_t i = 0; i < volume->sectors_per_cluster; i++) {
+        if (!write_data(volume, cluster_sector(volume, cluster) + i, zeros)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Make a folder one cluster bigger.
+static enum FatResult grow_folder(struct FatVolume* volume, uint32_t folder) {
+    if (folder == 0 && !volume->is_fat32) {
+        return FAT_FULL; // the FAT16 root folder has a fixed size
+    }
+
+    uint32_t last = folder == 0 ? volume->root_cluster : folder;
+    for (uint32_t i = 0; i < MAX_FOLDER_ENTRIES; i++) {
+        uint32_t next;
+
+        if (!is_cluster(volume, last)) {
+            return FAT_DAMAGED;
+        }
+        if (!get_next(volume, last, &next)) {
+            return FAT_DEVICE_ERROR;
+        }
+        if (next == END_OF_CHAIN) {
+            // clear the cluster before linking it, so old data is never seen
+            // as folder entries
+            uint32_t added;
+            enum FatResult result = add_cluster(volume, 0, &added);
+
+            if (result != FAT_OK) {
+                return result;
+            }
+            if (!clear_cluster(volume, added) || !set_next(volume, last, added)) {
+                free_chain(volume, added);
+                return FAT_DEVICE_ERROR;
+            }
+            return FAT_OK;
+        }
+        last = next;
+    }
+
+    return FAT_DAMAGED;
+}
+
+static void fill_entry(uint8_t* data, const uint8_t name[11], uint8_t attributes, uint32_t cluster, uint32_t size) {
+    memset(data, 0, ENTRY_SIZE);
+    memcpy(data, name, 11);
+    data[11] = attributes;
+    set16(data + 16, DATE_1980_01_01); // created
+    set16(data + 18, DATE_1980_01_01); // last opened
+    set16(data + 20, cluster >> 16);
+    set16(data + 24, DATE_1980_01_01); // changed
+    set16(data + 26, cluster & 0xFFFF);
+    set32(data + 28, size);
+}
+
+static enum FatResult add_entry(struct FatVolume* volume, uint32_t folder, const uint8_t name[11], uint8_t attributes, uint32_t cluster, uint32_t size) {
+    for (uint32_t index = 0; index < MAX_FOLDER_ENTRIES; index++) {
+        uint8_t* data;
+        enum FatResult result = load_entry(volume, folder, index, &data);
+
+        if (result == FAT_NOT_FOUND) {
+            result = grow_folder(volume, folder);
+            if (result == FAT_OK) {
+                result = load_entry(volume, folder, index, &data);
+            }
+        }
+        if (result != FAT_OK) {
+            return result;
+        }
+
+        if (data[0] != ENTRY_END && data[0] != ENTRY_DELETED) {
+            continue;
+        }
+
+        // Entries after the end marker may be junk, so move the marker along
+        // before using its place.
+        if (data[0] == ENTRY_END) {
+            result = load_entry(volume, folder, index + 1, &data);
+            if (result == FAT_OK && data[0] != ENTRY_END) {
+                data[0] = ENTRY_END;
+                result = save_entry(volume);
+            }
+            if (result != FAT_OK && result != FAT_NOT_FOUND) {
+                return result;
+            }
+
+            result = load_entry(volume, folder, index, &data);
+            if (result != FAT_OK) {
+                return result;
+            }
+        }
+
+        fill_entry(data, name, attributes, cluster, size);
+        return save_entry(volume);
+    }
+
+    return FAT_FULL;
+}
+
+enum FatResult fat_make_folder(struct FatVolume* volume, const char* path) {
+    uint32_t folder;
+    uint8_t name[11];
+    enum FatResult result = prepare_create(volume, path, &folder, name);
+
+    if (result != FAT_OK) {
+        return result;
+    }
+
+    uint32_t cluster;
+    result = add_cluster(volume, 0, &cluster);
+    if (result != FAT_OK) {
+        return result;
+    }
+
+    // every folder starts with "." (itself) and ".." (its parent)
+    uint8_t data[SECTOR_SIZE] = { 0 };
+    fill_entry(data, (const uint8_t*) ".          ", ATTRIBUTE_FOLDER, cluster, 0);
+    fill_entry(data + ENTRY_SIZE, (const uint8_t*) "..         ", ATTRIBUTE_FOLDER, folder, 0);
+
+    if (!clear_cluster(volume, cluster) || !write_data(volume, cluster_sector(volume, cluster), data)) {
+        result = FAT_DEVICE_ERROR;
+    } else {
+        result = add_entry(volume, folder, name, ATTRIBUTE_FOLDER, cluster, 0);
+    }
+
+    if (result != FAT_OK) {
+        free_chain(volume, cluster);
+        return result;
+    }
+
+    return flush(volume);
+}
+
+enum FatResult fat_remove(struct FatVolume* volume, const struct FatEntry* entry) {
+    if (entry->is_read_only) {
+        return FAT_READ_ONLY;
+    }
+
+    if (entry->is_folder) {
+        if (entry->cluster == 0) {
+            return FAT_NOT_EMPTY; // never remove the root folder
+        }
+
+        struct FatEntry child;
+        uint32_t index = 0;
+        enum FatResult result = fat_next_entry(volume, entry->cluster, &index, &child);
+
+        if (result != FAT_NOT_FOUND) {
+            return result == FAT_OK ? FAT_NOT_EMPTY : result;
+        }
+    }
+
+    // Remove the name first: if the power goes off now, the worst case is some
+    // lost space, not a file pointing at clusters that are reused.
+    for (uint32_t i = entry->last_index + 1; i > entry->first_index; i--) {
+        uint8_t* data;
+        enum FatResult result = load_entry(volume, entry->folder, i - 1, &data);
+
+        if (result == FAT_OK) {
+            data[0] = ENTRY_DELETED;
+            result = save_entry(volume);
+        }
+        if (result != FAT_OK) {
+            return result;
+        }
+    }
+
+    enum FatResult result = free_chain(volume, entry->cluster);
+    return result == FAT_OK ? flush(volume) : result;
+}
+
+enum FatResult fat_set_read_only(struct FatVolume* volume, const struct FatEntry* entry) {
+    uint8_t* data;
+    enum FatResult result = load_entry(volume, entry->folder, entry->last_index, &data);
+
+    if (result != FAT_OK) {
+        return result;
+    }
+
+    data[11] |= ATTRIBUTE_READ_ONLY;
+    result = save_entry(volume);
+    return result == FAT_OK ? flush(volume) : result;
+}
+
+// ---- Files ----
+
+void fat_open(struct FatVolume* volume, const struct FatEntry* entry, struct FatFile* file) {
+    file->volume = volume;
+    file->first_cluster = entry->cluster;
+    file->cluster = entry->cluster;
+    file->position = 0;
+    file->size = entry->size;
+}
+
+enum FatResult fat_read(struct FatFile* file, uint8_t data[SECTOR_SIZE], uint32_t* length) {
+    struct FatVolume* volume = file->volume;
+    uint32_t left = file->size - file->position;
+
+    *length = 0;
+    if (left == 0) {
+        return FAT_OK;
+    }
+
+    uint32_t offset = file->position % cluster_size(volume);
+    if (file->position > 0 && offset == 0 && !get_next(volume, file->cluster, &file->cluster)) {
+        return FAT_DEVICE_ERROR;
+    }
+
+    if (!is_cluster(volume, file->cluster)) {
+        return FAT_DAMAGED;
+    }
+
+    if (!volume->device->read(volume->device, cluster_sector(volume, file->cluster) + offset / SECTOR_SIZE, data)) {
+        return FAT_DEVICE_ERROR;
+    }
+
+    *length = left < SECTOR_SIZE ? left : SECTOR_SIZE;
+    file->position += *length;
+    return FAT_OK;
+}
+
+void fat_create(struct FatVolume* volume, struct FatFile* file) {
+    memset(file, 0, sizeof(*file));
+    file->volume = volume;
+}
+
+enum FatResult fat_write(struct FatFile* file, const uint8_t data[SECTOR_SIZE], uint32_t length) {
+    struct FatVolume* volume = file->volume;
+    uint32_t offset = file->size % cluster_size(volume);
+
+    if (length == 0) {
+        return FAT_OK;
+    }
+
+    if (length > UINT32_MAX - file->size) {
+        return FAT_FULL; // FAT files stop at 4 GB
+    }
+
+    if (offset == 0) {
+        enum FatResult result = add_cluster(volume, file->cluster, &file->cluster);
+        if (result != FAT_OK) {
+            return result;
+        }
+        if (file->first_cluster == 0) {
+            file->first_cluster = file->cluster;
+        }
+    }
+
+    // don't leave junk after the end of the file
+    uint8_t padded[SECTOR_SIZE] = { 0 };
+    if (length < SECTOR_SIZE) {
+        memcpy(padded, data, length);
+        data = padded;
+    }
+
+    if (!write_data(volume, cluster_sector(volume, file->cluster) + offset / SECTOR_SIZE, data)) {
+        return FAT_DEVICE_ERROR;
+    }
+
+    file->size += length;
+    return FAT_OK;
+}
+
+enum FatResult fat_finish(struct FatFile* file, const char* path) {
+    uint32_t folder;
+    uint8_t name[11];
+    enum FatResult result = prepare_create(file->volume, path, &folder, name);
+
+    if (result == FAT_OK) {
+        // the data must be on the disk before the name that points to it
+        result = flush(file->volume);
+    }
+    if (result == FAT_OK) {
+        result = add_entry(file->volume, folder, name, ATTRIBUTE_ARCHIVE, file->first_cluster, file->size);
+    }
+
+    return result == FAT_OK ? flush(file->volume) : result;
+}
+
+void fat_cancel(struct FatFile* file) {
+    free_chain(file->volume, file->first_cluster);
+    flush(file->volume);
+    file->first_cluster = 0;
+}
+
+// ---- Whole drives ----
+
+bool fat_mount(struct FatVolume* volume, struct BlockDevice* device, uint64_t start, uint64_t num_sectors) {
+    uint8_t boot[SECTOR_SIZE];
+
+    if (num_sectors == 0 || start >= device->num_sectors || !device->read(device, start, boot)) {
+        return false;
+    }
+
+    uint32_t sectors_per_cluster = boot[13];
+    uint32_t reserved = get16(boot + 14);
+    uint32_t num_fats = boot[16];
+    uint32_t root_entries = get16(boot + 17);
+    uint32_t total = get16(boot + 19) != 0 ? get16(boot + 19) : get32(boot + 32);
+    uint32_t sectors_per_fat = get16(boot + 22) != 0 ? get16(boot + 22) : get32(boot + 36);
+
+    if (boot[510] != 0x55 || boot[511] != 0xAA || get16(boot + 11) != SECTOR_SIZE) {
+        return false;
+    }
+    if (sectors_per_cluster == 0 || (sectors_per_cluster & (sectors_per_cluster - 1)) != 0) {
+        return false;
+    }
+    if (reserved == 0 || num_fats == 0 || num_fats > 2 || sectors_per_fat == 0) {
+        return false;
+    }
+    if (total > num_sectors || total > device->num_sectors - start) {
+        return false;
+    }
+
+    uint64_t root_sectors = (root_entries * ENTRY_SIZE + SECTOR_SIZE - 1) / SECTOR_SIZE;
+    uint64_t before_data = reserved + (uint64_t) num_fats * sectors_per_fat + root_sectors;
+    if (before_data >= total) {
+        return false;
+    }
+
+    // the number of clusters decides the type; fewer than 4085 is FAT12
+    uint32_t num_clusters = (total - before_data) / sectors_per_cluster;
+    if (num_clusters < 4085 || num_clusters >= 0x0FFFFFF5) {
+        return false;
+    }
+
+    memset(volume, 0, sizeof(*volume));
+    volume->device = device;
+    volume->is_fat32 = num_clusters >= 65525;
+    volume->sectors_per_cluster = sectors_per_cluster;
+    volume->num_clusters = num_clusters;
+    volume->num_fats = num_fats;
+    volume->sectors_per_fat = sectors_per_fat;
+    volume->fat_start = start + reserved;
+    volume->root_start = volume->fat_start + (uint64_t) num_fats * sectors_per_fat;
+    volume->root_entries = root_entries;
+    volume->data_start = start + before_data;
+    volume->next_free = 2;
+    volume->fat_sector = NO_SECTOR;
+    volume->folder_sector = NO_SECTOR;
+
+    // the table must be big enough for every cluster
+    uint64_t table_size = ((uint64_t) num_clusters + 2) * (volume->is_fat32 ? 4 : 2);
+    if (table_size > (uint64_t) sectors_per_fat * SECTOR_SIZE) {
+        return false;
+    }
+
+    if (volume->is_fat32) {
+        volume->root_cluster = get32(boot + 44);
+
+        // Bit 7 means only one copy of the table is in use. That is very
+        // rare, so don't risk writing to such a disk.
+        if (root_entries != 0 || !is_cluster(volume, volume->root_cluster) || (get16(boot + 40) & 0x80)) {
+            return false;
+        }
+
+        uint32_t info = get16(boot + 48);
+        if (info != 0 && info < reserved) {
+            volume->info_sector = start + info;
+        }
+    } else if (root_entries == 0) {
+        return false;
+    }
+
+    return true;
+}
+
+bool fat_format(struct BlockDevice* device, uint64_t start, uint32_t num_sectors) {
+    if (num_sectors < FAT_MIN_SECTORS || start + num_sectors > device->num_sectors) {
+        return false;
+    }
+
+    // FAT16 up to 512 MB, then FAT32. FAT16 can't have more than 65524
+    // clusters, so make them bigger until there are few enough.
+    bool is_fat32 = num_sectors > 1024 * 1024;
+    uint32_t sectors_per_cluster = 1;
+    if (is_fat32) {
+        sectors_per_cluster = num_sectors <= 16 * 1024 * 1024 ? 8
+            : num_sectors <= 32 * 1024 * 1024 ? 16
+            : num_sectors <= 64 * 1024 * 1024 ? 32
+            : 64;
+    } else {
+        while (num_sectors / sectors_per_cluster > 65500) {
+            sectors_per_cluster *= 2;
+        }
+    }
+
+    uint32_t reserved = is_fat32 ? 32 : 1;
+    uint32_t root_entries = is_fat32 ? 0 : 512;
+    uint32_t entries_per_sector = is_fat32 ? 128 : 256;
+    uint32_t sectors_per_fat = (num_sectors / sectors_per_cluster + 2) / entries_per_sector + 1;
+    uint32_t before_data = reserved + 2 * sectors_per_fat + root_entries / ENTRIES_PER_SECTOR;
+    uint8_t data[SECTOR_SIZE] = { 0 };
+
+    // Clear everything before the files, and the FAT32 root folder after it.
+    // The boot sector is written last, so a half-done format can't be used.
+    for (uint32_t sector = 0; sector < before_data + (is_fat32 ? sectors_per_cluster : 0); sector++) {
+        if (!device->write(device, start + sector, data)) {
+            return false;
+        }
+    }
+
+    // the first two table entries are reserved, and FAT32 has its root folder
+    // in cluster 2
+    if (is_fat32) {
+        set32(data, 0x0FFFFFF8);
+        set32(data + 4, 0x0FFFFFFF);
+        set32(data + 8, 0x0FFFFFFF);
+    } else {
+        set32(data, 0xFFFFFFF8);
+    }
+    if (!device->write(device, start + reserved, data) || !device->write(device, start + reserved + sectors_per_fat, data)) {
+        return false;
+    }
+
+    if (is_fat32) {
+        memset(data, 0, SECTOR_SIZE);
+        set32(data, 0x41615252);
+        set32(data + 484, 0x61417272);
+        set32(data + 488, 0xFFFFFFFF); // number of free clusters: unknown
+        set32(data + 492, 0xFFFFFFFF);
+        set16(data + 510, 0xAA55);
+        if (!device->write(device, start + 1, data) || !device->write(device, start + 7, data)) {
+            return false;
+        }
+    }
+
+    memset(data, 0, SECTOR_SIZE);
+    memcpy(data, is_fat32 ? "\xEB\x58\x90" "FOLF OS " : "\xEB\x3C\x90" "FOLF OS ", 11);
+    set16(data + 11, SECTOR_SIZE);
+    data[13] = sectors_per_cluster;
+    set16(data + 14, reserved);
+    data[16] = 2; // copies of the table
+    set16(data + 17, root_entries);
+    if (num_sectors < 65536) {
+        set16(data + 19, num_sectors);
+    } else {
+        set32(data + 32, num_sectors);
+    }
+    data[21] = 0xF8; // hard disk
+    set16(data + 24, 63);
+    set16(data + 26, 255);
+    set32(data + 28, start);
+
+    // the last part of the header is in a different place on FAT32
+    uint8_t* end = data + 36;
+    if (is_fat32) {
+        set32(data + 36, sectors_per_fat);
+        set32(data + 44, 2); // root folder cluster
+        set16(data + 48, 1); // free cluster information
+        set16(data + 50, 6); // copy of this sector
+        end = data + 64;
+    } else {
+        set16(data + 22, sectors_per_fat);
+    }
+    end[0] = 0x80;
+    end[2] = 0x29;
+    set32(end + 3, 0xF01F05);
+    memcpy(end + 7, is_fat32 ? "FOLF OS    FAT32   " : "FOLF OS    FAT16   ", 19);
+    set16(data + 510, 0xAA55);
+
+    if (is_fat32 && !device->write(device, start + 6, data)) {
+        return false;
+    }
+
+    return device->write(device, start, data) && device->flush(device);
+}

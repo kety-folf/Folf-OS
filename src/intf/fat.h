@@ -1,0 +1,108 @@
+#pragma once
+
+#include "block.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define FAT_NAME_SIZE 256
+
+enum FatResult {
+    FAT_OK,
+    FAT_NOT_FOUND,
+    FAT_EXISTS,
+    FAT_NOT_A_FOLDER,
+    FAT_IS_A_FOLDER,
+    FAT_NOT_EMPTY,
+    FAT_READ_ONLY,
+    FAT_BAD_NAME,
+    FAT_FULL,
+    FAT_DAMAGED,
+    FAT_DEVICE_ERROR,
+};
+
+struct FatVolume {
+    struct BlockDevice* device;
+    bool is_fat32;
+    uint32_t sectors_per_cluster;
+    uint32_t num_clusters;
+    uint32_t num_fats;
+    uint32_t sectors_per_fat;
+    uint64_t fat_start;
+    uint64_t root_start; // FAT16 only
+    uint32_t root_entries; // FAT16 only
+    uint32_t root_cluster; // FAT32 only
+    uint64_t data_start;
+    uint64_t info_sector; // FAT32 only, 0 if there is none
+    uint32_t next_free; // where to start looking for a free cluster
+
+    // The last FAT sector and folder sector used, to avoid reading them again.
+    uint64_t fat_sector;
+    uint64_t folder_sector;
+    uint8_t fat_cache[SECTOR_SIZE];
+    uint8_t folder_cache[SECTOR_SIZE];
+};
+
+// A file or folder. A folder's cluster is 0 if it is the root folder.
+struct FatEntry {
+    char name[FAT_NAME_SIZE];
+    char short_name[13];
+    bool is_folder;
+    bool is_read_only;
+    uint32_t size;
+    uint32_t cluster;
+
+    // where the entry itself is stored
+    uint32_t folder;
+    uint32_t first_index;
+    uint32_t last_index;
+};
+
+// A file being read or written.
+struct FatFile {
+    struct FatVolume* volume;
+    uint32_t first_cluster;
+    uint32_t cluster;
+    uint32_t position;
+    uint32_t size;
+};
+
+const char* fat_error(enum FatResult result);
+
+// Use the FAT file system that starts at a sector. False if there isn't one.
+bool fat_mount(struct FatVolume* volume, struct BlockDevice* device, uint64_t start, uint64_t num_sectors);
+
+// Write an empty file system over part of a device: FAT16 up to 512 MB, FAT32
+// above that. Everything there is lost.
+#define FAT_MIN_SECTORS 8192 // 4 MB
+bool fat_format(struct BlockDevice* device, uint64_t start, uint32_t num_sectors);
+
+// Find a file or folder from a path such as "/games/readme.txt".
+enum FatResult fat_find(struct FatVolume* volume, const char* path, struct FatEntry* entry);
+
+// Read a folder one entry at a time. Start with *index = 0 and stop at
+// FAT_NOT_FOUND.
+enum FatResult fat_next_entry(struct FatVolume* volume, uint32_t folder, uint32_t* index, struct FatEntry* entry);
+
+// Read a file up to one sector at a time. *length is 0 at the end.
+void fat_open(struct FatVolume* volume, const struct FatEntry* entry, struct FatFile* file);
+enum FatResult fat_read(struct FatFile* file, uint8_t data[SECTOR_SIZE], uint32_t* length);
+
+// Write a new file: fat_create, then fat_write for each full sector (only the
+// last may be shorter), then fat_finish. If anything fails, call fat_cancel.
+// The file does not exist until fat_finish succeeds.
+void fat_create(struct FatVolume* volume, struct FatFile* file);
+enum FatResult fat_write(struct FatFile* file, const uint8_t data[SECTOR_SIZE], uint32_t length);
+enum FatResult fat_finish(struct FatFile* file, const char* path);
+void fat_cancel(struct FatFile* file);
+
+enum FatResult fat_make_folder(struct FatVolume* volume, const char* path);
+
+// Delete a file or an empty folder.
+enum FatResult fat_remove(struct FatVolume* volume, const struct FatEntry* entry);
+
+// Protect a file from being deleted.
+enum FatResult fat_set_read_only(struct FatVolume* volume, const struct FatEntry* entry);
+
+// Check that a new file or folder could be made here.
+enum FatResult fat_can_create(struct FatVolume* volume, const char* path);

@@ -25,12 +25,6 @@ void clear_row(size_t row) {
     }
 }
 
-void print_clear() {
-    for (size_t i = 0; i < NUM_ROWS; i++) {
-        clear_row(i);
-    }
-}
-
 // move the blinking cursor to where the next character will go
 static void update_cursor() {
     size_t position = col + NUM_COLS * row;
@@ -39,6 +33,16 @@ static void update_cursor() {
     port_write(0x3D5, position & 0xFF);
     port_write(0x3D4, 0x0E);
     port_write(0x3D5, (position >> 8) & 0xFF);
+}
+
+void print_clear() {
+    for (size_t i = 0; i < NUM_ROWS; i++) {
+        clear_row(i);
+    }
+
+    col = 0;
+    row = 0;
+    update_cursor();
 }
 
 void print_newline() {
@@ -99,7 +103,7 @@ void print_backspace() {
     update_cursor();
 }
 
-void print_str(char* str) {
+void print_str(const char* str) {
     for (size_t i = 0; 1; i++) {
         char character = (uint8_t) str[i];
 
@@ -109,6 +113,19 @@ void print_str(char* str) {
 
         print_char(character);
     }
+}
+
+void print_number(uint64_t number) {
+    char digits[21];
+    size_t position = sizeof(digits) - 1;
+
+    digits[position] = '\0';
+    do {
+        digits[--position] = '0' + number % 10;
+        number /= 10;
+    } while (number > 0);
+
+    print_str(digits + position);
 }
 
 void print_set_color(uint8_t foreground, uint8_t background) {

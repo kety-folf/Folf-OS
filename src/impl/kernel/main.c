@@ -1,35 +1,63 @@
-#include "print.h"
+#include "boot_info.h"
+#include "drives.h"
+#include "installer.h"
 #include "interrupts.h"
 #include "keyboard.h"
+#include "print.h"
+#include "shell.h"
 
-void kernel_main() {
+// Find the disk Folf-OS was installed to, or use memory if it isn't readable.
+static struct Drive* find_installed_drive() {
+    struct FatEntry entry;
+
+    for (int i = 1; i < drives_count(); i++) {
+        if (fat_find(&drives_get(i)->volume, "/boot/kernel.bin", &entry) == FAT_OK) {
+            return drives_get(i);
+        }
+    }
+
+    return drives_get(0);
+}
+
+static void boot_menu() {
+    while (1) {
+        print_str("\n1) Run portable (files are lost at shutdown)\n");
+        print_str("2) Install to a disk\n");
+        print_str("Press 1 or 2: ");
+
+        char key;
+        do {
+            key = keyboard_read_char();
+        } while (key != '1' && key != '2');
+        print_char(key);
+        print_newline();
+
+        if (key == '1') {
+            return;
+        }
+        installer_run();
+        drives_init();
+    }
+}
+
+void kernel_main(uint64_t boot_info_address) {
     print_clear();
     print_set_color(PRINT_COLOR_YELLOW, PRINT_COLOR_BLACK);
     print_str("Welcome to the Furry OS 64bit kernel\n");
+    print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_BLACK);
 
+    boot_info_init(boot_info_address);
     interrupts_init();
     keyboard_init();
+    drives_init();
 
-    print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_BLACK);
-    print_str("> ");
-
-    // how many characters are on this line, so backspace can't erase the prompt
-    size_t length = 0;
-
-    while (1) {
-        char character = keyboard_read_char();
-
-        if (character == '\n') {
-            print_str("\n> ");
-            length = 0;
-        } else if (character == '\b') {
-            if (length > 0) {
-                print_backspace();
-                length--;
-            }
-        } else if (character >= ' ') { // ignores Escape and Tab for now
-            print_char(character);
-            length++;
-        }
+    struct Drive* start = drives_get(0);
+    if (boot_info_has_option("installed")) {
+        start = find_installed_drive();
+    } else {
+        boot_menu();
     }
+
+    print_str("\nType help for a list of commands.\n\n");
+    shell_run(start);
 }

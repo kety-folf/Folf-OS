@@ -14,3 +14,11 @@ static inline uint8_t port_read(uint16_t port) {
     __asm__ volatile ("inb %1, %0" : "=a"(value) : "Nd"(port));
     return value;
 }
+
+static inline void port_write_words(uint16_t port, const void* data, uint64_t count) {
+    __asm__ volatile ("rep outsw" : "+S"(data), "+c"(count) : "d"(port) : "memory");
+}
+
+static inline void port_read_words(uint16_t port, void* data, uint64_t count) {
+    __asm__ volatile ("rep insw" : "+D"(data), "+c"(count) : "d"(port) : "memory");
+}

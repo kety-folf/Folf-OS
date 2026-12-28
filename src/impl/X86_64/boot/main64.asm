@@ -12,5 +12,6 @@ long_mode_start:
     mov fs, ax
     mov gs, ax
 
+    mov edi, edi ; clear the top half of rdi, the first argument
 	call kernel_main
     hlt

@@ -1,3 +1,9 @@
+# Use the cross-compiler if there is one, otherwise a normal Linux GCC
+CC := $(shell command -v x86_64-elf-gcc || echo gcc -fno-pie -fno-stack-protector)
+LD := $(shell command -v x86_64-elf-ld || echo ld)
+GRUB := /usr/lib/grub/i386-pc
+ISO := src/targets/x86_64/iso
+
 kernel_source_files := $(shell find src/impl/kernel -name *.c)
 kernel_object_files := $(patsubst src/impl/kernel/%.c, build/kernel/%.o, $(kernel_source_files))
 
@@ -11,11 +17,11 @@ x86_64_object_files := $(x86_64_c_object_files) $(x86_64_asm_object_files)
 
 $(kernel_object_files): build/kernel/%.o : src/impl/kernel/%.c
 	mkdir -p $(dir $@) && \
-	x86_64-elf-gcc -c -I src/intf -ffreestanding -mno-red-zone -mgeneral-regs-only $(patsubst build/kernel/%.o, src/impl/kernel/%.c, $@) -o $@
+	$(CC) -c -I src/intf -ffreestanding -mno-red-zone -mgeneral-regs-only $(patsubst build/kernel/%.o, src/impl/kernel/%.c, $@) -o $@
 
 $(x86_64_c_object_files): build/x86_64/%.o : src/impl/x86_64/%.c
 	mkdir -p $(dir $@) && \
-	x86_64-elf-gcc -c -I src/intf -ffreestanding -mno-red-zone -mgeneral-regs-only $(patsubst build/x86_64/%.o, src/impl/x86_64/%.c, $@) -o $@
+	$(CC) -c -I src/intf -ffreestanding -mno-red-zone -mgeneral-regs-only $(patsubst build/x86_64/%.o, src/impl/x86_64/%.c, $@) -o $@
 
 $(x86_64_asm_object_files): build/x86_64/%.o : src/impl/x86_64/%.asm
 	mkdir -p $(dir $@) && \
@@ -24,6 +30,16 @@ $(x86_64_asm_object_files): build/x86_64/%.o : src/impl/x86_64/%.asm
 .PHONY: build-x86_64
 build-x86_64: $(kernel_object_files) $(x86_64_object_files)
 	mkdir -p dist/x86_64 && \
-	x86_64-elf-ld -n -o dist/x86_64/kernel.bin -T src/targets/x86_64/linker.ld $(kernel_object_files) $(x86_64_object_files) && \
-	cp dist/x86_64/kernel.bin src/targets/x86_64/iso/boot/kernel.bin && \
-	grub-mkrescue /usr/lib/grub/i386-pc -o dist/x86_64/kernel.iso src/targets/x86_64/iso
+	$(LD) -n -o dist/x86_64/kernel.bin -T src/targets/x86_64/linker.ld $(kernel_object_files) $(x86_64_object_files) && \
+	cp dist/x86_64/kernel.bin $(ISO)/boot/kernel.bin && \
+	mkdir -p $(ISO)/boot/install && \
+	cp $(GRUB)/boot.img $(ISO)/boot/install/boot.img && \
+	grub-mkimage -O i386-pc -d $(GRUB) -p "(,msdos1)/boot/grub" -c src/targets/x86_64/installed.cfg -o $(ISO)/boot/install/core.img biosdisk part_msdos fat multiboot2 boot && \
+	grub-mkrescue -d $(GRUB) -o dist/x86_64/kernel.iso $(ISO)
+
+# Test the file system on this computer, without booting
+.PHONY: test
+test:
+	mkdir -p build/tests && \
+	gcc -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover -I src/intf tests/fat_test.c src/impl/kernel/fat.c src/impl/kernel/names.c -o build/tests/fat_test && \
+	build/tests/fat_test

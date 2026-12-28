@@ -5,6 +5,7 @@ section .text
 bits 32
 start:
 	mov esp, stack_top
+	mov edi, ebx ; information from GRUB, passed on to kernel_main
 
 	call check_multiboot
 	call check_cpuid
