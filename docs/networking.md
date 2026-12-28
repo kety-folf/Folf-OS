@@ -6,6 +6,9 @@
   and `hardware` lists the PCI devices.
 - Folf-OS gets its address by itself (DHCP) the first time it is needed, and
   looks up names like `github.com` (DNS).
+- `get <url> [file]` downloads a file, like
+  `get http://example.com/ page.txt`. Ctrl+C stops it. A file that didn't arrive
+  completely is never kept.
 - It answers pings from other computers while waiting at the prompt.
 
 ## How it fits together
@@ -16,6 +19,9 @@
 | `X86_64/pci.c` | Finds devices |
 | `X86_64/e1000.c` | Sends and receives packets with the network card |
 | `kernel/net.c` | ARP, IPv4, ping and UDP |
+| `kernel/tcp.c` | Connections: sends again what got lost, and puts data in order |
+| `kernel/http.c` | Asks web servers for files |
+| `kernel/download_command.c` | The `get` command |
 | `kernel/dhcp.c` | Gets an address |
 | `kernel/dns.c` | Looks up names |
 | `kernel/network_commands.c` | The commands |
@@ -27,11 +33,15 @@ There are no background tasks. Anything that waits must keep calling
 
 - Cards: Intel e1000 (82540EM, 82543GC, 82545EM) and e1000e (82574L). These are
   the ones VMware, VirtualBox and QEMU can provide.
-- No TCP yet, so no web pages or downloads. No IPv6 or Wi-Fi.
+- No HTTPS yet. Many sites only have that, and `get` says so.
+- One connection at a time, and only ones that Folf-OS starts.
+- Without HTTPS, others on the network can read or change what you download.
+- No IPv6 or Wi-Fi.
 - Packets that were split into pieces are ignored.
 
 ## Safety
 
 Packets come from strangers, so every length is checked before use. `make test`
 runs the network code against a pretend network that loses, damages and fakes
-packets.
+packets. A pretend web server checks that a download is always either exactly right
+or reported as failed.

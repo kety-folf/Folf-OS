@@ -50,7 +50,7 @@
 
 // The card reads and writes these lists by itself. Each entry points to a
 // buffer, and the card marks it as done when the buffer is full or sent.
-#define NUM_RECEIVE 32
+#define NUM_RECEIVE 64 // more than TCP lets the other side send at once
 #define NUM_SEND 8
 
 struct ReceiveEntry {

@@ -1,13 +1,20 @@
 // Tests for the network code, using a pretend network. Runs on the build
 // machine: make test
 #include "bytes.h"
+#include "http.h"
 #include "net.h"
 #include "string.h"
+#include "tcp.h"
 #include "timer.h"
 
 #include <sanitizer/asan_interface.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+// The kernel has no use for these, so its string.h leaves them out.
+char* strcpy(char* to, const char* from);
+char* strstr(const char* text, const char* part);
+int strncmp(const char* a, const char* b, size_t size);
 
 #define CHECK(condition) do { \
     if (!(condition)) { \
@@ -29,7 +36,8 @@ static const uint8_t everyone[6] = { 255, 255, 255, 255, 255, 255 };
 
 static uint64_t now = 0;
 uint64_t timer_ms() { return now; }
-void timer_rest() { now++; }
+static void web_tick();
+void timer_rest() { now++; web_tick(); }
 
 // ---- Pretend network ----
 
@@ -83,6 +91,117 @@ static void arrive_udp(const uint8_t* to_mac, uint32_t from, uint16_t from_port,
     arrive_ip(to_mac, from, to, 17, udp, 8 + length);
 }
 
+// ---- Pretend web server ----
+// Sends "body" for any request. Its own numbers wrap around during the test.
+
+static struct {
+    bool is_on, refuse, silent, reset_halfway, no_end;
+    int lose, swap, twice; // chances out of 100
+    uint32_t limit; // most bytes on their way at once
+    const char* forward; // answer the first request with this
+    char head[4096];
+    uint8_t* body;
+    uint32_t body_size;
+
+    int state; // 0 closed, 1 started, 2 sending
+    uint16_t port;
+    uint32_t their_next, first, confirmed, sent_to, window, repeats;
+    uint64_t sent_at;
+    char request[4096];
+    uint32_t request_size;
+    char answer_head[4096];
+    uint32_t size; // of the whole answer
+    int connections;
+    bool got_end, got_reset;
+} web;
+
+static bool chance(int percent) { return rand() % 100 < percent; }
+
+static void web_send(uint8_t flags, uint32_t number, uint32_t length) {
+    uint8_t packet[1600] = { 0 };
+    uint32_t header = flags & 2 ? 32 : 20;
+    set16(packet, 80); set16(packet + 2, web.port); set32(packet + 4, number); set32(packet + 8, web.their_next);
+    packet[12] = header / 4 << 4; packet[13] = flags; set16(packet + 14, 5000);
+    if (flags & 2) { packet[20] = 1; packet[21] = 3; packet[22] = 3; packet[23] = 7; packet[24] = 2; packet[25] = 4; set16(packet + 26, 1000); }
+    uint32_t head = strlen(web.answer_head), offset = number - web.first - 1;
+    for (uint32_t i = 0; i < length; i++) packet[header + i] = offset + i < head ? (uint8_t) web.answer_head[offset + i] : web.body[offset + i - head];
+    length += header;
+    set16(packet + 16, sum(packet, length, 6 + length + (SERVER_IP >> 16) + (SERVER_IP & 0xFFFF) + (OUR_IP >> 16) + (OUR_IP & 0xFFFF)));
+    if (chance(web.lose)) return;
+    arrive_ip(our_mac, SERVER_IP, OUR_IP, 6, packet, length);
+    if (chance(web.twice)) arrive_ip(our_mac, SERVER_IP, OUR_IP, 6, packet, length);
+    if (chance(web.swap) && queued - taken >= 2) {
+        int other = taken + rand() % (queued - taken);
+        uint64_t at = queue[other].at, last = queue[queued - 1].at;
+        queue[255] = queue[other]; queue[other] = queue[queued - 1]; queue[queued - 1] = queue[255];
+        queue[other].at = at; queue[queued - 1].at = last;
+    }
+}
+
+static void web_send_more() {
+    if (web.silent) return;
+    while (web.sent_to - web.confirmed < (web.window < web.limit ? web.window : web.limit) && queued < 200) {
+        uint32_t offset = web.sent_to - web.first - 1;
+        if (offset > web.size || (offset == web.size && web.no_end)) return;
+        if (web.reset_halfway && offset > web.size / 2) { web_send(4 | 16, web.sent_to, 0); web.state = 0; return; }
+        uint32_t length = web.size - offset, room = web.window - (web.sent_to - web.confirmed);
+        if (length > 1460) length = 1460;
+        if (length > room) length = room;
+        bool is_last = offset + length == web.size && !web.no_end;
+        web_send(is_last ? 16 | 1 : 16, web.sent_to, length);
+        web.sent_to += length + is_last;
+        web.sent_at = now;
+        if (length == 0 && !is_last) return;
+    }
+}
+
+static void web_tick() {
+    if (web.state == 2 && web.confirmed != web.sent_to && now - web.sent_at > 300) { web.sent_to = web.confirmed; web_send_more(); web.sent_at = now; }
+    if (web.state == 2 && web.window == 0 && now - web.sent_at > 300) { web_send(16, web.sent_to - 1, 0); web.sent_at = now; }
+}
+
+static void web_receive(const uint8_t* packet, uint32_t length) {
+    uint8_t flags = packet[13];
+    uint32_t number = get32(packet + 4), confirm = get32(packet + 8), header = (packet[12] >> 4) * 4;
+    CHECK(length >= 20 && header >= 20 && header <= length && get16(packet) >= 49152);
+    if (chance(web.lose)) return;
+    if (flags & 2) {
+        CHECK(flags == 2 && header == 24 && get32(packet + 20) == 0x020405B4 && length == 24);
+        if (!(web.state == 1 && web.port == get16(packet))) { web.connections++; web.first = 0xFFFFFFFF - rand() % 60000; web.request_size = 0; }
+        web.port = get16(packet); web.their_next = number + 1; web.state = 1;
+        web.confirmed = web.first; web.sent_to = web.first + 1;
+        web.got_end = web.got_reset = false;
+        if (web.refuse) { web_send(4 | 16, 0, 0); web.state = 0; } else web_send(2 | 16, web.first, 0);
+        return;
+    }
+    if (get16(packet) != web.port) return;
+    if (flags & 4) { web.got_reset = true; web.state = 0; return; }
+    CHECK(flags & 16);
+    if (web.state == 0) return;
+    if ((int32_t) (web.sent_to - confirm) < 0 && web.state != 2) { CHECK(fuzz > 0 || web.silent); return; } // after going back, more may be confirmed
+    web.window = get16(packet + 14);
+    if ((int32_t) (confirm - web.confirmed) > 0) { web.confirmed = confirm; web.repeats = 0; if ((int32_t) (web.sent_to - confirm) < 0) web.sent_to = confirm; }
+    else if (length == header && web.confirmed != web.sent_to && ++web.repeats == 3) {
+        uint32_t offset = web.confirmed - web.first - 1;
+        if (web.state == 2 && offset < web.size) web_send(16, web.confirmed, web.size - offset < 1460 ? web.size - offset : 1460);
+    }
+    if (length > header && number == web.their_next && web.state == 1) {
+        CHECK(length - header <= 1000 && web.request_size + length - header < sizeof(web.request));
+        memcpy(web.request + web.request_size, packet + header, length - header);
+        web.request_size += length - header; web.their_next += length - header;
+        web.request[web.request_size] = 0;
+        if (strstr(web.request, "\r\n\r\n")) {
+            web.state = 2;
+            if (web.forward && web.connections == 1) snprintf(web.answer_head, 4096, "HTTP/1.1 301 Moved\r\nLocation: %s\r\nContent-Length: 0\r\n\r\n", web.forward);
+            else strcpy(web.answer_head, web.head);
+            web.size = strlen(web.answer_head) + (web.forward && web.connections == 1 ? 0 : web.body_size);
+        }
+        web_send(16, web.sent_to, 0);
+    } else if (length > header) web_send(16, web.sent_to, 0);
+    if (flags & 1) { if (number == web.their_next) web.their_next++; web.got_end = true; web_send(16, web.sent_to, 0); return; }
+    if (web.state == 2) web_send_more();
+}
+
 static void dhcp_server(const uint8_t* message, uint32_t length) {
     uint8_t answer[300] = { 0 };
     CHECK(length >= 300 && message[0] == 1 && get32(message + 236) == 0x63825363);
@@ -91,8 +210,9 @@ static void dhcp_server(const uint8_t* message, uint32_t length) {
     uint8_t type = message[242];
     CHECK(type == 1 || type == 3);
     if (type == 3) {
-        CHECK(message[243] == 50 && get32(message + 245) == OUR_IP);
-        CHECK(message[249] == 54 && get32(message + 251) == ROUTER_IP);
+        // damage can go unnoticed: a checksum doesn't see every change
+        CHECK(message[243] == 50 && (get32(message + 245) == OUR_IP || fuzz > 0));
+        CHECK(message[249] == 54 && (get32(message + 251) == ROUTER_IP || fuzz > 0));
     }
     if (no_dhcp) return;
     memcpy(answer, message, 240);
@@ -176,6 +296,10 @@ static bool send(const uint8_t* data, uint32_t length) {
         CHECK(sum(body, size - 20, 17 + size - 20 + (from >> 16) + (from & 0xFFFF) + (to >> 16) + (to & 0xFFFF)) == 0);
         if (get16(body + 2) == 67) dhcp_server(body + 8, size - 28);
         else if (get16(body + 2) == 53) dns_server(get16(body), body + 8, size - 28);
+    } else if (ip[9] == 6) {
+        uint32_t from = get32(ip + 12);
+        CHECK(sum(body, size - 20, 6 + size - 20 + (from >> 16) + (from & 0xFFFF) + (to >> 16) + (to & 0xFFFF)) == 0);
+        if (web.is_on && to == SERVER_IP) web_receive(body, size - 20);
     } else if (ip[9] == 1 && body[0] == 8) {
         CHECK(sum(body, size - 20, 0) == 0);
         uint8_t reply[1500] = { 0 };
@@ -213,6 +337,7 @@ static void reset() {
     lose = fuzz = dns_error = queued = taken = sent = 0;
     no_dhcp = no_arp = nak_once = fake_dns = bad_checksum = unreachable = link_down = false;
     lease = 3600;
+    memset(&web, 0, sizeof(web));
     now += 1000000;
     net_init(&card);
 }
@@ -299,6 +424,164 @@ static void test_names() {
 
     net_settings.name_server = 0;
     CHECK(net_find_address("example.com", &address) == NET_NO_NAME_SERVER);
+}
+
+static uint8_t* got;
+static uint32_t got_size, want_size;
+static uint64_t stop_at;
+static bool is_full;
+static const char* take(const uint8_t* data, uint32_t length) {
+    if (is_full) return "full";
+    CHECK(length > 0);
+    if (got_size + length > want_size) return "too much";
+    memcpy(got + got_size, data, length);
+    got_size += length;
+    if (rand() % 50 == 0) now += rand() % 100; // a slow disk
+    return NULL;
+}
+static bool should_stop() { return stop_at && now >= stop_at; }
+static const struct HttpHandlers handlers = { take, should_stop };
+
+static void web_reset(uint32_t size) {
+    static uint8_t body[2000000], space[2000000];
+    reset();
+    CHECK(net_connect() == NET_OK && size <= sizeof(body));
+    for (uint32_t i = 0; i < size; i++) body[i] = rand();
+    web.is_on = true; web.limit = 65000; web.body = body; web.body_size = size;
+    snprintf(web.head, sizeof(web.head), "HTTP/1.1 200 OK\r\nServer: x\r\ncontent-length:  %u\r\n\r\n", size);
+    got = space; got_size = 0; want_size = size; stop_at = 0; is_full = false;
+}
+
+static const char* get(const char* text) {
+    static struct HttpUrl url;
+    const char* problem = http_read_url(text, &url);
+    return problem ? problem : http_get(&url, &handlers);
+}
+
+static bool is_right() { return got_size == web.body_size && memcmp(got, web.body, got_size) == 0; }
+static bool says(const char* problem, const char* part) { return problem && strstr(problem, part); }
+
+static void test_urls() {
+    struct HttpUrl url;
+    char text[2000];
+    CHECK(!http_read_url("http://Example.com", &url) && !strcmp(url.host, "Example.com") && url.port == 80 && !strcmp(url.path, "/"));
+    CHECK(!http_read_url("HTTP://a.b:8080/c/d.txt?e=f#g", &url) && url.port == 8080 && !strcmp(url.path, "/c/d.txt?e=f"));
+    CHECK(!http_read_url("a.b?x", &url) && !strcmp(url.host, "a.b") && !strcmp(url.path, "/?x"));
+    CHECK(!http_read_url("a:65535", &url) && url.port == 65535);
+    CHECK(says(http_read_url("https://a.b/", &url), "HTTPS"));
+    const char* bad[] = { "", "http://", "/x", "a:", "a:0/", "a:65536/", "a:99999999999/", "a:1x", "ftp://a", "user@host/", "a/b c", "a/b\r\nX: y", "a/\x80", "a_b/" };
+    for (int i = 0; i < 14; i++) CHECK(http_read_url(bad[i], &url) != NULL);
+    memset(text, 'a', sizeof(text)); text[1999] = 0; CHECK(http_read_url(text, &url) != NULL);
+    text[1] = '/'; CHECK(http_read_url(text, &url) != NULL);
+    text[1024] = 0; CHECK(http_read_url(text, &url) == NULL && strlen(url.path) == 1023);
+}
+
+static void test_download() {
+    char big[3000];
+    web_reset(500000);
+    CHECK(!get("http://example.com/a/b?c") && is_right() && web.got_end && !web.got_reset);
+    CHECK(!strcmp(web.request, "GET /a/b?c HTTP/1.1\r\nHost: example.com\r\nUser-Agent: Folf-OS\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"));
+    web_reset(0); CHECK(!get("example.com") && is_right());
+    web_reset(1); CHECK(!get("example.com") && is_right());
+    // without a length, the end of the connection is the end of the file
+    web_reset(3000); strcpy(web.head, "HTTP/1.0 200 OK\r\n\r\n"); CHECK(!get("example.com") && is_right());
+    web_reset(3000); web.no_end = true; CHECK(!get("example.com") && is_right() && web.got_reset);
+    // requests longer than one packet
+    memset(big, 'p', sizeof(big)); memcpy(big, "example.com/", 12); big[1030] = 0;
+    web_reset(10); CHECK(!get(big) && is_right() && strlen(web.request) > 1100);
+
+    web_reset(100); web.refuse = true; CHECK(says(get("example.com"), "listening"));
+    web_reset(100); web.is_on = false; uint64_t start = now; CHECK(says(get("example.com"), "no answer") && now - start < 20000);
+    web_reset(100); web.silent = true; start = now; CHECK(says(get("example.com"), "no answer") && now - start < 20000);
+    web_reset(100); web.silent = true; stop_at = now + 2000; CHECK(says(get("example.com"), "stopped") && now - stop_at < 300 && web.got_reset);
+    web_reset(300000); web.reset_halfway = true; CHECK(says(get("example.com"), "lost"));
+    web_reset(300000); is_full = true; CHECK(says(get("example.com"), "full") && web.got_reset);
+    web_reset(3000); strcpy(web.head, "HTTP/1.1 200 OK\r\nContent-Length: 3001\r\n\r\n"); CHECK(says(get("example.com"), "halfway"));
+    web_reset(3000); strcpy(web.head, "HTTP/1.1 200 OK\r\nContent-Length: 2999\r\n\r\n"); CHECK(!get("example.com") && got_size == 2999);
+    web_reset(9); strcpy(web.head, "HTTP/1.1 404 Not Found\r\n\r\n"); CHECK(says(get("example.com"), "doesn't have") && got_size == 0);
+    web_reset(9); strcpy(web.head, "HTTP/1.1 503 Busy\r\n\r\n"); CHECK(says(get("example.com"), "error 503"));
+    web_reset(9); strcpy(web.head, "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n\r\n"); CHECK(!get("example.com") && is_right());
+
+    const char* bad[] = { "", "\r\n", "SSH-2.0-x\r\n", "HTTP/1.1 2x0 OK\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n", "HTTP/1.1 301 Moved\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nX: y" };
+    for (int i = 0; i < 11; i++) { web_reset(0); strcpy(web.head, bad[i]); CHECK(get("example.com") != NULL && got_size == 0); }
+
+    // forwards
+    web_reset(500); web.forward = "/new?x"; CHECK(!get("example.com/old") && is_right() && !strncmp(web.request, "GET /new?x HTTP", 15));
+    web_reset(500); web.forward = "http://www.other.org/z"; CHECK(!get("example.com/old") && is_right() && strstr(web.request, "Host: www.other.org\r\n"));
+    web_reset(500); web.forward = "https://example.com/"; CHECK(says(get("example.com"), "HTTPS") && got_size == 0);
+    web_reset(500); web.forward = "//evil/"; CHECK(get("example.com") != NULL);
+    web_reset(0); strcpy(web.head, "HTTP/1.1 302 Loop\r\nLocation: /\r\n\r\n"); CHECK(says(get("example.com"), "somewhere else") && web.connections == 6);
+}
+
+static void test_chunks() {
+    const char* start = "HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n";
+    const char* good[] = { "0\r\n\r\n", "5\r\nhello\r\n0\r\n\r\n", "00A;x=y\r\nhello\r\nabc\r\n1 \r\nd\r\n0\r\nX: y\r\n\r\n" };
+    const char* expect[] = { "", "hello", "hello\r\nabcd" };
+    for (int i = 0; i < 3; i++) {
+        web_reset(0); want_size = 100; snprintf(web.head, sizeof(web.head), "%s%s", start, good[i]);
+        CHECK(!get("example.com") && got_size == strlen(expect[i]) && !memcmp(got, expect[i], got_size));
+    }
+    const char* bad[] = { "", "5\r\nhel", "5\r\nhelloo\r\n0\r\n\r\n", "\r\n", "x\r\n", "-1\r\n", "1234567890\r\nx", "5\r\nhello\r\n" };
+    for (int i = 0; i < 8; i++) { web_reset(0); want_size = 100; snprintf(web.head, sizeof(web.head), "%s%s", start, bad[i]); CHECK(get("example.com") != NULL); }
+}
+
+// Whatever the network does, a file is either exactly right or reported wrong.
+static void test_bad_network() {
+    int worked = 0;
+    for (int round = 0; round < 1500; round++) {
+        srand(round);
+        web_reset(rand() % (round % 10 ? 60000 : 400000));
+        web.lose = round % 4 * 4; web.swap = round / 4 % 3 * 10; web.twice = round / 12 % 3 * 10;
+        if (round % 7 == 0) web.limit = 3000;
+        bool worked_now = !get("example.com");
+        CHECK(!worked_now || is_right());
+        worked += worked_now;
+    }
+    printf("downloads that worked on bad networks: %d of 1500\n", worked);
+    CHECK(worked > 1400);
+
+    // damaged packets, some with a checksum that is right by accident
+    int right = 0;
+    for (int round = 0; round < 1500; round++) {
+        srand(round);
+        web_reset(rand() % 30000);
+        uint32_t value;
+        CHECK(net_ping(SERVER_IP, 0, &value) == NET_OK && net_find_address("example.com", &value) == NET_OK);
+        fuzz = 5 + round % 20;
+        if (!get("93.184.216.34")) right += is_right();
+    }
+    CHECK(right > 500);
+}
+
+// Random packets with the right ports and checksums, near the right numbers.
+static void test_tcp_noise() {
+    for (int round = 0; round < 3000; round++) {
+        srand(round);
+        web_reset(20000);
+        web.silent = true;
+        CHECK(tcp_connect(SERVER_IP, 80) == NET_OK);
+        for (int i = 0; i < 60; i++) {
+            uint8_t packet[1480], data[700];
+            uint32_t length = 20 + rand() % (rand() % 3 ? 100 : 1460), read;
+            for (uint32_t j = 0; j < length; j++) packet[j] = rand();
+            set16(packet, 80); set16(packet + 2, web.port);
+            set32(packet + 4, web.first + 1 + rand() % 70000 - 3000);
+            set32(packet + 8, web.their_next + rand() % 3 - 1);
+            if (rand() % 8) packet[12] = 0x50;
+            if (rand() % 4) packet[13] = 16;
+            set16(packet + 16, 0);
+            set16(packet + 16, sum(packet, length, 6 + length + (SERVER_IP >> 16) + (SERVER_IP & 0xFFFF) + (OUR_IP >> 16) + (OUR_IP & 0xFFFF)));
+            arrive_ip(our_mac, SERVER_IP, OUR_IP, 6, packet, length);
+            timer_rest();
+            enum NetResult result = tcp_receive(now + 6, data, sizeof(data), &read);
+            CHECK(read <= sizeof(data));
+            if (result == NET_CLOSED) break;
+        }
+        tcp_close();
+    }
 }
 
 // Others can ping us and ask for our card address.
@@ -420,6 +703,11 @@ int main() {
     test_answering();
     test_damage();
     test_noise();
+    test_urls();
+    test_download();
+    test_chunks();
+    test_bad_network();
+    test_tcp_noise();
     printf("network: all tests passed\n");
     return 0;
 }

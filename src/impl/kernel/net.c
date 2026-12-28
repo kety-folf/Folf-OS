@@ -3,6 +3,7 @@
 #include "dhcp.h"
 #include "dns.h"
 #include "string.h"
+#include "tcp.h"
 #include "timer.h"
 
 #include <stddef.h>
@@ -87,6 +88,8 @@ const char* net_error(enum NetResult result) {
         case NET_UNREACHABLE: return "can't be reached";
         case NET_TIMEOUT: return "no answer";
         case NET_SEND_FAILED: return "the network card could not send";
+        case NET_REFUSED: return "nothing is listening there";
+        case NET_CLOSED: return "the connection was lost";
     }
 
     return "unknown error";
@@ -127,9 +130,9 @@ static uint16_t finish_sum(uint32_t sum) {
     return ~sum;
 }
 
-// UDP checksums also cover the addresses.
-static uint16_t udp_checksum(uint32_t from, uint32_t to, const uint8_t* packet, uint32_t length) {
-    uint32_t sum = PROTOCOL_UDP + length;
+// UDP and TCP checksums also cover the addresses.
+static uint16_t full_checksum(uint8_t protocol, uint32_t from, uint32_t to, const uint8_t* packet, uint32_t length) {
+    uint32_t sum = protocol + length;
 
     sum += (from >> 16) + (from & 0xFFFF) + (to >> 16) + (to & 0xFFFF);
     return finish_sum(add_to_sum(sum, packet, length));
@@ -344,7 +347,7 @@ static void receive_udp(uint32_t from, uint32_t to, const uint8_t* packet, uint3
     }
 
     // a checksum of 0 means it wasn't used
-    if (get16(packet + 6) != 0 && udp_checksum(from, to, packet, length) != 0) {
+    if (get16(packet + 6) != 0 && full_checksum(PROTOCOL_UDP, from, to, packet, length) != 0) {
         return;
     }
 
@@ -388,6 +391,10 @@ static void receive_ip(const uint8_t* from_mac, const uint8_t* ip, uint32_t spac
         receive_icmp(from_mac, from, to, ip + header, length - header);
     } else if (ip[9] == PROTOCOL_UDP) {
         receive_udp(from, to, ip + header, length - header);
+    } else if (ip[9] == PROTOCOL_TCP) {
+        if (full_checksum(PROTOCOL_TCP, from, to, ip + header, length - header) == 0) {
+            tcp_packet(from, ip + header, length - header);
+        }
     }
 }
 
@@ -542,6 +549,29 @@ enum NetResult net_ping(uint32_t address, uint16_t number, uint32_t* time_ms) {
     return ping.result;
 }
 
+enum NetResult net_send(uint32_t address, uint8_t protocol, const uint8_t* packet, uint32_t length, uint32_t checksum_place) {
+    uint8_t mac[6];
+    uint8_t* data = frame + ETHERNET_SIZE + IP_SIZE;
+
+    if (length > FRAME_SIZE - ETHERNET_SIZE - IP_SIZE) {
+        return NET_SEND_FAILED;
+    }
+
+    // this may use frame, so do it first
+    enum NetResult result = find_mac(address, mac);
+    if (result != NET_OK) {
+        return result;
+    }
+
+    memcpy(data, packet, length);
+    set16(data + checksum_place, 0);
+    uint16_t checksum = full_checksum(protocol, net_settings.address, address, data, length);
+    // for UDP, 0 would mean "no checksum"; 0xFFFF counts as the same number
+    set16(data + checksum_place, checksum == 0 ? 0xFFFF : checksum);
+
+    return send_ip(mac, address, protocol, length) ? NET_OK : NET_SEND_FAILED;
+}
+
 void udp_open(uint16_t our_port, uint32_t their_address, uint16_t their_port) {
     udp.our_port = our_port;
     udp.their_address = their_address;
@@ -555,29 +585,17 @@ void udp_close() {
 }
 
 enum NetResult udp_send(uint32_t address, const uint8_t* data, uint32_t length) {
-    uint8_t mac[6];
-    uint8_t* packet = frame + ETHERNET_SIZE + IP_SIZE;
+    uint8_t packet[UDP_SIZE + UDP_MAX_DATA];
 
     if (length > UDP_MAX_DATA) {
         return NET_SEND_FAILED;
     }
 
-    enum NetResult result = find_mac(address, mac);
-    if (result != NET_OK) {
-        return result;
-    }
-
     set16(packet, udp.our_port);
     set16(packet + 2, udp.their_port);
     set16(packet + 4, UDP_SIZE + length);
-    set16(packet + 6, 0);
     memcpy(packet + UDP_SIZE, data, length);
-
-    // 0 would mean "no checksum", so it is sent as 0xFFFF
-    uint16_t checksum = udp_checksum(net_settings.address, address, packet, UDP_SIZE + length);
-    set16(packet + 6, checksum == 0 ? 0xFFFF : checksum);
-
-    return send_ip(mac, address, PROTOCOL_UDP, UDP_SIZE + length) ? NET_OK : NET_SEND_FAILED;
+    return net_send(address, PROTOCOL_UDP, packet, UDP_SIZE + length, 6);
 }
 
 enum NetResult udp_receive(uint64_t until, uint8_t data[UDP_MAX_DATA], uint32_t* length) {

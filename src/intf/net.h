@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #define UDP_MAX_DATA 1472
+#define PROTOCOL_TCP 6
 #define IP_BROADCAST 0xFFFFFFFF
 
 enum NetResult {
@@ -19,6 +20,8 @@ enum NetResult {
     NET_UNREACHABLE,
     NET_TIMEOUT,
     NET_SEND_FAILED,
+    NET_REFUSED,
+    NET_CLOSED,
 };
 
 // Addresses are numbers: 192.168.1.2 is 0xC0A80102. 0 means not set.
@@ -50,6 +53,10 @@ enum NetResult net_find_address(const char* name, uint32_t* address);
 
 // Send one ping and wait for the answer.
 enum NetResult net_ping(uint32_t address, uint16_t number, uint32_t* time_ms);
+
+// Send a packet of another protocol. A checksum that also covers the addresses
+// is filled in at checksum_place.
+enum NetResult net_send(uint32_t address, uint8_t protocol, const uint8_t* packet, uint32_t length, uint32_t checksum_place);
 
 // UDP, for one conversation at a time: open a port, send, wait, then close.
 // Only packets from their_port, and from their_address unless it is 0, are

@@ -1,4 +1,5 @@
 #include "shell.h"
+#include "download_command.h"
 #include "drives.h"
 #include "debug_commands.h"
 #include "input.h"
@@ -472,6 +473,7 @@ static const struct Command commands[] = {
     { "drives", "", "list drives", 0, command_drives },
     { "net", "", "show network settings", 0, command_net },
     { "ping", "<address>", "check a computer answers, like github.com", 1, command_ping },
+    { "get", "<url> [file]", "download a file from the web", 1, command_get },
     { "hardware", "", "list PCI devices", 0, command_hardware },
     { "memory", "", "show how much memory is used", 0, command_memory },
     { "crash", "<how>", "test the crash screen", 0, command_crash },

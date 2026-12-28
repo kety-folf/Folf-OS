@@ -38,6 +38,7 @@ static bool caps_lock = false;
 static bool left_control = false;
 static bool right_control = false;
 static volatile bool is_background_wanted = false;
+static volatile bool is_stop_pressed = false;
 static bool extended = false;
 
 static void add_to_buffer(char character) {
@@ -104,6 +105,7 @@ static void handle_scancode(uint8_t scancode) {
             // the shell itself can't be stopped, but it can see the key
             if (task == tasks_get(0)) {
                 add_to_buffer(KEY_STOP);
+                is_stop_pressed = true;
             } else {
                 task->is_stop_wanted = true;
             }
@@ -148,6 +150,15 @@ void keyboard_init() {
 bool keyboard_take_background_key() {
     // in one step, so that a key pressed right now isn't lost
     return __atomic_exchange_n(&is_background_wanted, false, __ATOMIC_SEQ_CST);
+}
+
+bool keyboard_take_stop_key() {
+    bool was_pressed = __atomic_exchange_n(&is_stop_pressed, false, __ATOMIC_SEQ_CST);
+
+    if (was_pressed) {
+        read_index = write_index;
+    }
+    return was_pressed;
 }
 
 void keyboard_set_idle(void (*idle)()) {
