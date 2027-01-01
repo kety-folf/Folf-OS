@@ -20,6 +20,9 @@
 
 #define DATE_1980_01_01 0x0021
 
+#define LETTERS_PER_PIECE 13 // of a long name
+#define MAX_SHORT_NAME_TRIES 1000
+
 static uint16_t get16(const uint8_t* data) {
     return data[0] | data[1] << 8;
 }
@@ -47,7 +50,7 @@ const char* fat_error(enum FatResult result) {
         case FAT_IS_A_FOLDER: return "is a folder";
         case FAT_NOT_EMPTY: return "folder is not empty";
         case FAT_READ_ONLY: return "is read-only";
-        case FAT_BAD_NAME: return "name must be like notes.txt (up to 8 letters, a dot, 3 letters)";
+        case FAT_BAD_NAME: return "names can't have \" * : < > ? \\ | or end with a dot or space";
         case FAT_FULL: return "drive or folder is full";
         case FAT_DAMAGED: return "drive is damaged";
         case FAT_DEVICE_ERROR: return "drive error";
@@ -318,13 +321,15 @@ static void read_short_name(const uint8_t* data, char* name) {
     name[length] = '\0';
 }
 
-// Copy one piece of a long name (13 characters) into place.
-static void read_long_name_piece(const uint8_t* data, char* name) {
-    static const uint8_t offsets[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
-    size_t start = ((data[0] & 0x1F) - 1) * 13;
+// Where the characters are in one piece of a long name
+static const uint8_t piece_offsets[LETTERS_PER_PIECE] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
 
-    for (size_t i = 0; i < 13 && start + i < FAT_NAME_SIZE - 1; i++) {
-        uint16_t character = get16(data + offsets[i]);
+// Copy one piece of a long name into place.
+static void read_long_name_piece(const uint8_t* data, char* name) {
+    size_t start = ((data[0] & 0x1F) - 1) * LETTERS_PER_PIECE;
+
+    for (size_t i = 0; i < LETTERS_PER_PIECE && start + i < FAT_NAME_SIZE - 1; i++) {
+        uint16_t character = get16(data + piece_offsets[i]);
 
         if (character == 0) {
             name[start + i] = '\0';
@@ -462,7 +467,61 @@ enum FatResult fat_find(struct FatVolume* volume, const char* path, struct FatEn
     return FAT_OK;
 }
 
-// "notes.txt" -> "NOTES   TXT"
+// ---- New names ----
+// Every file has a short name, like NOTES.TXT. If that can't show the whole name, or
+// that it has capital letters, the real one is stored before it in pieces.
+
+struct NewName {
+    uint32_t folder;
+    uint8_t short_name[11];
+    const char* long_name; // NULL if the short one is enough
+    uint32_t num_entries; // the pieces and the short name
+};
+
+static bool is_allowed_in_short_name(char character) {
+    if ((character >= 'A' && character <= 'Z') || (character >= '0' && character <= '9')) {
+        return true;
+    }
+    for (const char* symbol = "!#$%&'()-@^_`{}~"; *symbol != '\0'; symbol++) {
+        if (character == *symbol) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool is_good_name(const char* name) {
+    size_t length = strlen(name);
+
+    if (length == 0 || length >= FAT_NAME_SIZE || name[length - 1] == '.' || name[length - 1] == ' ') {
+        return false;
+    }
+    for (; *name != '\0'; name++) {
+        if (*name < ' ' || *name > '~') {
+            return false;
+        }
+        for (const char* symbol = "\"*/:<>?\\|"; *symbol != '\0'; symbol++) {
+            if (*name == *symbol) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+static bool has_capital(const char* name) {
+    for (; *name != '\0'; name++) {
+        if (*name != to_lower(*name)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// "notes.txt" -> "NOTES   TXT". False if it doesn't fit.
 static bool make_short_name(const char* name, uint8_t short_name[11]) {
     size_t position = 0;
     size_t end = 8;
@@ -481,12 +540,7 @@ static bool make_short_name(const char* name, uint8_t short_name[11]) {
             continue;
         }
 
-        bool allowed = (character >= 'A' && character <= 'Z') || (character >= '0' && character <= '9');
-        for (const char* symbol = "!#$%&'()-@^_`{}~"; *symbol != '\0'; symbol++) {
-            allowed |= character == *symbol;
-        }
-
-        if (!allowed || position == end) {
+        if (!is_allowed_in_short_name(character) || position == end) {
             return false;
         }
         short_name[position++] = character;
@@ -495,13 +549,94 @@ static bool make_short_name(const char* name, uint8_t short_name[11]) {
     return position > 0;
 }
 
-// Find the folder a new item would go in, and check its name.
-static enum FatResult prepare_create(struct FatVolume* volume, const char* path, uint32_t* folder, uint8_t short_name[11]) {
+// Copy the letters that a short name can have, until it is full or at the end.
+static size_t copy_letters(uint8_t* to, size_t size, const char* from, const char* end) {
+    size_t length = 0;
+
+    for (; from < end && length < size; from++) {
+        if (*from != ' ' && *from != '.') {
+            to[length++] = is_allowed_in_short_name(to_upper(*from)) ? to_upper(*from) : '_';
+        }
+    }
+
+    return length;
+}
+
+// "My holiday.text" -> "MYHOLI~1TEX", with a number that isn't used yet.
+static enum FatResult invent_short_name(struct FatVolume* volume, uint32_t folder, const char* name, uint8_t short_name[11]) {
+    uint8_t start[6];
+    const char* end = name + strlen(name);
+    uint16_t sum = 0;
+
+    for (const char* letter = name; *letter != '\0'; letter++) {
+        sum = sum * 31 + *letter;
+    }
+
+    while (*name == '.' || *name == ' ') {
+        name++;
+    }
+    const char* dot = end;
+    while (dot > name && *dot != '.') {
+        dot--;
+    }
+    if (dot == name) {
+        dot = end; // there is nothing after a dot
+    }
+    memset(short_name, ' ', 11);
+    copy_letters(short_name + 8, 3, dot, end);
+    size_t length = copy_letters(start, sizeof(start), name, dot);
+
+    for (uint32_t i = 1; i <= MAX_SHORT_NAME_TRIES; i++) {
+        struct FatEntry entry;
+        char text[13];
+        size_t position = length;
+
+        memset(short_name, ' ', 8);
+        memcpy(short_name, start, length);
+        if (i < 5) {
+            short_name[position] = '~';
+            short_name[position + 1] = '0' + i;
+        } else {
+            // With many similar names, counting would take long. So add
+            // something that depends on the whole name.
+            uint16_t number = sum + i;
+
+            position = length < 2 ? length : 2;
+            for (int shift = 12; shift >= 0; shift -= 4) {
+                short_name[position++] = "0123456789ABCDEF"[number >> shift & 0xF];
+            }
+            short_name[position] = '~';
+            short_name[position + 1] = '1';
+        }
+
+        read_short_name(short_name, text);
+        enum FatResult result = find_in_folder(volume, folder, text, &entry);
+        if (result != FAT_OK) {
+            return result == FAT_NOT_FOUND ? FAT_OK : result;
+        }
+    }
+
+    return FAT_FULL;
+}
+
+static const char* last_part(const char* path) {
     const char* name = path + strlen(path);
+
     while (name > path && name[-1] != '/') {
         name--;
     }
 
+    return name;
+}
+
+static bool is_same_entry(const struct FatEntry* a, const struct FatEntry* b) {
+    return a->folder == b->folder && a->last_index == b->last_index;
+}
+
+// Find the folder a new item would go in, and check its name. The name may be in
+// use by what is going to be renamed, if that isn't NULL.
+static enum FatResult prepare_create(struct FatVolume* volume, const char* path, const struct FatEntry* renamed, struct NewName* new_name) {
+    const char* name = last_part(path);
     char parent_path[FAT_NAME_SIZE];
     size_t parent_length = name - path;
     if (parent_length >= FAT_NAME_SIZE) {
@@ -518,21 +653,32 @@ static enum FatResult prepare_create(struct FatVolume* volume, const char* path,
     if (!entry.is_folder) {
         return FAT_NOT_A_FOLDER;
     }
-    *folder = entry.cluster;
-
-    result = find_in_folder(volume, *folder, name, &entry);
-    if (result != FAT_NOT_FOUND) {
-        return result == FAT_OK ? FAT_EXISTS : result;
+    new_name->folder = entry.cluster;
+    if (!is_good_name(name)) {
+        return FAT_BAD_NAME;
     }
 
-    return make_short_name(name, short_name) ? FAT_OK : FAT_BAD_NAME;
+    result = find_in_folder(volume, new_name->folder, name, &entry);
+    if (result == FAT_OK && (renamed == NULL || !is_same_entry(&entry, renamed))) {
+        return FAT_EXISTS;
+    }
+    if (result != FAT_OK && result != FAT_NOT_FOUND) {
+        return result;
+    }
+
+    bool fits = make_short_name(name, new_name->short_name);
+    new_name->long_name = fits && !has_capital(name) ? NULL : name;
+    new_name->num_entries = 1;
+    if (new_name->long_name != NULL) {
+        new_name->num_entries += (strlen(name) + LETTERS_PER_PIECE - 1) / LETTERS_PER_PIECE;
+    }
+    return fits ? FAT_OK : invent_short_name(volume, new_name->folder, name, new_name->short_name);
 }
 
 enum FatResult fat_can_create(struct FatVolume* volume, const char* path) {
-    uint32_t folder;
-    uint8_t short_name[11];
+    struct NewName name;
 
-    return prepare_create(volume, path, &folder, short_name);
+    return prepare_create(volume, path, NULL, &name);
 }
 
 static bool clear_cluster(struct FatVolume* volume, uint32_t cluster) {
@@ -596,7 +742,48 @@ static void fill_entry(uint8_t* data, const uint8_t name[11], uint8_t attributes
     set32(data + 28, size);
 }
 
-static enum FatResult add_entry(struct FatVolume* volume, uint32_t folder, const uint8_t name[11], uint8_t attributes, uint32_t cluster, uint32_t size) {
+// Write piece number 1 or higher of a long name.
+static void fill_piece(uint8_t* data, const struct NewName* name, uint32_t number) {
+    size_t length = strlen(name->long_name);
+    size_t start = (number - 1) * LETTERS_PER_PIECE;
+
+    memset(data, 0, ENTRY_SIZE);
+    data[0] = number | (number == name->num_entries - 1 ? 0x40 : 0); // the last one comes first
+    data[11] = ATTRIBUTE_LONG_NAME;
+    data[13] = short_name_checksum(name->short_name);
+    for (size_t i = 0; i < LETTERS_PER_PIECE; i++) {
+        size_t position = start + i;
+        set16(data + piece_offsets[i], position < length ? name->long_name[position] : position == length ? 0 : 0xFFFF);
+    }
+}
+
+// Entries after the end marker may be junk. Clear them before using their places,
+// and the one after, which becomes the new end.
+static enum FatResult move_end(struct FatVolume* volume, uint32_t folder, uint32_t end, uint32_t new_end) {
+    for (uint32_t index = end + 1; index <= new_end; index++) {
+        uint8_t* data;
+        enum FatResult result = load_entry(volume, folder, index, &data);
+
+        if (result == FAT_NOT_FOUND) {
+            return FAT_OK; // the folder is exactly full
+        }
+        if (result == FAT_OK && data[0] != ENTRY_END) {
+            data[0] = ENTRY_END;
+            result = save_entry(volume);
+        }
+        if (result != FAT_OK) {
+            return result;
+        }
+    }
+
+    return FAT_OK;
+}
+
+// Find free places next to each other. The folder grows if it has to.
+static enum FatResult find_room(struct FatVolume* volume, uint32_t folder, uint32_t count, uint32_t* first) {
+    uint32_t num_free = 0;
+    uint32_t end = MAX_FOLDER_ENTRIES;
+
     for (uint32_t index = 0; index < MAX_FOLDER_ENTRIES; index++) {
         uint8_t* data;
         enum FatResult result = load_entry(volume, folder, index, &data);
@@ -611,39 +798,77 @@ static enum FatResult add_entry(struct FatVolume* volume, uint32_t folder, const
             return result;
         }
 
-        if (data[0] != ENTRY_END && data[0] != ENTRY_DELETED) {
-            continue;
+        if (data[0] == ENTRY_END && end == MAX_FOLDER_ENTRIES) {
+            end = index;
         }
-
-        // Entries after the end marker may be junk, so move the marker along
-        // before using its place.
-        if (data[0] == ENTRY_END) {
-            result = load_entry(volume, folder, index + 1, &data);
-            if (result == FAT_OK && data[0] != ENTRY_END) {
-                data[0] = ENTRY_END;
-                result = save_entry(volume);
-            }
-            if (result != FAT_OK && result != FAT_NOT_FOUND) {
-                return result;
-            }
-
-            result = load_entry(volume, folder, index, &data);
-            if (result != FAT_OK) {
-                return result;
-            }
+        num_free = index >= end || data[0] == ENTRY_DELETED ? num_free + 1 : 0;
+        if (num_free == count) {
+            *first = index + 1 - count;
+            return index >= end ? move_end(volume, folder, end, index + 1) : FAT_OK;
         }
-
-        fill_entry(data, name, attributes, cluster, size);
-        return save_entry(volume);
     }
 
     return FAT_FULL;
 }
 
+// Add a name to its folder. If added isn't NULL, it becomes the new entry.
+static enum FatResult add_entry(struct FatVolume* volume, const struct NewName* name, uint8_t attributes, uint32_t cluster, uint32_t size, struct FatEntry* added) {
+    uint32_t first;
+    enum FatResult result = find_room(volume, name->folder, name->num_entries, &first);
+
+    if (result != FAT_OK) {
+        return result;
+    }
+
+    // The short name comes last. Until it is there, the pieces don't count.
+    uint32_t last = first + name->num_entries - 1;
+    for (uint32_t index = first; index <= last; index++) {
+        uint8_t* data;
+
+        result = load_entry(volume, name->folder, index, &data);
+        if (result != FAT_OK) {
+            volume->folder_sector = NO_SECTOR; // what wasn't saved doesn't count
+            return result;
+        }
+        if (index < last) {
+            fill_piece(data, name, last - index);
+        } else {
+            fill_entry(data, name->short_name, attributes, cluster, size);
+        }
+
+        // save a whole sector at once
+        if (index == last || (index + 1) % ENTRIES_PER_SECTOR == 0) {
+            result = save_entry(volume);
+            if (result == FAT_OK && index < last) {
+                result = flush(volume);
+            }
+            if (result != FAT_OK) {
+                return result;
+            }
+        }
+    }
+
+    if (added != NULL) {
+        memset(added, 0, sizeof(*added));
+        read_short_name(name->short_name, added->short_name);
+        if (name->long_name != NULL) {
+            memcpy(added->name, name->long_name, strlen(name->long_name));
+        } else {
+            memcpy(added->name, added->short_name, sizeof(added->short_name));
+        }
+        added->is_folder = attributes & ATTRIBUTE_FOLDER;
+        added->size = size;
+        added->cluster = cluster;
+        added->folder = name->folder;
+        added->first_index = first;
+        added->last_index = last;
+    }
+    return FAT_OK;
+}
+
 enum FatResult fat_make_folder(struct FatVolume* volume, const char* path) {
-    uint32_t folder;
-    uint8_t name[11];
-    enum FatResult result = prepare_create(volume, path, &folder, name);
+    struct NewName name;
+    enum FatResult result = prepare_create(volume, path, NULL, &name);
 
     if (result != FAT_OK) {
         return result;
@@ -658,12 +883,12 @@ enum FatResult fat_make_folder(struct FatVolume* volume, const char* path) {
     // every folder starts with "." (itself) and ".." (its parent)
     uint8_t data[SECTOR_SIZE] = { 0 };
     fill_entry(data, (const uint8_t*) ".          ", ATTRIBUTE_FOLDER, cluster, 0);
-    fill_entry(data + ENTRY_SIZE, (const uint8_t*) "..         ", ATTRIBUTE_FOLDER, folder, 0);
+    fill_entry(data + ENTRY_SIZE, (const uint8_t*) "..         ", ATTRIBUTE_FOLDER, name.folder, 0);
 
     if (!clear_cluster(volume, cluster) || !write_data(volume, cluster_sector(volume, cluster), data)) {
         result = FAT_DEVICE_ERROR;
     } else {
-        result = add_entry(volume, folder, name, ATTRIBUTE_FOLDER, cluster, 0);
+        result = add_entry(volume, &name, ATTRIBUTE_FOLDER, cluster, 0, NULL);
     }
 
     if (result != FAT_OK) {
@@ -703,16 +928,25 @@ enum FatResult fat_remove(struct FatVolume* volume, const struct FatEntry* entry
 }
 
 enum FatResult fat_remove_name(struct FatVolume* volume, const struct FatEntry* entry) {
+    // from the last to the first, so the pieces of a long name are never alone
+    // with the wrong short name
     for (uint32_t i = entry->last_index + 1; i > entry->first_index; i--) {
+        uint32_t index = i - 1;
         uint8_t* data;
-        enum FatResult result = load_entry(volume, entry->folder, i - 1, &data);
+        enum FatResult result = load_entry(volume, entry->folder, index, &data);
 
-        if (result == FAT_OK) {
-            data[0] = ENTRY_DELETED;
-            result = save_entry(volume);
-        }
         if (result != FAT_OK) {
+            volume->folder_sector = NO_SECTOR; // what wasn't saved doesn't count
             return result;
+        }
+        data[0] = ENTRY_DELETED;
+
+        // save a whole sector at once
+        if (index == entry->first_index || index % ENTRIES_PER_SECTOR == 0) {
+            result = save_entry(volume);
+            if (result != FAT_OK) {
+                return result;
+            }
         }
     }
 
@@ -823,16 +1057,15 @@ enum FatResult fat_write(struct FatFile* file, const uint8_t data[SECTOR_SIZE], 
 }
 
 enum FatResult fat_finish(struct FatFile* file, const char* path) {
-    uint32_t folder;
-    uint8_t name[11];
-    enum FatResult result = prepare_create(file->volume, path, &folder, name);
+    struct NewName name;
+    enum FatResult result = prepare_create(file->volume, path, NULL, &name);
 
     if (result == FAT_OK) {
         // the data must be on the disk before the name that points to it
         result = flush(file->volume);
     }
     if (result == FAT_OK) {
-        result = add_entry(file->volume, folder, name, ATTRIBUTE_ARCHIVE, file->first_cluster, file->size);
+        result = add_entry(file->volume, &name, ATTRIBUTE_ARCHIVE, file->first_cluster, file->size, NULL);
     }
 
     return result == FAT_OK ? flush(file->volume) : result;
@@ -1011,23 +1244,22 @@ enum FatResult fat_rename(struct FatVolume* volume, struct FatEntry* entry, cons
             set_place(data, entry->cluster, entry->size);
             result = save_entry(volume);
         }
+        renamed = *replaced;
+        renamed.cluster = entry->cluster;
+        renamed.size = entry->size;
     } else {
-        uint32_t folder;
-        uint8_t name[11];
+        struct NewName name;
 
-        result = prepare_create(volume, path, &folder, name);
-        if (result == FAT_OK && entry->is_folder && folder != entry->folder) {
+        result = prepare_create(volume, path, entry, &name);
+        if (result == FAT_OK && entry->is_folder && name.folder != entry->folder) {
             result = FAT_NOT_ALLOWED; // it also contains where its parent is
         }
         if (result == FAT_OK) {
-            result = add_entry(volume, folder, name, entry->is_folder ? ATTRIBUTE_FOLDER : ATTRIBUTE_ARCHIVE, entry->cluster, entry->size);
+            result = add_entry(volume, &name, entry->is_folder ? ATTRIBUTE_FOLDER : ATTRIBUTE_ARCHIVE, entry->cluster, entry->size, &renamed);
         }
     }
     if (result == FAT_OK) {
         result = flush(volume);
-    }
-    if (result == FAT_OK) {
-        result = fat_find(volume, path, &renamed);
     }
     if (result == FAT_OK) {
         result = fat_remove_name(volume, entry);

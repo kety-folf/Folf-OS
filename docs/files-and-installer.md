@@ -31,14 +31,33 @@ be moved off it.
 ## Limits
 
 - No USB, SATA (AHCI) or NVMe drivers, so those drives are not detected.
-- New names are 8.3 (`notes.txt`). Long names from other systems can be read,
-  copied from and deleted, but not created.
+- Names can have up to 255 characters, and a whole path too. They can't have
+  `" * : < > ? \ |`, or end with a dot or space, because other systems refuse
+  that on FAT drives.
+- Only English letters, numbers and symbols work in new names. In names from other
+  systems, other letters are shown as `?`.
+- Capital letters are kept, but they don't make another name: `Notes.txt` and
+  `notes.txt` are the same file.
 - Disks must use an MBR partition table (or none), with 512-byte sectors.
   FAT12, exFAT, NTFS and GPT are not supported.
 - Starting an installed disk needs a BIOS, or Legacy Boot (CSM) on newer PCs.
 - Installing always erases the disk. To move to a newer Folf-OS, use `update`
   instead (see [updates.md](updates.md)).
-- There is no clock, so files are dated 1 January 1980.
+- All files are dated 1 January 1980.
+
+## Long names
+
+FAT was made for names like `NOTES.TXT`: 8 letters, a dot and 3 letters. A longer
+name, or one with capital letters, is stored in the same way as Windows does it:
+
+1. The long name, in pieces of 13 characters, starting with the last piece.
+2. A short name that isn't used yet, such as `MYHOLI~1.TEX`. Old systems only see
+   this one. You can use it here too, but `ls` always shows the long name.
+
+The short name is written last, and the pieces only count once it is there. So if
+the power goes off, the file is either complete or not there, as with other files.
+
+Type names with spaces in quotes: `cat "My long note.text"`.
 
 ## Rules that protect files
 

@@ -3,6 +3,7 @@
 // It does the same random things with our code and with the real Linux, and checks
 // that every answer is the same.
 #include "fat.h"
+#include "folder_call.h"
 #include "clock.h"
 #include "linux_calls.h"
 #include "linux_program.h"
@@ -88,6 +89,7 @@ int64_t linux_terminal_read(uint8_t* data, uint64_t size) { (void) data; (void) 
 int64_t linux_terminal_write(const uint8_t* data, uint64_t size) { (void) data; return size; }
 int64_t linux_terminal_settings(uint64_t command, uint64_t address) { (void) command; (void) address; return 0; }
 bool linux_terminal_has_keys() { return has_keys; }
+void folder_find_home(struct Location* location) { *location = (struct Location) { .drive = &drive, .path = "/" }; }
 uint64_t timer_ms() { return now; }
 void timer_rest() { now++; }
 int64_t linux_get_priority(uint64_t a) { return a; }
@@ -228,6 +230,7 @@ static void check_list(const char* path) {
 
 static const char* const names[] = {
     "a.txt", "b.txt", "c", "sub/a.txt", "sub/d.txt", "sub", "e", "e/f", ".", "sub/..", "none/a", "a.txt/b", "", "./c", "sub/../b.txt", "e/",
+    "A long name.text", "sub/Another-Long.Name.tar.gz", "Makefile", ".config", "sub/c++ notes, part 2",
 };
 #define NUM_NAMES (sizeof(names) / sizeof(names[0]))
 
@@ -404,7 +407,7 @@ static void test_special_cases() {
     CHECK(run(2, 1, 0, 0, 0) == -14);
     CHECK(run(1, 77, ADDRESS(data), 1, 0) == -9);
     CHECK(run(1, UINT64_MAX, ADDRESS(data), 1, 0) == -9);
-    CHECK(run(2, ADDRESS("much_too_long_name.text"), 0101, 0, 0) == -36);
+    CHECK(run(2, ADDRESS("what?"), 0101, 0, 0) == -22 && run(83, ADDRESS("a:b"), 0, 0, 0) == -2 && run(83, ADDRESS("end."), 0, 0, 0) == -22);
     CHECK(run(2, ADDRESS("hd7:/a"), 0, 0, 0) == -2);
     CHECK(run(999, 1, 2, 3, 4) == -38);
     int64_t file = run(2, ADDRESS("hd0:/a.txt"), 0102, 0, 0);
@@ -442,6 +445,19 @@ static void test_special_cases() {
     CHECK(run(81, folder, 0, 0, 0) == 0 && run(79, ADDRESS(data), 5, 0, 0) == 5 && strcmp((char*) data, "/sub") == 0);
     CHECK(run(79, ADDRESS(data), 4, 0, 0) == -34);
     CHECK(run(80, ADDRESS("new.txt"), 0, 0, 0) == -20 && run(80, ADDRESS(".."), 0, 0, 0) == 0);
+
+    // other capital letters are a new name for the same file
+    CHECK(run(82, ADDRESS("/sub/new.txt"), ADDRESS("/sub/New.TXT"), 0, 0) == 0 && run(316, folder, ADDRESS("new.txt"), folder, ADDRESS("NEW.txt")) == 0);
+    CHECK(run(82, ADDRESS("/sub"), ADDRESS("/Sub"), 0, 0) == 0 && run(82, ADDRESS("/SUB"), ADDRESS("/sub"), 0, 0) == 0);
+    struct FatEntry entry;
+    CHECK(fat_find(&drive.volume, "/sub/new.txt", &entry) == FAT_OK && strcmp(entry.name, "NEW.txt") == 0);
+    CHECK(fat_find(&drive.volume, "/sub", &entry) == FAT_OK && strcmp(entry.name, "sub") == 0);
+
+    // temporary files
+    CHECK(run(4, ADDRESS("/tmpx"), ADDRESS(data), 0, 0) == -2 && run(4, ADDRESS("/tmp"), ADDRESS(data), 0, 0) == 0);
+    int64_t temporary = run(2, ADDRESS("/tmp/tmpfAb3xYz"), 0302, 0600, 0);
+    CHECK(temporary >= 0 && fat_find(&drive.volume, "/tmp/tmpfAb3xYz", &entry) == FAT_OK);
+    CHECK(run(87, ADDRESS("/tmp/tmpfAb3xYz"), 0, 0, 0) == 0 && run(1, temporary, ADDRESS(data), 100, 0) == 100 && run(3, temporary, 0, 0, 0) == 0);
 
     // files have no permissions or links
     CHECK(run(90, ADDRESS("/sub/new.txt"), 0600, 0, 0) == 0 && run(90, ADDRESS("none"), 0600, 0, 0) == -2);
@@ -538,7 +554,7 @@ static void test_power_cuts() {
         run(1, file, ADDRESS(data), 3000, 0);
         run(74, file, 0, 0, 0);
         run(77, file, 700, 0, 0);
-        int64_t other = run(2, ADDRESS("new"), 0101, 0, 0);
+        int64_t other = run(2, ADDRESS("A new file, with a long name.text"), 0101, 0, 0);
         run(1, other, ADDRESS(data), 2500, 0);
         run(3, other, 0, 0, 0);
         run(87, ADDRESS("old"), 0, 0, 0);

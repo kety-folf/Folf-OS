@@ -78,7 +78,8 @@ bool fat_mount(struct FatVolume* volume, struct BlockDevice* device, uint64_t st
 #define FAT_MIN_SECTORS 8192 // 4 MB
 bool fat_format(struct BlockDevice* device, uint64_t start, uint32_t num_sectors);
 
-// Find a file or folder from a path such as "/games/readme.txt".
+// Find a file or folder from a path such as "/games/readme.txt". Capital letters
+// don't matter.
 enum FatResult fat_find(struct FatVolume* volume, const char* path, struct FatEntry* entry);
 
 // Read a folder one entry at a time. Start with *index = 0 and stop at
@@ -136,7 +137,8 @@ enum FatResult fat_save_file(struct FatVolume* volume, struct FatEntry* entry, u
 // Remove only the name. The clusters stay in use until fat_chain_cut.
 enum FatResult fat_remove_name(struct FatVolume* volume, const struct FatEntry* entry);
 
-// Give a file another name, or a folder in the same folder. If replaced isn't
+// Give a file another name, or a folder in the same folder. Only other capital
+// letters is fine too. If replaced isn't
 // NULL, it is the file that has the name now; its clusters stay in use. The entry
 // changes to the new one.
 enum FatResult fat_rename(struct FatVolume* volume, struct FatEntry* entry, const char* path, const struct FatEntry* replaced);

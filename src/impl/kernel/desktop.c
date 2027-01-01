@@ -103,7 +103,7 @@ struct Window {
     int height;
     struct Area normal; // the same when it is not maximized or on the full screen
     char title[TASK_NAME_SIZE];
-    char program[TASK_NAME_SIZE]; // what to start with, or empty
+    char program[FAT_NAME_SIZE]; // what to start with, or empty
 
     // What was drawn: each cell, and CELL_CURSOR if the cursor is there.
     uint32_t cells[CONSOLE_MAX_ROWS][CONSOLE_MAX_COLUMNS];
@@ -172,7 +172,7 @@ enum Action {
 struct Item {
     enum Action action;
     const char* text; // NULL to show the program
-    char program[TASK_NAME_SIZE];
+    char program[FAT_NAME_SIZE];
 };
 
 static struct Item items[MAX_ITEMS];
@@ -532,11 +532,12 @@ static void show_notice(const char* text) {
 
 // ---- Keeping windows up to date ----
 
-static void copy_name(char to[TASK_NAME_SIZE], const char* from) {
+// Copy a name, or as much of it as fits.
+static void copy_name(char* to, const char* from, size_t size) {
     size_t length = strlen(from);
 
-    if (length > TASK_NAME_SIZE - 1) {
-        length = TASK_NAME_SIZE - 1;
+    if (length > size - 1) {
+        length = size - 1;
     }
     memcpy(to, from, length);
     to[length] = '\0';
@@ -545,9 +546,11 @@ static void copy_name(char to[TASK_NAME_SIZE], const char* from) {
 static void update_title(struct Window* window) {
     const struct Task* task = window->console->foreground;
     const char* title = task != window->task ? task->name : window->program[0] != '\0' ? window->program : "Command line";
+    char shown[TASK_NAME_SIZE];
 
-    if (strcmp(window->title, title) != 0) {
-        copy_name(window->title, title);
+    copy_name(shown, title, sizeof(shown));
+    if (strcmp(window->title, shown) != 0) {
+        memcpy(window->title, shown, sizeof(shown));
         add_damage(title_area(window));
         add_damage(task_button_area(window));
     }
@@ -833,8 +836,8 @@ static void open_window(const char* program) {
     window->width = window->normal.width;
     window->height = window->normal.height;
     window->is_resized = true;
-    copy_name(window->program, program);
-    copy_name(window->title, program[0] != '\0' ? program : "Command line");
+    copy_name(window->program, program, sizeof(window->program));
+    copy_name(window->title, program[0] != '\0' ? program : "Command line", sizeof(window->title));
 
     memcpy(task->name, "window", sizeof("window"));
     task->is_system = true;
@@ -858,7 +861,7 @@ static void open_window(const char* program) {
 static void add_item(enum Action action, const char* text, const char* program) {
     items[num_items].action = action;
     items[num_items].text = text;
-    copy_name(items[num_items].program, program);
+    copy_name(items[num_items].program, program, sizeof(items[num_items].program));
     num_items++;
 }
 

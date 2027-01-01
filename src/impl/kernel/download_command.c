@@ -62,7 +62,7 @@ static const char* find_target(const struct HttpUrl* url, const char* to, struct
         }
     }
     if (length == 0) {
-        name = "index.htm"; // names can have 3 letters after the dot
+        name = "index.html";
         length = strlen(name);
     }
 

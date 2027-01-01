@@ -66,8 +66,6 @@ windows work as usual. Ctrl+D ends what you type, as on Linux.
 - Starting other programs, and threads
 - Signals that call a function of the program. It can only ignore them.
 - The network, and anything with its own windows
-- File names longer than `8.3`, such as `settings.json`. So making temporary files
-  (`tmpfile`) also fails.
 - Dates of files: they are all 1 January 1980.
 - Letters that aren't in English: they are shown as `?`.
 
@@ -76,6 +74,11 @@ doesn't know a call. Many programs then do without.
 
 Other differences:
 
+- Names of files are as on a FAT drive in Linux: capital letters don't make another
+  name, and some symbols aren't allowed (see
+  [files-and-installer.md](files-and-installer.md)).
+- `/tmp` is the folder `tmp` in your own folder, so nobody else can read your
+  temporary files. They stay after a restart.
 - `chmod` is accepted but changes nothing, because files have no permissions of
   their own.
 - There is no `/proc`.

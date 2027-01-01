@@ -60,7 +60,7 @@ int64_t folder_call_next(uint64_t path_address, uint64_t item_address) {
     return 1;
 }
 
-static void find_home(struct Location* location) {
+void folder_find_home(struct Location* location) {
     location->drive = permissions_is_portable() ? drives_get(0) : permissions_installed_drive();
     memcpy(location->path, "/", 2);
     if (!permissions_is_portable()) {
@@ -74,7 +74,7 @@ int64_t folder_call_full_path(uint64_t path_address, uint64_t address, uint64_t 
     char path[PATH_SIZE];
 
     if (path_address == 0) {
-        find_home(&location);
+        folder_find_home(&location);
     } else if (!user_memory_copy_text(path_address, path, sizeof(path))) {
         return PROBLEM_BAD_ADDRESS;
     } else if (location_find(path, &location) != NULL) {

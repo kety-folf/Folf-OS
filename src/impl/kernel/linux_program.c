@@ -1,5 +1,6 @@
 #include "linux_program.h"
 #include "elf.h"
+#include "folder_call.h"
 #include "linux_calls.h"
 #include "memory.h"
 #include "pages.h"
@@ -80,12 +81,9 @@ static bool fill_stack(struct Task* task, const uint8_t* file, uint64_t base, in
     uint32_t count = 0;
     uint32_t num_parts;
     uint8_t random[16];
-    char home[PATH_SIZE] = "/";
+    struct Location home;
 
-    if (!permissions_is_portable()) {
-        location_add(home, "home", 4);
-        location_add(home, permissions_user(), strlen(permissions_user()));
-    }
+    folder_find_home(&home);
     random_bytes(random, sizeof(random));
     uint64_t random_address = push(&stack, random, sizeof(random));
 
@@ -96,7 +94,7 @@ static bool fill_stack(struct Task* task, const uint8_t* file, uint64_t base, in
     uint64_t name = list[1];
     list[count++] = 0;
 
-    list[count++] = push_text(&stack, "HOME=", home);
+    list[count++] = push_text(&stack, "HOME=", home.path);
     list[count++] = push_text(&stack, "USER=", permissions_is_portable() ? "portable" : permissions_user());
     list[count++] = push_text(&stack, "PWD=", location_current()->path);
     list[count++] = push_text(&stack, "PATH=", "/programs");

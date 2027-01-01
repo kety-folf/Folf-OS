@@ -765,8 +765,12 @@ void shell_run_window(const char* program) {
     char line[LINE_SIZE];
 
     go_home(permissions_is_portable() ? drives_get(0) : permissions_installed_drive());
-    if (program[0] != '\0') {
-        memcpy(line, program, strlen(program) + 1);
+    size_t length = strlen(program);
+    if (length > 0 && length + 3 <= LINE_SIZE) {
+        // in quotes, because there may be spaces in the name
+        line[0] = '"';
+        memcpy(line + 1, program, length);
+        memcpy(line + 1 + length, "\"", 2);
         run_line(line);
     } else {
         print_str("Type help for a list of commands.\n\n");

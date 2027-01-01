@@ -1,4 +1,5 @@
 #include "linux_calls.h"
+#include "folder_call.h"
 #include "open_files.h"
 #include "permissions.h"
 #include "shared_files.h"
@@ -35,7 +36,7 @@ struct Info {
 };
 
 // One item in a folder, followed by the name
-struct FolderItem {
+struct LinuxFolderItem {
     uint64_t number;
     uint64_t next;
     uint16_t size;
@@ -52,14 +53,32 @@ int64_t linux_problem(enum FatResult result) {
         case FAT_NOT_EMPTY: return LINUX_NOT_EMPTY;
         case FAT_READ_ONLY:
         case FAT_NOT_ALLOWED: return LINUX_NO_PERMISSION;
-        case FAT_BAD_NAME: return LINUX_NAME_TOO_LONG;
+        case FAT_BAD_NAME: return LINUX_BAD_VALUE;
         case FAT_FULL: return LINUX_DISK_FULL;
         default: return LINUX_DEVICE_ERROR;
     }
 }
 
+// Many programs put temporary files in /tmp. Everyone has their own, in the folder
+// where their files belong, so that nobody else can read or change them.
+static bool is_temporary(const char* path) {
+    return memcmp(path, "/tmp", 4) == 0 && (path[4] == '\0' || path[4] == '/');
+}
+
+static void go_to_temporary() {
+    struct Location* location = location_current();
+    struct FatEntry entry;
+
+    folder_find_home(location);
+    location_add(location->path, "tmp", 3);
+    if (fat_find(&location->drive->volume, location->path, &entry) == FAT_NOT_FOUND) {
+        fat_make_folder(&location->drive->volume, location->path); // if not, using it gives the problem
+    }
+}
+
 int64_t linux_find_path(int folder, uint64_t path, struct Location* location) {
-    char text[PATH_SIZE];
+    char text[PATH_SIZE] = { 0 };
+    const char* rest = text;
     struct Location start = *location_current();
 
     if (!user_memory_copy_text(path, text, sizeof(text))) {
@@ -80,9 +99,15 @@ int64_t linux_find_path(int folder, uint64_t path, struct Location* location) {
         }
         // look from there for a moment
         *location_current() = file->folder;
+    } else if (is_temporary(text)) {
+        go_to_temporary();
+        rest = text + 4;
+        while (*rest == '/') {
+            rest++;
+        }
     }
 
-    const char* problem = location_find(text, location);
+    const char* problem = location_find(rest, location);
     *location_current() = start;
     return problem == NULL ? 0 : LINUX_NOT_FOUND;
 }
@@ -251,12 +276,12 @@ int64_t linux_list_folder(uint64_t number, uint64_t address, uint64_t size) {
         }
 
         size_t length = strlen(name) + 1;
-        uint64_t item_size = (sizeof(struct FolderItem) + length + 7) / 8 * 8;
+        uint64_t item_size = (sizeof(struct LinuxFolderItem) + length + 7) / 8 * 8;
         if (item_size > size - used) {
             return used > 0 ? (int64_t) used : LINUX_BAD_VALUE;
         }
 
-        struct FolderItem item = { get_number(&entry), next, item_size, entry.is_folder ? 4 : 8 };
+        struct LinuxFolderItem item = { get_number(&entry), next, item_size, entry.is_folder ? 4 : 8 };
         uint8_t* place = (uint8_t*) address + used;
         memset(place, 0, item_size);
         memcpy(place, &item, sizeof(item));
@@ -306,6 +331,15 @@ int64_t linux_remove(int folder, uint64_t path, bool is_folder) {
     return linux_problem(shared_files_remove(location.drive, &entry));
 }
 
+static const char* last_part(const char* path) {
+    const char* name = path + strlen(path);
+
+    while (name > path && name[-1] != '/') {
+        name--;
+    }
+    return name;
+}
+
 static bool is_inside(const char* path, const char* folder) {
     while (*folder != '\0' && to_lower(*path) == to_lower(*folder)) {
         path++;
@@ -353,12 +387,15 @@ int64_t linux_rename(int old_folder, uint64_t old_path, int new_folder, uint64_t
         return result;
     }
     bool is_replacing = result == 0;
+    if (is_replacing && replaced.folder == entry.folder && replaced.last_index == entry.last_index) {
+        if (strcmp(last_part(new.path), entry.name) == 0) {
+            return flags & RENAME_KEEP ? LINUX_EXISTS : 0; // it has that name already
+        }
+        is_replacing = false; // only other capital letters
+    }
     if (is_replacing) {
         if (flags & RENAME_KEEP) {
             return LINUX_EXISTS;
-        }
-        if (replaced.folder == entry.folder && replaced.last_index == entry.last_index) {
-            return 0; // it has that name already
         }
         if (replaced.is_folder != entry.is_folder) {
             return replaced.is_folder ? LINUX_IS_A_FOLDER : LINUX_NOT_A_FOLDER;

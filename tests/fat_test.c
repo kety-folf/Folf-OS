@@ -15,6 +15,7 @@
 
 static void remount();
 static uint32_t lost_clusters;
+static bool is_checking_names = true;
 static void check_disk();
 static enum FatResult make_file(const char* path, uint32_t size, uint32_t seed);
 static void check_file(const char* path, uint32_t size, uint32_t seed);
@@ -157,6 +158,52 @@ static uint32_t claim_chain(uint32_t cluster) {
     return count;
 }
 
+// Read a folder without the code that is tested: every long name must be complete,
+// in the right order and belong to its short name, and no short name is there twice.
+static void check_names(uint32_t folder) {
+    static uint8_t raw[65536 * 32];
+    static const int offsets[] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
+    uint32_t size = 0, cluster = folder ? folder : volume.root_cluster, bytes = volume.sectors_per_cluster * 512;
+    if (folder == 0 && !volume.is_fat32) {
+        size = volume.root_entries * 32;
+        memcpy(raw, disk + volume.root_start * 512, size);
+    } else for (; cluster < (volume.is_fat32 ? 0x0FFFFFF8u : 0xFFF8u); cluster = raw_next(cluster), size += bytes) {
+        memcpy(raw + size, disk + (volume.data_start + (cluster - 2) * volume.sectors_per_cluster) * 512, bytes);
+    }
+    struct FatEntry entry;
+    uint32_t next_index = 0;
+    for (uint32_t i = 0; i < size / 32 && raw[i * 32] != 0; i++) {
+        uint8_t* data = raw + i * 32;
+        char name[300] = "";
+        int pieces = 0;
+        if (data[0] == 0xE5 || data[0] == '.') continue;
+        if (data[11] == 0x0F) {
+            CHECK(data[0] & 0x40);
+            pieces = data[0] & 0x1F;
+            CHECK(pieces >= 1 && pieces <= 20);
+            uint8_t sum = 0;
+            for (int j = 0; j < 11; j++) sum = (uint8_t) ((sum << 7) | (sum >> 1)) + data[pieces * 32 + j];
+            bool is_over = false;
+            for (int piece = 1; piece <= pieces; piece++) {
+                uint8_t* at = data + (pieces - piece) * 32;
+                CHECK((at[0] & 0xBF) == piece && at[11] == 0x0F && at[12] == 0 && at[13] == sum && get(at + 26, 2) == 0);
+                for (int j = 0; j < 13; j++) {
+                    uint32_t letter = get(at + offsets[j], 2);
+                    if (is_over) CHECK(letter == 0xFFFF);
+                    else if (letter == 0) { is_over = true; CHECK(j > 0); }
+                    else { CHECK(letter >= 32 && letter < 127); name[(piece - 1) * 13 + j] = letter; }
+                }
+            }
+            i += pieces;
+            data += pieces * 32;
+        }
+        CHECK(i < size / 32 && data[0] != 0 && data[0] != 0xE5 && data[11] != 0x0F);
+        for (uint32_t j = 0; j < i; j++) if (raw[j * 32] != 0xE5 && raw[j * 32 + 11] != 0x0F) CHECK(memcmp(raw + j * 32, data, 11) != 0);
+        CHECK(fat_next_entry(&volume, folder, &next_index, &entry) == FAT_OK && entry.last_index == i);
+        if (pieces > 0) CHECK(strcmp(entry.name, name) == 0);
+    }
+}
+
 static void check_folder(uint32_t folder) {
     struct FatEntry entry;
     uint32_t index = 0;
@@ -168,6 +215,7 @@ static void check_folder(uint32_t folder) {
             CHECK(memcmp(data, ".          ", 11) == 0 && memcmp(data + 32, "..         ", 11) == 0);
             CHECK((get(data + 26, 2) | get(data + 20, 2) << 16) == entry.cluster);
             CHECK((get(data + 58, 2) | get(data + 52, 2) << 16) == folder);
+            if (is_checking_names) check_names(entry.cluster);
             check_folder(entry.cluster);
         } else {
             uint32_t size = volume.sectors_per_cluster * 512;
@@ -180,6 +228,7 @@ static void check_folder(uint32_t folder) {
 static void check_disk() {
     used = calloc(volume.num_clusters + 2, 1);
     lost_clusters = 0;
+    if (is_checking_names) check_names(0);
     CHECK(memcmp(disk + volume.fat_start * 512, disk + (volume.fat_start + volume.sectors_per_fat) * 512, volume.sectors_per_fat * 512) == 0);
     if (volume.is_fat32) claim_chain(volume.root_cluster);
     check_folder(0);
@@ -285,8 +334,8 @@ static void test_files(void (*new_volume)()) {
     CHECK(fat_make_folder(&volume, "/games") == FAT_EXISTS);
     CHECK(make_file("/none/a.txt", 5, 0) == FAT_NOT_FOUND);
     CHECK(make_file("/file1.txt/a.txt", 5, 0) == FAT_NOT_A_FOLDER);
-    const char* bad[] = { "/toolongname.txt", "/a.text", "/a.b.c", "/.txt", "/a b.txt", "/a*.txt", "/a.", "/", "", "/a:b" };
-    for (int i = 0; i < 10; i++) CHECK(make_file(bad[i], 5, 0) == FAT_BAD_NAME);
+    const char* bad[] = { "/a*.txt", "/a.", "/", "", "/a:b", "/a ", "/.", "/..", "/a\x7F", "/caf\xC3\xA9", "/a\n", "/what?", "/a\"b", "/a\\b", "/<a>", "/a|b" };
+    for (int i = 0; i < 16; i++) CHECK(make_file(bad[i], 5, 0) == FAT_BAD_NAME);
     CHECK(remove_path("/games") == FAT_NOT_EMPTY);
     CHECK(remove_path("/") == FAT_NOT_EMPTY);
     CHECK(remove_path("/none") == FAT_NOT_FOUND);
@@ -367,6 +416,153 @@ static void test_long_names(void (*new_volume)()) {
     CHECK(fat_set_read_only(&volume, &entry, true) == FAT_OK);
     CHECK(raw_root()[11] == 0x21);
     CHECK(remove_path("/a.txt") == FAT_READ_ONLY);
+}
+
+// What the short names look like, and that capital letters stay.
+static void test_new_names(void (*new_volume)()) {
+    static const char* const cases[][2] = {
+        { "notes.txt", "notes.txt" }, { "README.TXT", "readme.txt" }, { "Makefile", "makefile" }, { "settings.json", "settin~1.jso" },
+        { "settings.jsonx", "settin~2.jso" }, { ".config", "config~1" }, { "My Holiday Photo.text", "myholi~1.tex" }, { "a.tar.gz", "atar~1.gz" },
+        { "c++ notes", "c__not~1" }, { "...x", "x~1" }, { "a b", "ab~1" }, { "thirteen char", "thirte~1" }, { "twenty six letters in here", "twenty~1" },
+        { "file.a,b", "file~1.a_b" }, { "+", "_~1" }, { " first", "first~1" },
+    };
+    struct FatEntry entry;
+    char path[300];
+    new_volume();
+    for (int i = 0; i < 16; i++) {
+        sprintf(path, "/%s", cases[i][0]);
+        CHECK(make_file(path, 600, i) == FAT_OK && make_file(path, 1, 0) == FAT_EXISTS);
+    }
+    remount();
+    for (int i = 0; i < 16; i++) {
+        sprintf(path, "/%s", cases[i][1]);
+        check_file(path, 600, i);
+        CHECK(fat_find(&volume, path, &entry) == FAT_OK && strcmp(entry.name, cases[i][0]) == 0 && strcmp(entry.short_name, cases[i][1]) == 0);
+    }
+    CHECK(make_file("/NOTES.txt", 1, 0) == FAT_EXISTS && make_file("/SETTIN~1.JSO", 1, 0) == FAT_EXISTS);
+
+    // the longest name, and one more
+    memset(path, 'x', sizeof(path)); path[0] = '/';
+    path[256] = '\0'; CHECK(make_file(path, 700, 3) == FAT_OK); check_file(path, 700, 3);
+    path[1] = 'y'; path[256] = 'x'; path[257] = '\0'; CHECK(make_file(path, 700, 3) == FAT_BAD_NAME);
+
+    // other capital letters, longer, shorter, and replacing another
+    const char* renames[] = { "/NOTES.TXT", "/Notes.txt", "/notes.txt", "/A much longer name for the notes.text", "/n", "/N" };
+    sprintf(path, "%s", "/notes.txt");
+    for (int i = 0; i < 6; i++) {
+        CHECK(fat_find(&volume, path, &entry) == FAT_OK && fat_rename(&volume, &entry, renames[i], NULL) == FAT_OK);
+        sprintf(path, "%s", renames[i]);
+        struct FatEntry again;
+        CHECK(fat_find(&volume, path, &again) == FAT_OK && strcmp(again.name, entry.name) == 0 && strcmp(again.short_name, entry.short_name) == 0 && strcmp(entry.name, path + 1) == 0);
+        CHECK(again.first_index == entry.first_index && again.last_index == entry.last_index && again.cluster == entry.cluster && again.size == entry.size);
+        check_file(path, 600, 0);
+        check_disk();
+    }
+    CHECK(fat_rename(&volume, &entry, "/Makefile", NULL) == FAT_EXISTS);
+    check_disk();
+    CHECK(lost_clusters == 0);
+}
+
+// Many random names, compared with a list.
+#define MAX_NAMES 120
+static void random_name(char* name) {
+    static const char* const starts[] = { "a", "A file ", "program", "Report 2026 ", ".", "x.y.", "A very long name that needs many pieces to be stored on the disk " };
+    static const char* const ends[] = { "", ".txt", ".text", ".TXT", ".c", ".tar.gz", " copy" };
+    sprintf(name, "%s%d%s", starts[rand() % 7], rand() % 40, ends[rand() % 7]);
+    for (char* c = name; *c; c++) if (rand() % 20 == 0 && *c >= 'a' && *c <= 'z') *c -= 32;
+}
+
+static void test_random_names(void (*new_volume)()) {
+    static struct { char name[100]; uint32_t size, seed; } files[MAX_NAMES];
+    for (int round = 0; round < 12; round++) {
+        const char* folder = round % 2 ? "/A Folder" : "";
+        int count = 0;
+        new_volume();
+        srand(round);
+        CHECK(fat_make_folder(&volume, "/A Folder") == FAT_OK);
+        if (round % 3 == 0) { // what is after the end of a folder may be junk
+            uint32_t index = 0; struct FatEntry entry;
+            CHECK(fat_next_entry(&volume, 0, &index, &entry) == FAT_OK);
+            for (int i = 33; i < 512 - 64; i++) raw_root()[64 + i] = 0x41;
+            uint8_t* inside = disk + (volume.data_start + (entry.cluster - 2) * volume.sectors_per_cluster) * 512;
+            for (int i = 96; i < 512; i++) inside[i] = 0x42;
+            remount();
+        }
+        for (int step = 0; step < 500; step++) {
+            char name[100], path[200], other[200];
+            struct FatEntry entry;
+            int found = -1;
+            random_name(name);
+            for (int i = 0; i < count; i++) if (same_name(files[i].name, name)) found = i;
+            sprintf(path, "%s/%s", folder, name);
+            int action = rand() % 4;
+            if (action < 2 && count < MAX_NAMES) {
+                uint32_t size = rand() % 2000;
+                CHECK(make_file(path, size, step) == (found >= 0 ? FAT_EXISTS : FAT_OK));
+                if (found < 0) { sprintf(files[count].name, "%s", name); files[count].size = size; files[count++].seed = step; }
+            } else if (action == 2) {
+                CHECK(remove_path(path) == (found >= 0 ? FAT_OK : FAT_NOT_FOUND));
+                if (found >= 0) files[found] = files[--count];
+            } else if (count > 0) {
+                int from = rand() % count;
+                sprintf(other, "%s/%s", folder, files[from].name);
+                CHECK(fat_find(&volume, other, &entry) == FAT_OK);
+                CHECK(fat_rename(&volume, &entry, path, NULL) == (found >= 0 && found != from ? FAT_EXISTS : FAT_OK));
+                if (found < 0 || found == from) sprintf(files[from].name, "%s", name);
+            }
+            if (step % 50 == 49) {
+                remount();
+                check_disk();
+                CHECK(lost_clusters == 0);
+            }
+        }
+        struct FatEntry entry;
+        uint32_t index = 0, in_folder = 0, place = 0;
+        if (round % 2) { CHECK(fat_find(&volume, folder, &entry) == FAT_OK); place = entry.cluster; }
+        while (fat_next_entry(&volume, place, &index, &entry) == FAT_OK) in_folder++;
+        CHECK(in_folder == (uint32_t) count + (round % 2 ? 0 : 1));
+        for (int i = 0; i < count; i++) {
+            char path[200];
+            sprintf(path, "%s/%s", folder, files[i].name);
+            check_file(path, files[i].size, files[i].seed);
+            CHECK(fat_find(&volume, path, &entry) == FAT_OK && strcmp(entry.name, files[i].name) == 0);
+        }
+    }
+}
+
+// Stop at every write while long names are made, changed and removed.
+static void test_name_errors(void (*new_volume)()) {
+    for (int before = 0; before < 16; before++) { // so the pieces are in one sector or in two
+        for (int limit = 0; ; limit++) {
+            struct FatEntry entry;
+            char path[64];
+            new_volume();
+            for (int i = 0; i < before; i++) { sprintf(path, "/f%d", i); CHECK(make_file(path, 0, 0) == FAT_OK); }
+            CHECK(make_file("/The old file with a name in pieces.text", 1500, 1) == FAT_OK);
+            CHECK(make_file("/The other file that will be removed.text", 1500, 2) == FAT_OK);
+            CHECK(make_file("/Keep this one as it is, please.text", 1500, 4) == FAT_OK);
+            writes_left = limit;
+            make_file("/The newest file, also with a long name.text", 1500, 3);
+            if (fat_find(&volume, "/The old file with a name in pieces.text", &entry) == FAT_OK) fat_rename(&volume, &entry, "/Renamed, with another long name.text", NULL);
+            remove_path("/The other file that will be removed.text");
+            bool is_done = writes_left > 0;
+            writes_left = -1;
+            remount();
+
+            check_file("/Keep this one as it is, please.text", 1500, 4);
+            bool has_old = fat_find(&volume, "/The old file with a name in pieces.text", &entry) == FAT_OK;
+            if (has_old) check_file("/The old file with a name in pieces.text", 1500, 1);
+            if (fat_find(&volume, "/Renamed, with another long name.text", &entry) == FAT_OK) check_file("/Renamed, with another long name.text", 1500, 1);
+            else CHECK(has_old);
+            // whatever is there can be read, and new files still work
+            uint32_t index = 0;
+            while (fat_next_entry(&volume, 0, &index, &entry) == FAT_OK) CHECK(entry.size == 0 || entry.size == 1500);
+            CHECK(make_file("/Something new after that.text", 900, 5) == FAT_OK);
+            check_file("/Something new after that.text", 900, 5);
+            check_file("/Keep this one as it is, please.text", 1500, 4);
+            if (is_done) { check_disk(); CHECK(lost_clusters == 0); break; }
+        }
+    }
 }
 
 // Fail at every possible write: old files must survive, and the disk must
@@ -458,13 +654,19 @@ int main(int argc, char** argv) {
         test_big_folder(volumes[i]);
         if (i < 3) test_full(volumes[i]); // the last one is too big to fill quickly
         test_long_names(volumes[i]);
+        test_new_names(volumes[i]);
+        if (i < 3) test_random_names(volumes[i]);
+        if (i < 2) test_name_errors(volumes[i]);
         test_write_errors(volumes[i]);
         test_damage(volumes[i]);
         test_files(volumes[i]);
         if (argc > 1 && i < 3) {
             CHECK(fat_make_folder(&volume, "/docs") == FAT_OK);
             CHECK(make_file("/docs/large.bin", 300000, 7) == FAT_OK);
-            add_long_name(raw_root(), "A long file name.text", "ALONGF~1TEX");
+            CHECK(make_file("/A long file name.text", 3000, 8) == FAT_OK);
+            CHECK(make_file("/docs/Another Name That Needs Many Pieces, 2026.tar.gz", 5000, 9) == FAT_OK);
+            CHECK(fat_make_folder(&volume, "/docs/Some Folder.d") == FAT_OK);
+            CHECK(make_file("/docs/Some Folder.d/README", 10, 9) == FAT_OK);
             save(argv[1], names[i]);
         }
         printf("%s: all tests passed\n", names[i]);
