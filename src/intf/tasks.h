@@ -20,6 +20,7 @@
 
 struct OpenFile; // see open_files.c
 struct Game; // see game.c
+struct LinuxProgram; // see linux_program.h
 struct Console; // see console.h
 
 enum TaskState {
@@ -42,12 +43,14 @@ struct Task {
 
     struct Console* console; // where it prints
     bool wants_all_keys; // also arrows and such, when it reads what is typed
+    bool wants_control_keys; // Ctrl and a letter, except C and Z
     bool wants_clicks; // of the mouse
     bool hides_cursor;
     uint32_t screen_size; // of what it showed last, or 0 (see app_screen.c)
     struct Location folder;
     uint8_t color;
     uint64_t user_memory; // while another task runs
+    uint64_t thread_pointer; // see user_mode.h
 
     bool is_system; // the command line of a window, not a program
 
@@ -64,6 +67,7 @@ struct Task {
     uint64_t heap_end;
     struct OpenFile* files;
     struct Game* game; // NULL if it isn't one
+    struct LinuxProgram* linux_program; // NULL if it isn't a Linux program
 };
 
 // Call after paging_protect_kernel().

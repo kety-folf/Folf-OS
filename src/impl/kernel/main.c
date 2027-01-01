@@ -1,6 +1,7 @@
 #include "console.h"
 #include "accounts.h"
 #include "boot_info.h"
+#include "clock.h"
 #include "crash.h"
 #include "drives.h"
 #include "e1000.h"
@@ -145,6 +146,7 @@ void kernel_main(uint64_t boot_info_address) {
     keyboard_init();
     timer_init();
     interrupts_enable();
+    clock_init();
     processors_start();
     drives_init();
     net_init(e1000_find());

@@ -1,0 +1,282 @@
+#include "shared_files.h"
+#include "memory.h"
+#include "string.h"
+
+struct SharedFile {
+    struct SharedFile* next; // in the list of all of them
+    int users;
+    struct Drive* drive;
+    struct FatEntry entry; // as it is on the disk
+    struct FatChain chain;
+    uint32_t size;
+    bool is_removed; // it has no name any more
+
+    // The sector that was used last
+    bool has_sector;
+    bool is_sector_changed;
+    uint32_t sector;
+    uint8_t data[SECTOR_SIZE];
+};
+
+static struct SharedFile* first = NULL;
+
+static bool is_same(const struct FatEntry* a, const struct FatEntry* b) {
+    return a->folder == b->folder && a->last_index == b->last_index;
+}
+
+static struct SharedFile* find(const struct Drive* drive, const struct FatEntry* entry) {
+    struct SharedFile* file = first;
+
+    // the place of a removed name may belong to another file by now
+    while (file != NULL && (file->is_removed || file->drive != drive || !is_same(&file->entry, entry))) {
+        file = file->next;
+    }
+
+    return file;
+}
+
+static uint32_t count_sectors(uint32_t size) {
+    return size / SECTOR_SIZE + (size % SECTOR_SIZE != 0);
+}
+
+struct SharedFile* shared_file_open(const struct Location* location, enum FatResult* result) {
+    struct FatVolume* volume = &location->drive->volume;
+    struct FatEntry entry;
+
+    *result = fat_find(volume, location->path, &entry);
+    if (*result == FAT_OK && entry.is_folder) {
+        *result = FAT_IS_A_FOLDER;
+    }
+    if (*result != FAT_OK) {
+        return NULL;
+    }
+
+    struct SharedFile* file = find(location->drive, &entry);
+    if (file != NULL) {
+        return shared_file_open_again(file);
+    }
+
+    file = memory_alloc(sizeof(*file));
+    if (file != NULL) {
+        file->users = 1;
+        file->drive = location->drive;
+        file->entry = entry;
+        file->chain.volume = volume;
+        file->chain.first_cluster = entry.cluster;
+        file->size = entry.size;
+        file->next = first;
+        first = file;
+    }
+    return file;
+}
+
+struct SharedFile* shared_file_open_again(struct SharedFile* file) {
+    file->users++;
+    return file;
+}
+
+static enum FatResult write_sector(struct SharedFile* file) {
+    if (!file->is_sector_changed) {
+        return FAT_OK;
+    }
+
+    file->is_sector_changed = false;
+    return fat_chain_write(&file->chain, file->sector, file->data);
+}
+
+enum FatResult shared_file_save(struct SharedFile* file) {
+    enum FatResult result = write_sector(file);
+
+    if (result == FAT_OK && !file->is_removed
+        && (file->size != file->entry.size || file->chain.first_cluster != file->entry.cluster)) {
+        result = fat_save_file(&file->drive->volume, &file->entry, file->chain.first_cluster, file->size);
+    }
+    return result;
+}
+
+enum FatResult shared_file_close(struct SharedFile* file) {
+    enum FatResult result = FAT_OK;
+
+    if (--file->users > 0) {
+        return FAT_OK;
+    }
+
+    if (file->is_removed) {
+        fat_chain_cut(&file->chain, 0);
+    } else {
+        result = shared_file_save(file);
+    }
+
+    struct SharedFile** place = &first;
+    while (*place != file) {
+        place = &(*place)->next;
+    }
+    *place = file->next;
+    memory_free(file);
+    return result;
+}
+
+uint32_t shared_file_size(const struct SharedFile* file) {
+    return file->size;
+}
+
+const struct FatEntry* shared_file_entry(const struct SharedFile* file) {
+    return &file->entry;
+}
+
+struct Drive* shared_file_drive(const struct SharedFile* file) {
+    return file->drive;
+}
+
+// Get a sector into file->data. One after the end is empty.
+static enum FatResult load_sector(struct SharedFile* file, uint32_t sector) {
+    if (file->has_sector && file->sector == sector) {
+        return FAT_OK;
+    }
+
+    enum FatResult result = write_sector(file);
+    if (result != FAT_OK) {
+        return result;
+    }
+
+    file->has_sector = false;
+    if (sector < count_sectors(file->size)) {
+        result = fat_chain_read(&file->chain, sector, file->data);
+        if (result != FAT_OK) {
+            return result;
+        }
+    } else {
+        memset(file->data, 0, SECTOR_SIZE);
+    }
+    file->sector = sector;
+    file->has_sector = true;
+    return FAT_OK;
+}
+
+enum FatResult shared_file_read(struct SharedFile* file, uint32_t position, uint8_t* data, uint32_t size, uint32_t* done) {
+    *done = 0;
+    if (position >= file->size) {
+        return FAT_OK;
+    }
+    if (size > file->size - position) {
+        size = file->size - position;
+    }
+
+    while (*done < size) {
+        uint32_t offset = (position + *done) % SECTOR_SIZE;
+        uint32_t length = SECTOR_SIZE - offset < size - *done ? SECTOR_SIZE - offset : size - *done;
+        enum FatResult result = load_sector(file, (position + *done) / SECTOR_SIZE);
+
+        if (result != FAT_OK) {
+            return result;
+        }
+        memcpy(data + *done, file->data + offset, length);
+        *done += length;
+    }
+
+    return FAT_OK;
+}
+
+enum FatResult shared_file_write(struct SharedFile* file, uint32_t position, const uint8_t* data, uint32_t size, uint32_t* done) {
+    *done = 0;
+    if (size > UINT32_MAX - position) {
+        return FAT_FULL; // FAT files stop at 4 GB
+    }
+
+    while (*done < size) {
+        uint32_t place = position + *done;
+        uint32_t offset = place % SECTOR_SIZE;
+        uint32_t length = SECTOR_SIZE - offset < size - *done ? SECTOR_SIZE - offset : size - *done;
+        enum FatResult result = load_sector(file, place / SECTOR_SIZE);
+
+        // find out now if the disk is full, not when it is written later
+        if (result == FAT_OK) {
+            result = fat_chain_reserve(&file->chain, place / SECTOR_SIZE);
+        }
+        if (result != FAT_OK) {
+            return result;
+        }
+        memcpy(file->data + offset, data + *done, length);
+        file->is_sector_changed = true;
+        *done += length;
+        if (place + length > file->size) {
+            file->size = place + length;
+        }
+    }
+
+    return FAT_OK;
+}
+
+enum FatResult shared_file_cut(struct SharedFile* file, uint32_t size) {
+    if (size >= file->size) {
+        return FAT_OK;
+    }
+
+    enum FatResult result = write_sector(file);
+    if (result != FAT_OK) {
+        return result;
+    }
+
+    // First the size on the disk, then free the rest: the other way around, a
+    // power cut could leave a file with clusters that are free.
+    if (!file->is_removed) {
+        result = fat_save_file(&file->drive->volume, &file->entry, size == 0 ? 0 : file->chain.first_cluster, size);
+        if (result != FAT_OK) {
+            return result;
+        }
+    }
+    file->size = size;
+    file->has_sector = false;
+    return fat_chain_cut(&file->chain, count_sectors(size));
+}
+
+bool shared_files_is_used(const struct Drive* drive, const struct FatEntry* entry) {
+    return find(drive, entry) != NULL;
+}
+
+enum FatResult shared_files_remove(struct Drive* drive, const struct FatEntry* entry) {
+    struct SharedFile* file = find(drive, entry);
+
+    if (file == NULL || entry->is_read_only) {
+        return fat_remove(&drive->volume, entry);
+    }
+
+    enum FatResult result = fat_remove_name(&drive->volume, entry);
+    if (result == FAT_OK) {
+        file->is_removed = true;
+    }
+    return result;
+}
+
+enum FatResult shared_files_rename(struct Drive* drive, struct FatEntry* entry, const char* path, const struct FatEntry* replaced) {
+    struct SharedFile* file = find(drive, entry);
+    struct SharedFile* old = replaced != NULL ? find(drive, replaced) : NULL;
+    enum FatResult result = FAT_OK;
+
+    if (entry->is_read_only || (replaced != NULL && replaced->is_read_only)) {
+        return FAT_READ_ONLY;
+    }
+
+    // what is on the disk must be up to date, since that gets copied
+    if (file != NULL) {
+        result = shared_file_save(file);
+        *entry = file->entry;
+    }
+    if (result == FAT_OK) {
+        result = fat_rename(&drive->volume, entry, path, replaced);
+    }
+    if (result != FAT_OK) {
+        return result;
+    }
+
+    if (old != NULL) {
+        old->is_removed = true;
+    } else if (replaced != NULL) {
+        struct FatChain chain = { .volume = &drive->volume, .first_cluster = replaced->cluster };
+        result = fat_chain_cut(&chain, 0);
+    }
+    if (file != NULL) {
+        file->entry = *entry;
+    }
+    return result;
+}

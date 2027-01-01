@@ -695,6 +695,14 @@ enum FatResult fat_remove(struct FatVolume* volume, const struct FatEntry* entry
 
     // Remove the name first: if the power goes off now, the worst case is some
     // lost space, not a file pointing at clusters that are reused.
+    enum FatResult result = fat_remove_name(volume, entry);
+    if (result == FAT_OK) {
+        result = free_chain(volume, entry->cluster);
+    }
+    return result == FAT_OK ? flush(volume) : result;
+}
+
+enum FatResult fat_remove_name(struct FatVolume* volume, const struct FatEntry* entry) {
     for (uint32_t i = entry->last_index + 1; i > entry->first_index; i--) {
         uint8_t* data;
         enum FatResult result = load_entry(volume, entry->folder, i - 1, &data);
@@ -708,8 +716,7 @@ enum FatResult fat_remove(struct FatVolume* volume, const struct FatEntry* entry
         }
     }
 
-    enum FatResult result = free_chain(volume, entry->cluster);
-    return result == FAT_OK ? flush(volume) : result;
+    return flush(volume);
 }
 
 enum FatResult fat_set_read_only(struct FatVolume* volume, const struct FatEntry* entry, bool is_read_only) {
@@ -856,6 +863,175 @@ enum FatResult fat_write_whole(struct FatVolume* volume, const char* path, const
     }
     if (result != FAT_OK) {
         fat_cancel(&file);
+    }
+
+    return result;
+}
+
+// ---- Files that change in place ----
+
+// Go to the cluster that has a sector. Missing clusters are added if asked.
+static enum FatResult move_to(struct FatChain* chain, uint32_t sector, bool can_grow) {
+    struct FatVolume* volume = chain->volume;
+    uint32_t wanted = sector / volume->sectors_per_cluster;
+
+    if (chain->first_cluster == 0) {
+        enum FatResult result = can_grow ? add_cluster(volume, 0, &chain->first_cluster) : FAT_DAMAGED;
+        if (result != FAT_OK) {
+            return result;
+        }
+        chain->cluster = 0;
+    }
+    if (chain->cluster == 0 || chain->number > wanted) {
+        chain->cluster = chain->first_cluster;
+        chain->number = 0;
+    }
+    if (!is_cluster(volume, chain->cluster)) {
+        return FAT_DAMAGED;
+    }
+
+    while (chain->number < wanted) {
+        uint32_t next;
+
+        if (!get_next(volume, chain->cluster, &next)) {
+            return FAT_DEVICE_ERROR;
+        }
+        if (next == END_OF_CHAIN && can_grow) {
+            enum FatResult result = add_cluster(volume, chain->cluster, &next);
+            if (result != FAT_OK) {
+                return result;
+            }
+        }
+        if (!is_cluster(volume, next)) {
+            return FAT_DAMAGED;
+        }
+        chain->cluster = next;
+        chain->number++;
+    }
+
+    return FAT_OK;
+}
+
+static uint64_t chain_sector(struct FatChain* chain, uint32_t sector) {
+    return cluster_sector(chain->volume, chain->cluster) + sector % chain->volume->sectors_per_cluster;
+}
+
+enum FatResult fat_chain_read(struct FatChain* chain, uint32_t sector, uint8_t data[SECTOR_SIZE]) {
+    struct BlockDevice* device = chain->volume->device;
+    enum FatResult result = move_to(chain, sector, false);
+
+    if (result != FAT_OK) {
+        return result;
+    }
+    return device->read(device, chain_sector(chain, sector), data) ? FAT_OK : FAT_DEVICE_ERROR;
+}
+
+enum FatResult fat_chain_write(struct FatChain* chain, uint32_t sector, const uint8_t data[SECTOR_SIZE]) {
+    enum FatResult result = move_to(chain, sector, false);
+
+    if (result != FAT_OK) {
+        return result;
+    }
+    return write_data(chain->volume, chain_sector(chain, sector), data) ? FAT_OK : FAT_DEVICE_ERROR;
+}
+
+enum FatResult fat_chain_reserve(struct FatChain* chain, uint32_t sector) {
+    return move_to(chain, sector, true);
+}
+
+enum FatResult fat_chain_cut(struct FatChain* chain, uint32_t num_sectors) {
+    struct FatVolume* volume = chain->volume;
+    uint32_t rest = chain->first_cluster;
+
+    if (rest == 0) {
+        return FAT_OK;
+    }
+
+    if (num_sectors == 0) {
+        chain->first_cluster = 0;
+        chain->cluster = 0;
+    } else {
+        enum FatResult result = move_to(chain, num_sectors - 1, false);
+        if (result != FAT_OK) {
+            return result;
+        }
+        if (!get_next(volume, chain->cluster, &rest)) {
+            return FAT_DEVICE_ERROR;
+        }
+        if (rest == END_OF_CHAIN) {
+            return FAT_OK;
+        }
+        if (!set_next(volume, chain->cluster, END_OF_CHAIN)) {
+            return FAT_DEVICE_ERROR;
+        }
+    }
+
+    enum FatResult result = free_chain(volume, rest);
+    return result == FAT_OK ? flush(volume) : result;
+}
+
+static void set_place(uint8_t* data, uint32_t cluster, uint32_t size) {
+    set16(data + 20, cluster >> 16);
+    set16(data + 26, cluster & 0xFFFF);
+    set32(data + 28, size);
+}
+
+enum FatResult fat_save_file(struct FatVolume* volume, struct FatEntry* entry, uint32_t cluster, uint32_t size) {
+    uint8_t* data;
+    enum FatResult result = flush(volume); // the data first, as in fat_finish
+
+    if (result == FAT_OK) {
+        result = load_entry(volume, entry->folder, entry->last_index, &data);
+    }
+    if (result == FAT_OK) {
+        set_place(data, cluster, size);
+        data[11] |= ATTRIBUTE_ARCHIVE;
+        result = save_entry(volume);
+    }
+    if (result != FAT_OK) {
+        return result;
+    }
+
+    entry->cluster = cluster;
+    entry->size = size;
+    return flush(volume);
+}
+
+enum FatResult fat_rename(struct FatVolume* volume, struct FatEntry* entry, const char* path, const struct FatEntry* replaced) {
+    struct FatEntry renamed;
+    enum FatResult result;
+
+    // If the power goes off in the middle, the file has both names. That is
+    // better than none.
+    if (replaced != NULL) {
+        uint8_t* data;
+
+        result = load_entry(volume, replaced->folder, replaced->last_index, &data);
+        if (result == FAT_OK) {
+            set_place(data, entry->cluster, entry->size);
+            result = save_entry(volume);
+        }
+    } else {
+        uint32_t folder;
+        uint8_t name[11];
+
+        result = prepare_create(volume, path, &folder, name);
+        if (result == FAT_OK && entry->is_folder && folder != entry->folder) {
+            result = FAT_NOT_ALLOWED; // it also contains where its parent is
+        }
+        if (result == FAT_OK) {
+            result = add_entry(volume, folder, name, entry->is_folder ? ATTRIBUTE_FOLDER : ATTRIBUTE_ARCHIVE, entry->cluster, entry->size);
+        }
+    }
+    if (result == FAT_OK) {
+        result = flush(volume);
+    }
+    if (result == FAT_OK) {
+        result = fat_find(volume, path, &renamed);
+    }
+    if (result == FAT_OK) {
+        result = fat_remove_name(volume, entry);
+        *entry = renamed;
     }
 
     return result;

@@ -1,0 +1,220 @@
+#include "linux_calls.h"
+#include "cpu_state.h"
+#include "processors.h"
+#include "program.h"
+#include "tasks.h"
+
+// The names are the ones from Linux, so that they can be looked up.
+enum LinuxCall {
+    CALL_read = 0,
+    CALL_write = 1,
+    CALL_open = 2,
+    CALL_close = 3,
+    CALL_stat = 4,
+    CALL_fstat = 5,
+    CALL_lstat = 6,
+    CALL_poll = 7,
+    CALL_lseek = 8,
+    CALL_mmap = 9,
+    CALL_mprotect = 10,
+    CALL_munmap = 11,
+    CALL_brk = 12,
+    CALL_rt_sigaction = 13,
+    CALL_rt_sigprocmask = 14,
+    CALL_ioctl = 16,
+    CALL_pread64 = 17,
+    CALL_pwrite64 = 18,
+    CALL_readv = 19,
+    CALL_writev = 20,
+    CALL_access = 21,
+    CALL_sched_yield = 24,
+    CALL_dup = 32,
+    CALL_dup2 = 33,
+    CALL_nanosleep = 35,
+    CALL_getpid = 39,
+    CALL_exit = 60,
+    CALL_kill = 62,
+    CALL_uname = 63,
+    CALL_fcntl = 72,
+    CALL_fsync = 74,
+    CALL_fdatasync = 75,
+    CALL_truncate = 76,
+    CALL_ftruncate = 77,
+    CALL_getcwd = 79,
+    CALL_chdir = 80,
+    CALL_fchdir = 81,
+    CALL_rename = 82,
+    CALL_mkdir = 83,
+    CALL_rmdir = 84,
+    CALL_creat = 85,
+    CALL_unlink = 87,
+    CALL_readlink = 89,
+    CALL_chmod = 90,
+    CALL_fchmod = 91,
+    CALL_gettimeofday = 96,
+    CALL_getrlimit = 97,
+    CALL_getrusage = 98,
+    CALL_times = 100,
+    CALL_getuid = 102,
+    CALL_getgid = 104,
+    CALL_geteuid = 107,
+    CALL_getegid = 108,
+    CALL_getppid = 110,
+    CALL_getpgrp = 111,
+    CALL_sigaltstack = 131,
+    CALL_sched_getparam = 143,
+    CALL_sched_getscheduler = 145,
+    CALL_arch_prctl = 158,
+    CALL_gettid = 186,
+    CALL_tkill = 200,
+    CALL_time = 201,
+    CALL_getdents64 = 217,
+    CALL_set_tid_address = 218,
+    CALL_clock_gettime = 228,
+    CALL_clock_nanosleep = 230,
+    CALL_exit_group = 231,
+    CALL_tgkill = 234,
+    CALL_openat = 257,
+    CALL_mkdirat = 258,
+    CALL_newfstatat = 262,
+    CALL_unlinkat = 263,
+    CALL_renameat = 264,
+    CALL_readlinkat = 267,
+    CALL_fchmodat = 268,
+    CALL_faccessat = 269,
+    CALL_ppoll = 271,
+    CALL_set_robust_list = 273,
+    CALL_dup3 = 292,
+    CALL_prlimit64 = 302,
+    CALL_renameat2 = 316,
+    CALL_getrandom = 318,
+    CALL_faccessat2 = 439,
+};
+
+#define HERE LINUX_CURRENT_FOLDER
+#define CREATE_FLAGS 01101 // O_CREAT, O_TRUNC and O_WRONLY
+#define CLOSE_ON_START 02000000 // O_CLOEXEC
+#define REMOVE_FOLDER 0x200 // AT_REMOVEDIR
+
+static int64_t get_number() {
+    return tasks_number(tasks_current());
+}
+
+int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
+    uint64_t a = values[0], b = values[1], c = values[2], d = values[3], e = values[4], f = values[5];
+
+    switch (number) {
+        // files
+        case CALL_read: return linux_read(a, b, c);
+        case CALL_write: return linux_write(a, b, c);
+        case CALL_open: return linux_open(HERE, a, b);
+        case CALL_openat: return linux_open(a, b, c);
+        case CALL_creat: return linux_open(HERE, a, CREATE_FLAGS);
+        case CALL_close: return linux_close(a);
+        case CALL_lseek: return linux_seek(a, b, c);
+        case CALL_pread64: return linux_read_at(a, b, c, d);
+        case CALL_pwrite64: return linux_write_at(a, b, c, d);
+        case CALL_readv: return linux_read_list(a, b, c);
+        case CALL_writev: return linux_write_list(a, b, c);
+        case CALL_fsync:
+        case CALL_fdatasync: return linux_save(a);
+        case CALL_truncate: return linux_cut_path(a, b);
+        case CALL_ftruncate: return linux_cut(a, b);
+        case CALL_dup: return linux_copy_number(a, 0, false);
+        case CALL_dup2: return a == b ? (linux_get_file(a) != NULL ? (int64_t) a : LINUX_BAD_FILE) : linux_set_number(a, b, false);
+        case CALL_dup3: return a == b ? LINUX_BAD_VALUE : linux_set_number(a, b, c & CLOSE_ON_START);
+        case CALL_fcntl: return linux_file_settings(a, b, c);
+        case CALL_ioctl: return linux_device_settings(a, b, c);
+        case CALL_poll: return linux_wait(a, b, (int) c);
+        case CALL_ppoll: return linux_wait_time(a, b, c);
+
+        // names and folders
+        case CALL_stat:
+        case CALL_lstat: return linux_get_info(HERE, a, b, 0);
+        case CALL_fstat: return linux_get_open_info(a, b);
+        case CALL_newfstatat: return linux_get_info(a, b, c, d);
+        case CALL_access: return linux_check_access(HERE, a, b);
+        case CALL_faccessat:
+        case CALL_faccessat2: return linux_check_access(a, b, c);
+        case CALL_readlink: return linux_read_link(HERE, a);
+        case CALL_readlinkat: return linux_read_link(a, b);
+        case CALL_chmod: return linux_set_access(HERE, a);
+        case CALL_fchmodat: return linux_set_access(a, b);
+        case CALL_fchmod: return linux_get_file(a) != NULL ? 0 : LINUX_BAD_FILE;
+        case CALL_getdents64: return linux_list_folder(a, b, c);
+        case CALL_mkdir: return linux_make_folder(HERE, a);
+        case CALL_mkdirat: return linux_make_folder(a, b);
+        case CALL_unlink: return linux_remove(HERE, a, false);
+        case CALL_rmdir: return linux_remove(HERE, a, true);
+        case CALL_unlinkat: return linux_remove(a, b, c & REMOVE_FOLDER);
+        case CALL_rename: return linux_rename(HERE, a, HERE, b, 0);
+        case CALL_renameat: return linux_rename(a, b, c, d, 0);
+        case CALL_renameat2: return linux_rename(a, b, c, d, e);
+        case CALL_getcwd: return linux_get_folder(a, b);
+        case CALL_chdir: return linux_change_folder(a);
+        case CALL_fchdir: return linux_change_open_folder(a);
+
+        // memory
+        case CALL_brk: return linux_set_memory_end(a);
+        case CALL_mmap: return linux_map(a, b, c, d, e, f);
+        case CALL_munmap: return linux_unmap(a, b);
+        case CALL_mprotect: return linux_protect(a, b, c);
+
+        // time and other information
+        case CALL_clock_gettime: return linux_get_time(a, b);
+        case CALL_gettimeofday: return linux_get_time_of_day(a);
+        case CALL_time: return linux_get_seconds(a);
+        case CALL_times: return linux_get_times(a);
+        case CALL_nanosleep: return linux_sleep(1, 0, a);
+        case CALL_clock_nanosleep: return linux_sleep(a, b, c);
+        case CALL_uname: return linux_get_names(a);
+        case CALL_getrlimit: return linux_get_limit(a, b);
+        case CALL_prlimit64: return c == 0 ? linux_get_limit(b, d) : LINUX_NOT_PERMITTED;
+        case CALL_getrusage: return linux_get_usage(b);
+        case CALL_getrandom: return linux_get_random(a, b);
+        case CALL_getuid:
+        case CALL_getgid:
+        case CALL_geteuid:
+        case CALL_getegid: return linux_get_user();
+
+        // the program itself
+        case CALL_exit:
+        case CALL_exit_group: program_exit(a & 0xFF);
+        case CALL_getpid:
+        case CALL_gettid:
+        case CALL_getpgrp:
+        case CALL_set_tid_address: return get_number();
+        case CALL_getppid: return 0;
+        case CALL_arch_prctl: return linux_set_thread(a, b);
+        case CALL_rt_sigaction: return linux_set_signal(a, b, c, d);
+        case CALL_kill:
+        case CALL_tkill: return linux_send_signal(a, b);
+        case CALL_tgkill: return linux_send_signal(b, c);
+        case CALL_sched_getparam: return linux_get_priority(b);
+        case CALL_sched_getscheduler: return 0; // the normal kind
+        case CALL_sched_yield:
+            tasks_yield();
+            return 0;
+
+        // these only matter with signals or threads, which don't work yet
+        case CALL_rt_sigprocmask:
+        case CALL_sigaltstack:
+        case CALL_set_robust_list: return 0;
+
+        default: return LINUX_UNKNOWN_CALL;
+    }
+}
+
+// Called by exceptions.asm when a program uses "syscall".
+void linux_call(struct CpuState* state) {
+    __asm__ volatile ("sti");
+    kernel_lock();
+
+    const uint64_t values[6] = { state->rdi, state->rsi, state->rdx, state->r10, state->r8, state->r9 };
+    state->rax = tasks_current()->linux_program != NULL ? linux_run_call(state->rax, values) : LINUX_UNKNOWN_CALL;
+    if (tasks_current()->is_stop_wanted) {
+        program_stop();
+    }
+
+    kernel_unlock();
+}

@@ -3,6 +3,7 @@
 #include "location.h"
 #include "memory.h"
 #include "permissions.h"
+#include "shared_files.h"
 #include "string.h"
 #include "tasks.h"
 
@@ -199,6 +200,10 @@ int64_t open_files_close(uint64_t number) {
 }
 
 bool open_files_is_used(const struct Location* location, const struct FatEntry* entry) {
+    return open_files_is_read(location, entry) || shared_files_is_used(location->drive, entry);
+}
+
+bool open_files_is_read(const struct Location* location, const struct FatEntry* entry) {
     for (int i = 0; i < MAX_TASKS; i++) {
         const struct OpenFile* files = tasks_get(i)->files;
 

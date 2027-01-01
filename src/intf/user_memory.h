@@ -16,6 +16,7 @@
 #define USER_HEAP_END (USER_START + 0x50000000) // 1 GB
 #define USER_STACK_END (USER_START + 0x7FFFF000)
 #define USER_STACK_SIZE (256 * 1024)
+#define USER_LINUX_STACK_SIZE (1024 * 1024)
 
 // Call once on every processor.
 void user_memory_init_processor();
@@ -32,6 +33,25 @@ uint64_t user_memory_switch(uint64_t memory);
 // permissions. Returns where the kernel can write to it, or NULL if there is
 // no memory left.
 uint8_t* user_memory_add_page(uint64_t address, bool can_write, bool can_run);
+
+// ---- For Linux programs, which decide more themselves ----
+
+// Give one page exactly these permissions. If there is no page yet, it is added,
+// filled with zeros. Without any permissions, its place is only kept free. False if
+// there is no memory left. Call user_memory_changed() when done.
+bool user_memory_set_page(uint64_t address, bool can_read, bool can_write, bool can_run);
+
+// Is there a page here, or is its place kept free?
+bool user_memory_is_taken(uint64_t address);
+
+// Find a place that isn't taken. 0 if there is none.
+uint64_t user_memory_find_free(uint64_t start, uint64_t end, uint64_t size);
+
+// Free everything in a place.
+void user_memory_remove(uint64_t start, uint64_t end);
+
+// The CPU remembers pages, so tell it to look again.
+void user_memory_changed();
 
 // Can the program use all of this memory? Always check this before using an
 // address that came from a program.

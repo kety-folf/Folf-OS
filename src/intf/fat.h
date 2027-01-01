@@ -111,5 +111,35 @@ enum FatResult fat_set_read_only(struct FatVolume* volume, const struct FatEntry
 // Replace everything in a file of exactly one sector, in one step.
 enum FatResult fat_rewrite_sector(struct FatVolume* volume, const struct FatEntry* entry, const uint8_t data[SECTOR_SIZE]);
 
+// ---- Files that change in place (see shared_files.c) ----
+
+// The clusters of a file, and the one that was used last.
+struct FatChain {
+    struct FatVolume* volume;
+    uint32_t first_cluster; // 0 if there are none
+    uint32_t cluster; // 0 if none was used yet
+    uint32_t number; // which one that is, from 0
+};
+
+// Read or write one sector, counted from the start of the file. Before writing,
+// fat_chain_reserve must have made space for it and all sectors before it.
+enum FatResult fat_chain_read(struct FatChain* chain, uint32_t sector, uint8_t data[SECTOR_SIZE]);
+enum FatResult fat_chain_write(struct FatChain* chain, uint32_t sector, const uint8_t data[SECTOR_SIZE]);
+enum FatResult fat_chain_reserve(struct FatChain* chain, uint32_t sector);
+
+// Free what comes after this many sectors.
+enum FatResult fat_chain_cut(struct FatChain* chain, uint32_t num_sectors);
+
+// Change the size and first cluster that belong to a name.
+enum FatResult fat_save_file(struct FatVolume* volume, struct FatEntry* entry, uint32_t cluster, uint32_t size);
+
+// Remove only the name. The clusters stay in use until fat_chain_cut.
+enum FatResult fat_remove_name(struct FatVolume* volume, const struct FatEntry* entry);
+
+// Give a file another name, or a folder in the same folder. If replaced isn't
+// NULL, it is the file that has the name now; its clusters stay in use. The entry
+// changes to the new one.
+enum FatResult fat_rename(struct FatVolume* volume, struct FatEntry* entry, const char* path, const struct FatEntry* replaced);
+
 // Check that a new file or folder could be made here.
 enum FatResult fat_can_create(struct FatVolume* volume, const char* path);

@@ -1,0 +1,119 @@
+# Linux programs
+
+Folf-OS can run simple programs that were made for 64-bit Linux. Nothing is
+emulated: the CPU and the kind of file are the same, and Folf-OS answers what the
+program asks of Linux.
+
+## Making one
+
+On Linux or WSL, with a normal compiler:
+
+```
+gcc -O2 -static-pie hello.c -o hello
+```
+
+Then get `hello` to Folf-OS, for example with `get` or on another drive, and type
+its name. [hello.c](../examples/linux/hello.c) is an example. The same file runs on
+both systems.
+
+| Option | Why |
+|---|---|
+| `-static` | Everything is in one file. Shared libraries don't work yet. |
+| `-pie` | The program can be put at any address. The one that Linux programs normally have is where the kernel is. |
+
+With `musl-gcc` instead of `gcc` the files should be a lot smaller, but that isn't
+tested yet.
+
+`file hello` on Linux must say "static-pie linked".
+
+## Programs that were tried
+
+| Program | Result |
+|---|---|
+| Lua 5.4.9 | Works, with files and when you type commands. The same test gives the same results as on Linux. |
+| Rust, standard library | Works: collections, files, time, input and panics. Threads give an error that the program can handle. |
+
+Lua is made from the files in its `src` folder with:
+
+```
+gcc -O2 -std=gnu99 -static-pie -DLUA_USE_POSIX $(ls l*.c | grep -v luac.c) -o lua -lm
+```
+
+Rust was tried with the C library of Android, which needed a small extra piece to
+start. The normal way should be this, but it isn't tested yet:
+
+```
+rustup target add x86_64-unknown-linux-musl
+rustc -O --target x86_64-unknown-linux-musl hello.rs
+```
+
+## What works
+
+| | |
+|---|---|
+| Text | `printf`, `scanf`, colors, reading single keys, and waiting for one with `poll` |
+| Files | Everything usual, also changing a part, adding to the end, renaming and folders |
+| Memory | `malloc`, `mmap` and `mprotect` |
+| Time | The date and time, and waiting |
+| Devices | `/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom` and `/dev/tty` |
+
+They have the same permissions as you, as all programs do. Ctrl+C, Ctrl+Z, `&` and
+windows work as usual. Ctrl+D ends what you type, as on Linux.
+
+## What doesn't work yet
+
+- Shared libraries, so most programs that you can download for Linux
+- Starting other programs, and threads
+- Signals that call a function of the program. It can only ignore them.
+- The network, and anything with its own windows
+- File names longer than `8.3`, such as `settings.json`. So making temporary files
+  (`tmpfile`) also fails.
+- Dates of files: they are all 1 January 1980.
+- Letters that aren't in English: they are shown as `?`.
+
+A program that asks for something else gets the answer that Linux gives when it
+doesn't know a call. Many programs then do without.
+
+Other differences:
+
+- `chmod` is accepted but changes nothing, because files have no permissions of
+  their own.
+- There is no `/proc`.
+- A file can be open only 32 times in one program, and the stack is 1 MB.
+- Moving a folder into another one isn't possible, but renaming is. `mv` programs
+  copy it instead.
+- `/` is the top of the drive you are on. `hd1:/notes.txt` also works.
+- The clock of the PC is taken as it is, without a time zone.
+
+## How it works
+
+Our own programs ask the kernel with `int 0x80`, and Linux programs with the newer
+`syscall`. So the kernel always knows which kind is asking. Each kind only gets its
+own calls.
+
+`syscall` does almost nothing by itself: it doesn't even switch to the stack of the
+kernel. `linux_call_entry` does that, and then everything is as usual.
+
+When a program starts, it finds its arguments, some settings such as `HOME`, and
+information about itself on the stack. The C library in the program does the rest.
+
+Our own programs write new files, which appear when they are complete. Linux
+programs can change a file in place, and several can have it open at once.
+`shared_files.c` makes sure that they all see the same. The size on the disk is
+updated when the last one closes it, or with `fsync`.
+
+| File | Job |
+|---|---|
+| `X86_64/boot/exceptions.asm` | `linux_call_entry`, where programs enter the kernel |
+| `kernel/linux_calls.c` | The list of calls |
+| `kernel/linux_program.c` | Prepares a program to start |
+| `kernel/linux_files.c`, `linux_folders.c` | Files and folders |
+| `kernel/linux_memory.c` | Memory |
+| `kernel/linux_terminal.c` | The screen and keyboard |
+| `kernel/linux_wait.c` | Waiting until something can be read |
+| `kernel/linux_info.c` | Time, signals and other information |
+| `kernel/shared_files.c` | Files that change in place |
+| `X86_64/clock.c`, `kernel/date.c` | The date and time |
+
+`make test` does the same random things with files on Folf-OS and on the real Linux,
+and compares every answer.

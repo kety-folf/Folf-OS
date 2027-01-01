@@ -5,6 +5,7 @@
 #include "tasks.h"
 
 #define MAX_ARGUMENTS 16
+#define PROGRAM_KEEP_FREE_PAGES 256 // 1 MB that programs can't take from the kernel
 
 // Copy the programs from the boot disc into /programs on a drive.
 enum FatResult program_copy_all(struct FatVolume* volume);

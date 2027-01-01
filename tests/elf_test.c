@@ -40,7 +40,7 @@ static void make(uint8_t file[SIZE]) {
 static bool check(const uint8_t* data, uint64_t size, uint64_t* start) {
     uint8_t* file = malloc(size + (size == 0));
     memcpy(file, data, size);
-    bool result = elf_check(file, size, LOW, HIGH, start);
+    bool result = elf_check(file, size, false, LOW, HIGH, start);
     if (result) {
         struct ElfPart part;
         uint32_t index = 0;
@@ -55,6 +55,30 @@ static bool check(const uint8_t* data, uint64_t size, uint64_t* start) {
     return result;
 }
 
+// Programs that can be anywhere count their addresses from 0.
+static void test_movable() {
+    uint8_t file[SIZE];
+    uint64_t start;
+    uint32_t count;
+    make(file);
+    CHECK(elf_find_part_list(file, &count) == 0 && count == 3);
+    put(file + 16, 3, 2); put(file + 24, 16, 8);
+    put(file + 64 + 16, 0, 8); put(file + 64 + 112 + 16, 4096, 8);
+    CHECK(elf_check(file, SIZE, true, 0, HIGH - LOW, &start) && start == 16);
+    CHECK(!elf_check(file, SIZE, false, 0, HIGH - LOW, &start) && !elf_check(file, SIZE, true, 0, 4096, &start));
+    CHECK(!elf_needs_loader(file));
+    put(file + 64 + 56, 3, 4);
+    CHECK(elf_needs_loader(file));
+
+    // the list must be completely inside a part
+    put(file + 64 + 8, 0, 8); put(file + 64 + 16, 0x1000, 8); put(file + 64 + 32, 64 + 3 * 56, 8);
+    CHECK(elf_find_part_list(file, &count) == 0x1040);
+    put(file + 64 + 32, 64 + 3 * 56 - 1, 8);
+    CHECK(elf_find_part_list(file, &count) == 0);
+    put(file + 64 + 32, 10, 8);
+    CHECK(elf_find_part_list(file, &count) == 0);
+}
+
 static void check_change(int offset, uint64_t value, int size, bool expected) {
     uint8_t file[SIZE];
     uint64_t start;
@@ -67,6 +91,7 @@ static void check_change(int offset, uint64_t value, int size, bool expected) {
 }
 
 int main() {
+    test_movable();
     uint8_t file[SIZE];
     uint64_t start;
     struct ElfPart part;

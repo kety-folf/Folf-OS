@@ -216,7 +216,9 @@ void system_call(struct CpuState* state) {
     __asm__ volatile ("sti"); // the keyboard and timer must keep working
     kernel_lock();
 
-    state->rax = run_call(state->rax, state->rdi, state->rsi, state->rdx);
+    // Linux programs have their own calls (see linux_calls.c)
+    state->rax = tasks_current()->linux_program == NULL
+        ? run_call(state->rax, state->rdi, state->rsi, state->rdx) : PROBLEM_BAD_CALL;
     if (tasks_current()->is_stop_wanted) {
         program_stop();
     }

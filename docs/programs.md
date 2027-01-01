@@ -39,6 +39,8 @@ For buttons, clicks and pictures there is [window.h](../programs/lib/window.h), 
 [picture.h](../programs/lib/picture.h) reads picture files. These only work on the
 desktop of Folf-OS 1.2 or newer. [Settings](settings.md) shows how.
 
+Programs made for Linux can also work, see [linux.md](linux.md).
+
 Any program can read from the web without asking. So a bad program could also send
 away what it can read. Only run programs that you trust.
 

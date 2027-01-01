@@ -1,7 +1,8 @@
 #include "gdt.h"
 #include "processors.h"
 
-// Mostly unused in 64-bit mode, but it holds the spare stacks.
+// Mostly unused in 64-bit mode, but it holds the spare stacks. The second one of
+// privilege_stacks is never used by the CPU; linux_call_entry borrows the third.
 struct TaskState {
     uint32_t reserved1;
     uint64_t privilege_stacks[3];
@@ -25,7 +26,7 @@ static struct TaskState task_states[MAX_PROCESSORS];
 static uint64_t gdt[FIRST_TASK_STATE + 2 * MAX_PROCESSORS] = {
     0,
     1ull << 43 | 1ull << 44 | 1ull << 47 | 1ull << 53, // code, as in main.asm
-    0,
+    1ull << 41 | 1ull << 44 | 1ull << 47, // data, which syscall wants to be here
     0,
     1ull << 41 | 1ull << 44 | 3ull << 45 | 1ull << 47, // data for programs
     1ull << 43 | 1ull << 44 | 3ull << 45 | 1ull << 47 | 1ull << 53, // code for programs
@@ -62,6 +63,10 @@ int gdt_get_processor() {
 
     // 0 until gdt_init
     return selector == 0 ? 0 : (selector / 8 - FIRST_TASK_STATE) / 2;
+}
+
+uint64_t gdt_get_task_state() {
+    return (uint64_t) &task_states[gdt_get_processor()];
 }
 
 void gdt_set_kernel_stack(uint64_t stack_top) {

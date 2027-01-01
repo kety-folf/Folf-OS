@@ -10,6 +10,7 @@
 #include "string.h"
 #include "timer.h"
 #include "user_memory.h"
+#include "user_mode.h"
 
 #include <stddef.h>
 
@@ -74,6 +75,7 @@ static void switch_to(struct Task* next) {
 
     old->user_memory = user_memory_switch(next->user_memory);
     gdt_set_kernel_stack(next->stack_top);
+    user_mode_set_thread_pointer(next->thread_pointer);
     processor->current = next;
     task_switch(&old->stack_pointer, next->stack_pointer, old->float_registers, next->float_registers);
 }

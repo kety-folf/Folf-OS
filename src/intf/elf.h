@@ -15,9 +15,19 @@ struct ElfPart {
 };
 
 // Check that a file is a program for this computer. Every part, and the place
-// to start, must be between two addresses.
-bool elf_check(const uint8_t* file, uint64_t size, uint64_t lowest, uint64_t highest, uint64_t* start);
+// to start, must be between two addresses. Movable programs can be put anywhere, so
+// their addresses are counted from wherever that is.
+bool elf_check(const uint8_t* file, uint64_t size, bool is_movable, uint64_t lowest, uint64_t highest, uint64_t* start);
 
 // Go through the parts of a checked file. Start with *index = 0; false at the
 // end.
 bool elf_next_part(const uint8_t* file, uint32_t* index, struct ElfPart* part);
+
+// ---- For Linux programs ----
+
+// Does a checked file want another program to load it, with shared libraries?
+bool elf_needs_loader(const uint8_t* file);
+
+// The address of the list of parts, once the program is in memory. Linux programs
+// want to read it. 0 if it isn't there.
+uint64_t elf_find_part_list(const uint8_t* file, uint32_t* count);

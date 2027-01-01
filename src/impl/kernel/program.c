@@ -6,6 +6,7 @@
 #include "elf.h"
 #include "game.h"
 #include "interrupts.h"
+#include "linux_program.h"
 #include "memory.h"
 #include "open_files.h"
 #include "keyboard.h"
@@ -21,7 +22,6 @@
 #include "user_mode.h"
 
 #define MAX_FILE_SIZE (16 * 1024 * 1024)
-#define KEEP_FREE_PAGES 256 // 1 MB that programs can't take from the kernel
 
 // ---- Finding programs ----
 
@@ -122,14 +122,16 @@ static uint8_t* read_file(const struct Location* location, uint32_t* size, const
     return data;
 }
 
-static bool load_part(const struct ElfPart* part) {
-    uint64_t end = part->address + part->size;
+// Put a part in memory. Addresses in movable programs are counted from base.
+static bool load_part(const struct ElfPart* part, uint64_t base) {
+    uint64_t start = base + part->address;
+    uint64_t end = start + part->size;
 
-    for (uint64_t address = part->address; address < end;) {
+    for (uint64_t address = start; address < end;) {
         uint8_t* page = user_memory_add_page(address, part->can_write, part->can_run);
         uint64_t offset = address % PAGE_SIZE;
         uint64_t length = PAGE_SIZE - offset;
-        uint64_t done = address - part->address;
+        uint64_t done = address - start;
 
         if (page == NULL) {
             return false;
@@ -182,8 +184,48 @@ static bool make_stack(int argc, char** argv, uint64_t* stack, uint64_t* user_ar
     return true;
 }
 
+static const char* load_parts(const uint8_t* file, uint64_t base) {
+    struct ElfPart part;
+    uint32_t index = 0;
+
+    while (elf_next_part(file, &index, &part)) {
+        if (part.size / PAGE_SIZE + PROGRAM_KEEP_FREE_PAGES > pages_available() || !load_part(&part, base)) {
+            return "not enough memory";
+        }
+    }
+
+    return NULL;
+}
+
+// Our own programs have a fixed address. Those for Linux must be movable, because the
+// kernel is at the address that they normally have.
+static const char* load_file(struct Task* task, const uint8_t* file, uint32_t size, int argc, char** argv) {
+    const char* problem;
+
+    if (elf_check(file, size, false, USER_START, USER_IMAGE_END, &task->start)) {
+        problem = load_parts(file, 0);
+        if (problem == NULL && !make_stack(argc, argv, &task->stack, &task->argv)) {
+            problem = "not enough memory";
+        }
+        return problem;
+    }
+
+    if (elf_check(file, size, true, 0, USER_IMAGE_END - USER_START, &task->start)) {
+        if (elf_needs_loader(file)) {
+            return "this Linux program needs shared libraries (see docs/linux.md)";
+        }
+        task->start += USER_START;
+        problem = load_parts(file, USER_START);
+        return problem == NULL ? linux_program_init(task, file, USER_START, argc, argv) : problem;
+    }
+    if (elf_check(file, size, false, 0, USER_START, &task->start)) {
+        return "this Linux program must be built with -static-pie (see docs/linux.md)";
+    }
+    return "not a program";
+}
+
 // Put a program in memory. Returns what is wrong, or NULL if it worked.
-static const char* load(const struct Location* location, int argc, char** argv, uint64_t* start, uint64_t* stack, uint64_t* user_argv) {
+static const char* load(struct Task* task, const struct Location* location, int argc, char** argv) {
     const char* problem = NULL;
     uint32_t size;
     const uint8_t* file;
@@ -198,22 +240,7 @@ static const char* load(const struct Location* location, int argc, char** argv, 
         return "not a program";
     }
 
-    if (!elf_check(file, size, USER_START, USER_IMAGE_END, start)) {
-        problem = "not a program";
-    } else {
-        struct ElfPart part;
-        uint32_t index = 0;
-
-        while (problem == NULL && elf_next_part(file, &index, &part)) {
-            if (part.size / PAGE_SIZE + KEEP_FREE_PAGES > pages_available() || !load_part(&part)) {
-                problem = "not enough memory";
-            }
-        }
-        if (problem == NULL && !make_stack(argc, argv, stack, user_argv)) {
-            problem = "not enough memory";
-        }
-    }
-
+    problem = load_file(task, file, size, argc, argv);
     memory_free(memory);
     return problem;
 }
@@ -254,11 +281,12 @@ struct Task* program_start(const struct Location* location, int argc, char** arg
     // Fill the program's memory from here, then hand it over to the new task.
     // Nothing in between lets other tasks run.
     user_memory_create();
-    problem = load(location, argc, argv, &task->start, &task->stack, &task->argv);
+    problem = load(task, location, argc, argv);
     if (problem == NULL && !open_files_init(task)) {
         problem = "not enough memory";
     }
     if (problem != NULL) {
+        linux_program_end(task);
         user_memory_destroy();
         print_message(argv[0], problem, PRINT_COLOR_LIGHT_RED);
         return NULL;
@@ -390,6 +418,7 @@ static void end(enum Ending ending) {
     tasks_current()->ending = ending;
     // a program that ended by itself gets to keep what it was writing
     open_files_end(ending == ENDED);
+    linux_program_end(tasks_current());
     game_end();
     app_screen_end();
     user_memory_destroy();
@@ -419,7 +448,7 @@ uint64_t program_grow(uint64_t size) {
 
     // whole pages, so that each request starts on a new one
     uint64_t num_pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
-    if (num_pages + num_pages / 512 + KEEP_FREE_PAGES > pages_available()) {
+    if (num_pages + num_pages / 512 + PROGRAM_KEEP_FREE_PAGES > pages_available()) {
         return 0;
     }
     for (uint64_t i = 0; i < num_pages; i++) {
@@ -427,7 +456,7 @@ uint64_t program_grow(uint64_t size) {
         if (i % 256 == 255) {
             tasks_yield();
         }
-        if (task->is_stop_wanted || pages_available() < KEEP_FREE_PAGES
+        if (task->is_stop_wanted || pages_available() < PROGRAM_KEEP_FREE_PAGES
             || user_memory_add_page(start + i * PAGE_SIZE, true, false) == NULL) {
             return 0;
         }

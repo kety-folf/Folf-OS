@@ -2,8 +2,10 @@
 #include "string.h"
 
 #define TYPE_PROGRAM 2
+#define TYPE_MOVABLE 3
 #define MACHINE_X86_64 62
 #define PART_LOAD 1
+#define PART_LOADER 3
 #define PART_CAN_RUN 1
 #define PART_CAN_WRITE 2
 
@@ -48,7 +50,7 @@ static struct PartHeader get_part(const uint8_t* file, const struct Header* head
     return part;
 }
 
-bool elf_check(const uint8_t* file, uint64_t size, uint64_t lowest, uint64_t highest, uint64_t* start) {
+bool elf_check(const uint8_t* file, uint64_t size, bool is_movable, uint64_t lowest, uint64_t highest, uint64_t* start) {
     // 64-bit, smallest byte first, version 1
     static const uint8_t magic[7] = { 0x7F, 'E', 'L', 'F', 2, 1, 1 };
 
@@ -57,7 +59,7 @@ bool elf_check(const uint8_t* file, uint64_t size, uint64_t lowest, uint64_t hig
     }
 
     struct Header header = get_header(file);
-    if (header.type != TYPE_PROGRAM || header.machine != MACHINE_X86_64 || header.part_size != sizeof(struct PartHeader)) {
+    if (header.type != (is_movable ? TYPE_MOVABLE : TYPE_PROGRAM) || header.machine != MACHINE_X86_64 || header.part_size != sizeof(struct PartHeader)) {
         return false;
     }
     if (header.parts_offset > size || header.num_parts > (size - header.parts_offset) / sizeof(struct PartHeader)) {
@@ -104,4 +106,33 @@ bool elf_next_part(const uint8_t* file, uint32_t* index, struct ElfPart* part) {
     }
 
     return false;
+}
+
+bool elf_needs_loader(const uint8_t* file) {
+    struct Header header = get_header(file);
+
+    for (uint32_t i = 0; i < header.num_parts; i++) {
+        if (get_part(file, &header, i).type == PART_LOADER) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+uint64_t elf_find_part_list(const uint8_t* file, uint32_t* count) {
+    struct Header header = get_header(file);
+    uint64_t size = header.num_parts * sizeof(struct PartHeader);
+
+    *count = header.num_parts;
+    for (uint32_t i = 0; i < header.num_parts; i++) {
+        struct PartHeader part = get_part(file, &header, i);
+
+        if (part.type == PART_LOAD && header.parts_offset >= part.offset && size <= part.data_size
+            && header.parts_offset - part.offset <= part.data_size - size) {
+            return part.address + (header.parts_offset - part.offset);
+        }
+    }
+
+    return 0;
 }

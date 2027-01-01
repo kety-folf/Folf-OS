@@ -6,10 +6,12 @@
 #define PAGE_PRESENT (1ull << 0)
 #define PAGE_WRITABLE (1ull << 1)
 #define PAGE_USER (1ull << 2)
+#define PAGE_KEPT_FREE (1ull << 9) // the CPU ignores this; there is no page
 #define PAGE_NO_RUN (1ull << 63)
 #define ADDRESS_MASK 0x000FFFFFFFFFF000ull
 
 #define TABLE_SIZE 512
+#define TABLE_PAGES (512ull * PAGE_SIZE) // what one table of pages covers
 #define USER_SLOT (USER_START >> 39) // each place in the top table is 512 GB
 #define EFER 0xC0000080
 #define EFER_NO_RUN (1 << 11)
@@ -17,7 +19,7 @@
 static bool has_no_run = false;
 
 // Make the CPU forget pages it remembered.
-static void reload_pages() {
+void user_memory_changed() {
     uint64_t cr3;
     __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
     __asm__ volatile ("mov %0, %%cr3" : : "r"(cr3) : "memory");
@@ -56,7 +58,7 @@ void user_memory_destroy() {
     uint64_t entry = processors_page_table()[USER_SLOT];
 
     processors_page_table()[USER_SLOT] = 0;
-    reload_pages();
+    user_memory_changed();
     if (entry & PAGE_PRESENT) {
         free_table(entry, 3);
     }
@@ -67,7 +69,7 @@ uint64_t user_memory_switch(uint64_t memory) {
 
     if (memory != old) {
         processors_page_table()[USER_SLOT] = memory;
-        reload_pages();
+        user_memory_changed();
     }
 
     return old;
@@ -125,6 +127,74 @@ uint8_t* user_memory_add_page(uint64_t address, bool can_write, bool can_run) {
     return (uint8_t*) (*entry & ADDRESS_MASK);
 }
 
+bool user_memory_set_page(uint64_t address, bool can_read, bool can_write, bool can_run) {
+    uint64_t* entry = is_user_address(address) ? find_page(address, true) : NULL;
+
+    if (entry == NULL) {
+        return false;
+    }
+
+    bool is_usable = can_read || can_write || can_run;
+    if (!(*entry & PAGE_PRESENT)) {
+        if (!is_usable) {
+            *entry = PAGE_KEPT_FREE;
+            return true;
+        }
+        if (user_memory_add_page(address, false, false) == NULL) {
+            return false;
+        }
+    }
+
+    // a page that the program can't use keeps what is in it
+    *entry &= ADDRESS_MASK;
+    *entry |= PAGE_PRESENT | (is_usable ? PAGE_USER : 0) | (can_write ? PAGE_WRITABLE : 0);
+    *entry |= has_no_run && !can_run ? PAGE_NO_RUN : 0;
+    return true;
+}
+
+bool user_memory_is_taken(uint64_t address) {
+    uint64_t* entry = is_user_address(address) ? find_page(address, false) : NULL;
+
+    return entry != NULL && *entry != 0;
+}
+
+uint64_t user_memory_find_free(uint64_t start, uint64_t end, uint64_t size) {
+    uint64_t found = start;
+
+    for (uint64_t address = start; address < end && address - found < size;) {
+        uint64_t* entry = find_page(address, false);
+
+        if (entry == NULL) {
+            address = (address / TABLE_PAGES + 1) * TABLE_PAGES;
+            continue;
+        }
+        address += PAGE_SIZE;
+        if (*entry != 0) {
+            found = address;
+        }
+    }
+
+    return found < end && size <= end - found ? found : 0;
+}
+
+void user_memory_remove(uint64_t start, uint64_t end) {
+    for (uint64_t address = start; address < end;) {
+        uint64_t* entry = find_page(address, false);
+
+        if (entry == NULL) {
+            address = (address / TABLE_PAGES + 1) * TABLE_PAGES;
+            continue;
+        }
+        if (*entry & PAGE_PRESENT) {
+            pages_free((void*) (*entry & ADDRESS_MASK), 1);
+        }
+        *entry = 0;
+        address += PAGE_SIZE;
+    }
+
+    user_memory_changed();
+}
+
 bool user_memory_check(uint64_t address, uint64_t size, bool can_write) {
     if (size == 0) {
         return true;
@@ -136,7 +206,7 @@ bool user_memory_check(uint64_t address, uint64_t size, bool can_write) {
     for (uint64_t page = address / PAGE_SIZE; page <= (address + size - 1) / PAGE_SIZE; page++) {
         uint64_t* entry = find_page(page * PAGE_SIZE, false);
 
-        if (entry == NULL || !(*entry & PAGE_PRESENT) || (can_write && !(*entry & PAGE_WRITABLE))) {
+        if (entry == NULL || !(*entry & PAGE_PRESENT) || !(*entry & PAGE_USER) || (can_write && !(*entry & PAGE_WRITABLE))) {
             return false;
         }
     }

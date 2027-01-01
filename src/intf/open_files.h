@@ -35,7 +35,10 @@ int64_t open_files_close(uint64_t number);
 
 int64_t open_files_remove(const char* path);
 
-// Is any program reading this file? Then it must not be deleted.
+// Is any of our own programs reading this file? Then it must not change.
+bool open_files_is_read(const struct Location* location, const struct FatEntry* entry);
+
+// Does any program have this file open? Then it must not be deleted.
 bool open_files_is_used(const struct Location* location, const struct FatEntry* entry);
 
 // Close everything when a program ends. New files are thrown away unless told to

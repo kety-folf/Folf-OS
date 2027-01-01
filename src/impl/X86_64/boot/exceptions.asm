@@ -1,7 +1,14 @@
 global exception_table
 global system_call_entry
+global linux_call_entry
 extern crash_from_exception
 extern system_call
+extern linux_call
+
+USER_DATA equ 0x20 | 3 ; see gdt.c
+USER_CODE equ 0x28 | 3
+KERNEL_STACK equ 4 ; in struct TaskState in gdt.c
+SAVED_STACK equ 20
 
 section .text
 bits 64
@@ -57,9 +64,34 @@ system_call_entry:
 	mov rbx, rsp
 	and rsp, -16
 	call system_call
-	mov rsp, rbx
+	jmp back_to_program
 
-	pop rax ; the result, put there by system_call
+; Linux programs come here with "syscall". The CPU only puts the address to go back
+; to in rcx and the flags in r11, and switches interrupts off. The stack is still
+; the program's, so first find ours.
+linux_call_entry:
+	swapgs ; now gs is the task state of this processor
+	mov [gs:SAVED_STACK], rsp
+	mov rsp, [gs:KERNEL_STACK]
+
+	; the same as the CPU does for "int"
+	push USER_DATA
+	push qword [gs:SAVED_STACK]
+	swapgs
+	push r11
+	push USER_CODE
+	push rcx
+
+	push 0
+	push 0x80
+	save_registers
+	mov rbx, rsp
+	and rsp, -16
+	call linux_call
+
+back_to_program:
+	mov rsp, rbx
+	pop rax ; the result, put there by the C function
 	pop rbx
 	pop rcx
 	pop rdx

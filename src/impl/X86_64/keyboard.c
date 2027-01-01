@@ -236,6 +236,8 @@ static void handle_scancode(uint8_t scancode) {
             }
         } else if (key == KEY_Z) {
             console->is_background_wanted = true;
+        } else if (console->foreground->wants_control_keys && keyboard_map[key] >= 'a' && keyboard_map[key] <= 'z') {
+            add_typed(keyboard_map[key] - 'a' + 1); // the same numbers as on Linux
         }
         return;
     }
