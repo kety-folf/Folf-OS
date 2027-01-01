@@ -14,7 +14,8 @@ it runs it in the background.
 ## Writing one
 
 Put a `.c` file in the `programs` folder and build Folf-OS. That's all:
-`programs/snake.c` becomes the program `snake`.
+`programs/snake.c` becomes the program `snake`. To offer it as a download instead,
+see [packages.md](packages.md).
 
 ```c
 #include "folf.h"

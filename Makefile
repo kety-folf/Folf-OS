@@ -31,14 +31,24 @@ $(x86_64_asm_object_files): build/x86_64/%.o : src/impl/x86_64/%.asm
 program_files := $(patsubst programs/%.c, build/programs/%, $(wildcard programs/*.c))
 PROGRAM_FLAGS := -I programs/lib -ffreestanding -fpie -fno-stack-protector -Os -Wall -Wextra
 
-build/programs/%: programs/%.c programs/lib/folf.c programs/lib/folf.h programs/lib/program.ld
+# Those in programs/packages are only for packages (see docs/packages.md)
+package_files := $(patsubst programs/packages/%.c, build/programs/%, $(wildcard programs/packages/*.c))
+
+define build_program
 	mkdir -p build/programs && \
 	$(CC) -c $(PROGRAM_FLAGS) programs/lib/folf.c -o $@.lib.o && \
 	$(CC) -c $(PROGRAM_FLAGS) $< -o $@.o && \
 	$(LD) -s -z max-page-size=4096 -z noexecstack -T programs/lib/program.ld -o $@ $@.o $@.lib.o
+endef
+
+build/programs/%: programs/%.c programs/lib/folf.c programs/lib/folf.h programs/lib/program.ld
+	$(build_program)
+
+build/programs/%: programs/packages/%.c programs/lib/folf.c programs/lib/folf.h programs/lib/program.ld
+	$(build_program)
 
 .PHONY: build-x86_64
-build-x86_64: $(kernel_object_files) $(x86_64_object_files) $(program_files)
+build-x86_64: $(kernel_object_files) $(x86_64_object_files) $(program_files) $(package_files)
 	mkdir -p dist/x86_64 && \
 	$(LD) -n -o dist/x86_64/kernel.bin -T src/targets/x86_64/linker.ld $(kernel_object_files) $(x86_64_object_files) && \
 	cp dist/x86_64/kernel.bin $(ISO)/boot/kernel.bin && \
@@ -56,9 +66,10 @@ TEST_CC := gcc -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recov
 test:
 	mkdir -p build/tests && \
 	$(TEST_CC) tests/fat_test.c src/impl/kernel/fat.c src/impl/kernel/names.c -o build/tests/fat_test && \
-	$(TEST_CC) tests/net_test.c src/impl/kernel/net.c src/impl/kernel/tcp.c src/impl/kernel/http.c src/impl/kernel/tls.c src/impl/kernel/cipher.c src/impl/kernel/x25519.c src/impl/kernel/sha256.c src/impl/kernel/dhcp.c src/impl/kernel/dns.c src/impl/kernel/names.c -o build/tests/net_test && \
-	$(TEST_CC) -O1 tests/crypto_test.c src/impl/kernel/cipher.c src/impl/kernel/x25519.c src/impl/kernel/sha256.c -o build/tests/crypto_test && \
-	$(TEST_CC) -O1 tests/tls_test.c src/impl/kernel/cipher.c src/impl/kernel/x25519.c src/impl/kernel/sha256.c -o build/tests/tls_test && \
+	$(TEST_CC) tests/net_test.c src/impl/kernel/net.c src/impl/kernel/tcp.c src/impl/kernel/http.c src/impl/kernel/tls.c src/impl/kernel/cipher.c src/impl/kernel/x25519.c src/impl/kernel/number25519.c src/impl/kernel/sha256.c src/impl/kernel/dhcp.c src/impl/kernel/dns.c src/impl/kernel/names.c -o build/tests/net_test && \
+	$(TEST_CC) -O1 tests/crypto_test.c src/impl/kernel/cipher.c src/impl/kernel/x25519.c src/impl/kernel/sha256.c src/impl/kernel/sha512.c src/impl/kernel/signature.c src/impl/kernel/number25519.c -o build/tests/crypto_test && \
+	$(TEST_CC) -O1 tests/tls_test.c src/impl/kernel/cipher.c src/impl/kernel/x25519.c src/impl/kernel/number25519.c src/impl/kernel/sha256.c -o build/tests/tls_test && \
+	$(TEST_CC) -O1 tests/package_test.c src/impl/kernel/signature.c src/impl/kernel/number25519.c src/impl/kernel/sha512.c -o build/tests/package_test && \
 	$(TEST_CC) tests/memory_test.c src/impl/kernel/pages.c src/impl/kernel/memory.c -o build/tests/memory_test && \
 	$(TEST_CC) tests/elf_test.c src/impl/kernel/elf.c -o build/tests/elf_test && \
 	$(TEST_CC) -DPASSWORD_ROUNDS=100 tests/accounts_test.c src/impl/kernel/accounts.c src/impl/kernel/permissions.c src/impl/kernel/sha256.c src/impl/kernel/location.c src/impl/kernel/fat.c src/impl/kernel/names.c -o build/tests/accounts_test && \
@@ -66,6 +77,7 @@ test:
 	build/tests/net_test && \
 	build/tests/crypto_test && \
 	build/tests/tls_test && \
+	build/tests/package_test && \
 	build/tests/memory_test && \
 	build/tests/elf_test && \
 	build/tests/accounts_test

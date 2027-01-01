@@ -8,6 +8,7 @@
 #include "open_files.h"
 #include "location.h"
 #include "login.h"
+#include "package_command.h"
 #include "permissions.h"
 #include "power.h"
 #include "print.h"
@@ -474,6 +475,7 @@ static const struct Command commands[] = {
     { "net", "", "show network settings", 0, command_net },
     { "ping", "<address>", "check a computer answers, like github.com", 1, command_ping },
     { "get", "<url> [file]", "download a file from the web", 1, command_get },
+    { "pkg", "<what> [name]", "get more programs (type pkg to see how)", 0, command_pkg },
     { "hardware", "", "list PCI devices", 0, command_hardware },
     { "memory", "", "show how much memory is used", 0, command_memory },
     { "crash", "<how>", "test the crash screen", 0, command_crash },

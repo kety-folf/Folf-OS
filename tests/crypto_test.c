@@ -2,6 +2,9 @@
 // the "cryptography" library for Python. Runs on the build machine: make test
 #include "cipher.h"
 #include "sha256.h"
+#include "sha512.h"
+#include "signature.h"
+#include "signature_data.h"
 #include "string.h"
 #include "x25519.h"
 
@@ -126,10 +129,58 @@ static void test_x25519() {
     other[0] = 1; x25519_secret(private_key, other, result); CHECK(memcmp(result, zeros, 32) == 0);
 }
 
+static void test_signatures() {
+    uint8_t data[600], hash[64], key[32], signature[64];
+    sha256_start(&all);
+    for (int n = 0; n < 600; n++) {
+        struct Sha512 sha;
+        fill(n, data, n);
+        sha512_start(&sha);
+        sha512_add(&sha, data, n / 3); sha512_add(&sha, data + n / 3, n - n / 3);
+        sha512_finish(&sha, hash);
+        sha256_add(&all, hash, 64);
+    }
+    CHECK(all_is(SHA512_EXPECTED));
+
+    // the first example in RFC 8032
+    from_hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", key);
+    from_hex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b", signature);
+    CHECK(signature_check(key, "", 0, signature));
+
+    int count = sizeof(signatures) / sizeof(signatures[0]);
+    for (int n = 0; n < count; n++) {
+        from_hex(signatures[n].key, key); from_hex(signatures[n].signature, signature);
+        fill(n, data, 7 * n);
+        CHECK(signature_check(key, data, 7 * n, signature));
+        for (int i = 0; i < 6; i++) {
+            uint8_t* place = i % 3 == 0 && n > 0 ? &data[rand() % (7 * n)] : i % 3 == 1 ? &key[rand() % 32] : &signature[rand() % 64];
+            uint8_t bit = 1 << rand() % 8;
+            *place ^= bit;
+            CHECK(!signature_check(key, data, 7 * n, signature));
+            *place ^= bit;
+        }
+        CHECK(n == 0 || !signature_check(key, data, 7 * n - 1, signature));
+
+        // the same signature written in another way: add the order to s
+        static const uint8_t order[32] = { 0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14, [31] = 0x10 };
+        int carry = 0;
+        for (int i = 0; i < 32; i++) { carry += signature[32 + i] + order[i]; signature[32 + i] = carry; carry >>= 8; }
+        CHECK(!signature_check(key, data, 7 * n, signature));
+    }
+    // all zeros, all ones, and noise
+    for (int n = 0; n < 200; n++) {
+        for (int i = 0; i < 32; i++) key[i] = n == 1 ? 255 : n > 1 ? rand() : 0;
+        for (int i = 0; i < 64; i++) signature[i] = n == 1 ? 255 : n > 1 ? rand() : 0;
+        signature[63] &= 15;
+        CHECK(n == 0 || !signature_check(key, data, 10, signature));
+    }
+}
+
 int main() {
     test_hash();
     test_cipher();
     test_x25519();
+    test_signatures();
     printf("encryption: all tests passed\n");
     return 0;
 }

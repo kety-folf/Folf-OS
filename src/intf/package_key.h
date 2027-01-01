@@ -1,0 +1,14 @@
+#pragma once
+
+#include <stdint.h>
+
+// Where packages come from. An admin can choose another place by writing its
+// address in the file /pkgsite.txt.
+#define PACKAGE_SITE "https://kety-folf.github.io/folf-packages/"
+
+// Only packages signed with the private key that belongs to this one are
+// accepted. "python tools/packages.py key" fills it in; zeros mean none yet.
+static const uint8_t package_key[32] = {
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};

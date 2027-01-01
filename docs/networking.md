@@ -24,6 +24,8 @@
 | `kernel/tls.c` | HTTPS: agrees on keys with the server, then encrypts everything (TLS 1.3) |
 | `kernel/cipher.c` | Encrypts data and notices changes (ChaCha20-Poly1305) |
 | `kernel/x25519.c` | Agrees on a secret while others listen |
+| `kernel/number25519.c` | Calculating with the big numbers for that |
+| `kernel/new_file.c` | Saves a download piece by piece |
 | `kernel/download_command.c` | The `get` command |
 | `kernel/dhcp.c` | Gets an address |
 | `kernel/dns.c` | Looks up names |

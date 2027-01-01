@@ -4,6 +4,7 @@
 #include "keyboard.h"
 #include "location.h"
 #include "net.h"
+#include "new_file.h"
 #include "permissions.h"
 #include "print.h"
 #include "string.h"
@@ -13,14 +14,8 @@
 
 #define PROGRESS_TIME 250
 
-// The file being downloaded
-static struct {
-    struct FatFile file;
-    uint8_t data[SECTOR_SIZE]; // not written yet
-    uint32_t used;
-    uint32_t size;
-    uint64_t shown_at;
-} download;
+static struct NewFile new_file;
+static uint64_t shown_at; // when the progress was
 
 static void print_problem(const char* name, const char* problem) {
     print_set_color(PRINT_COLOR_LIGHT_RED, PRINT_COLOR_BLACK);
@@ -41,45 +36,16 @@ static void print_size(uint32_t size) {
     }
 }
 
-static const char* write_data() {
-    enum FatResult result = fat_write(&download.file, download.data, download.used);
-
-    download.used = 0;
-    return result == FAT_OK ? NULL : fat_error(result);
-}
-
 static const char* take(const uint8_t* data, uint32_t length) {
-    if (length > UINT32_MAX - download.size) {
-        return "the file is too big";
-    }
-    download.size += length;
+    enum FatResult result = new_file_add(&new_file, data, length);
 
-    while (length > 0) {
-        uint32_t size = SECTOR_SIZE - download.used;
-        if (size > length) {
-            size = length;
-        }
-
-        memcpy(download.data + download.used, data, size);
-        download.used += size;
-        data += size;
-        length -= size;
-
-        if (download.used == SECTOR_SIZE) {
-            const char* problem = write_data();
-            if (problem != NULL) {
-                return problem;
-            }
-        }
-    }
-
-    if (timer_ms() - download.shown_at >= PROGRESS_TIME) {
-        download.shown_at = timer_ms();
+    if (timer_ms() - shown_at >= PROGRESS_TIME) {
+        shown_at = timer_ms();
         print_erase_line();
         print_str("Downloading: ");
-        print_size(download.size);
+        print_size(new_file.size);
     }
-    return NULL;
+    return result == FAT_OK ? NULL : fat_error(result);
 }
 
 // Find where to save the file. Without a place, use the name in the address.
@@ -144,28 +110,24 @@ void command_get(char* address, char* to) {
         return;
     }
 
-    memset(&download, 0, sizeof(download));
-    fat_create(&target.drive->volume, &download.file);
+    new_file_start(&new_file, &target.drive->volume);
     problem = http_get(&url, &handlers);
-    if (problem == NULL && download.used > 0) {
-        problem = write_data();
-    }
     if (problem == NULL) {
-        enum FatResult result = fat_finish(&download.file, target.path);
+        enum FatResult result = new_file_finish(&new_file, target.path);
         problem = result == FAT_OK ? NULL : fat_error(result);
     }
 
     print_erase_line();
     if (problem != NULL) {
         // nothing is left of a file that isn't complete
-        fat_cancel(&download.file);
+        new_file_cancel(&new_file);
         print_problem(address, problem);
         return;
     }
     print_str("Saved ");
     print_str(target.path);
     print_str(" (");
-    print_size(download.size);
+    print_size(new_file.size);
     print_str(")\n");
     if (url.is_secure) {
         print_str("Nobody could read along, but Folf-OS can't check yet who the server really is\n");
