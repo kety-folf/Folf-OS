@@ -525,6 +525,20 @@ static bool forget_socket(uint64_t path) {
         && socket_forget_name(address.name, address.name_length);
 }
 
+// On Linux, a file that can't be written to can still be removed or get another name. Here
+// it has to be writable for a moment.
+static enum FatResult make_writable(struct Drive* drive, struct FatEntry* entry) {
+    if (!entry->is_read_only) {
+        return FAT_OK;
+    }
+
+    enum FatResult result = shared_files_set_read_only(drive, entry, false);
+    if (result == FAT_OK) {
+        entry->is_read_only = false;
+    }
+    return result;
+}
+
 int64_t linux_remove(int folder, uint64_t path, bool is_folder) {
     struct Location location;
     struct FatEntry entry;
@@ -548,7 +562,11 @@ int64_t linux_remove(int folder, uint64_t path, bool is_folder) {
     if (!is_folder && open_files_is_read(&location, &entry)) {
         return LINUX_BUSY;
     }
-    return linux_problem(shared_files_remove(location.drive, &entry));
+    enum FatResult removed = make_writable(location.drive, &entry);
+    if (removed == FAT_OK) {
+        removed = shared_files_remove(location.drive, &entry);
+    }
+    return linux_problem(removed);
 }
 
 static const char* last_part(const char* path) {
@@ -641,7 +659,10 @@ int64_t linux_rename(int old_folder, uint64_t old_path, int new_folder, uint64_t
 
         // only an empty one can be replaced
         if (is_replacing) {
-            result = linux_problem(fat_remove(&new.drive->volume, &replaced));
+            result = linux_problem(make_writable(new.drive, &replaced));
+            if (result == 0) {
+                result = linux_problem(fat_remove(&new.drive->volume, &replaced));
+            }
             if (result != 0) {
                 return result;
             }
@@ -652,7 +673,19 @@ int64_t linux_rename(int old_folder, uint64_t old_path, int new_folder, uint64_t
         return LINUX_BUSY;
     }
 
-    return linux_problem(shared_files_rename(old.drive, &entry, new.path, is_replacing ? &replaced : NULL));
+    bool was_read_only = entry.is_read_only;
+    enum FatResult renamed = make_writable(old.drive, &entry);
+    if (renamed == FAT_OK && is_replacing) {
+        renamed = make_writable(new.drive, &replaced);
+    }
+    if (renamed == FAT_OK) {
+        renamed = shared_files_rename(old.drive, &entry, new.path, is_replacing ? &replaced : NULL);
+    }
+    if (was_read_only && !entry.is_read_only) { // also if it didn't work
+        enum FatResult result = shared_files_set_read_only(old.drive, &entry, true);
+        renamed = renamed == FAT_OK ? result : renamed;
+    }
+    return linux_problem(renamed);
 }
 
 int64_t linux_get_folder(uint64_t address, uint64_t size) {

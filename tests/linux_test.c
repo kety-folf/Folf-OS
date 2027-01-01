@@ -688,7 +688,16 @@ static void test_read_only() {
     CHECK(run(90, ADDRESS("hd0:/a.txt"), 0444, 0, 0) == 0 && get_mode("hd0:/a.txt") == 0100555);
     CHECK(run(1, file, ADDRESS("abc"), 3, 0) == 3); // it was open before
     CHECK(run(2, ADDRESS("hd0:/a.txt"), 1, 0, 0) == -13 && run(21, ADDRESS("hd0:/a.txt"), 2, 0, 0) == -13);
-    CHECK(run(87, ADDRESS("hd0:/a.txt"), 0, 0, 0) == -13 && run(82, ADDRESS("hd0:/a.txt"), ADDRESS("hd0:/b.txt"), 0, 0) == -13);
+    // it can still get another name or be removed, also if it takes the place of another
+    for (int i = 0; i < 2; i++) { // the second time it isn't open
+        const char* name = i == 0 ? "hd0:/a.txt" : "hd0:/c.txt";
+        if (i == 1) { int64_t new = run(2, ADDRESS(name), 0102, 0, 0); CHECK(run(3, new, 0, 0, 0) == 0 && run(90, ADDRESS(name), 0444, 0, 0) == 0); }
+        int64_t old = run(2, ADDRESS("hd0:/b.txt"), 0102, 0, 0);
+        CHECK(run(3, old, 0, 0, 0) == 0 && run(90, ADDRESS("hd0:/b.txt"), 0444, 0, 0) == 0);
+        CHECK(run(82, ADDRESS(name), ADDRESS("hd0:/b.txt"), 0, 0) == 0 && get_mode("hd0:/b.txt") == 0100555 && run(21, ADDRESS(name), 0, 0, 0) == -2);
+        CHECK(run(82, ADDRESS("hd0:/b.txt"), ADDRESS(name), 0, 0) == 0 && get_mode(name) == 0100555 && run(21, ADDRESS("hd0:/b.txt"), 0, 0, 0) == -2);
+    }
+    CHECK(run(87, ADDRESS("hd0:/c.txt"), 0, 0, 0) == 0 && run(21, ADDRESS("hd0:/c.txt"), 0, 0, 0) == -2);
     CHECK(run(91, reader, 0644, 0, 0) == -1 && run(91, reader, 0400, 0, 0) == 0); // the second one changes nothing
     CHECK(run(91, file, 0644, 0, 0) == 0 && get_mode("hd0:/a.txt") == 0100755);
     CHECK(run(91, file, 0, 0, 0) == 0 && run(3, file, 0, 0, 0) == 0 && run(3, reader, 0, 0, 0) == 0);

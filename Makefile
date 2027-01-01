@@ -48,10 +48,10 @@ $(library_object_files): build/lib/%.o : programs/lib/%.c $(wildcard programs/li
 	mkdir -p build/lib && \
 	$(CC) -c $(PROGRAM_FLAGS) $< -o $@
 
-# Programs can use the font and icons of the kernel
-shared_object_files := build/lib/font.o build/lib/file_icons.o
+# Programs can use the font, icons and hash of the kernel
+shared_object_files := build/lib/font.o build/lib/file_icons.o build/lib/sha256.o
 
-$(shared_object_files): build/lib/%.o : src/impl/kernel/%.c src/intf/file_icons.h
+$(shared_object_files): build/lib/%.o : src/impl/kernel/%.c src/intf/file_icons.h src/intf/sha256.h
 	mkdir -p build/lib && \
 	$(CC) -c -I src/intf $(PROGRAM_FLAGS) $< -o $@
 
@@ -141,6 +141,7 @@ test:
 	$(TEST_CC) -O1 tests/update_test.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c src/impl/kernel/new_file.c -o build/tests/update_test && \
 	$(TEST_CC) -O1 tests/desktop_test.c -o build/tests/desktop_test && \
 	$(TEST_CC) -O1 -I programs/lib tests/browser_test.c -o build/tests/browser_test && \
+	$(TEST_CC) -O1 -I programs/lib tests/linux_packages_test.c programs/lib/words.c src/impl/kernel/sha256.c -o build/tests/linux_packages_test && \
 	$(TEST_CC) -O1 -I programs/lib tests/picture_test.c programs/lib/png.c programs/lib/jpeg.c programs/lib/bmp.c programs/lib/inflate.c -o build/tests/picture_test && \
 	$(TEST_CC) -O1 tests/files_test.c tests/files_test_kernel.c $(wildcard programs/built_in/files/*.c) programs/lib/files.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/folder.c programs/lib/picture.c programs/lib/png.c programs/lib/jpeg.c programs/lib/bmp.c programs/lib/inflate.c programs/lib/room.c programs/lib/words.c src/impl/kernel/folder_call.c src/impl/kernel/open_files.c src/impl/kernel/shared_files.c src/impl/kernel/location.c src/impl/kernel/permissions.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c src/impl/kernel/font.c src/impl/kernel/file_icons.c src/impl/kernel/desktop_icons.c -o build/tests/files_test -lpthread && \
 	$(TEST_CC) -O1 tests/computer_test.c programs/lib/computer.c programs/lib/words.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/room.c src/impl/kernel/font.c -o build/tests/computer_test && \
@@ -169,6 +170,7 @@ test:
 	build/tests/update_test && \
 	build/tests/desktop_test && \
 	build/tests/browser_test && \
+	build/tests/linux_packages_test && \
 	build/tests/picture_test && \
 	build/tests/files_test && \
 	build/tests/computer_test && \

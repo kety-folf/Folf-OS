@@ -4,6 +4,10 @@ Folf-OS can run many programs that were made for 64-bit Linux. Nothing is
 emulated: the CPU and the kind of file are the same, and Folf-OS answers what the
 program asks of Linux.
 
+The easiest way to get some is [`linux install`](linux-packages.md), which downloads programs
+from Debian with everything they need. The rest of this page is for your own programs, and for
+those from other places.
+
 ## Making one
 
 On Linux or WSL, with a normal compiler:
@@ -113,6 +117,7 @@ The clock of the PC must be right, because certificates are only valid for some 
 | `make` and `touch` from Debian 13 | Work: `make` only makes what is older than its sources |
 | `top`, `ps`, `free`, `uptime` and `pgrep` from Debian 13 | Work. They show users as numbers. |
 | Python 3.13 from Debian 13 | Works: files, threads, `json`, `zlib`, `hashlib`, `asyncio`, sockets and starting programs. It also needs the folder `/usr/lib/python3.13`. |
+| `git` 2.47 from Debian 13 | Works: `init`, `add`, `commit`, `log` and `clone` with https |
 | Perl 5.40 from Debian 13 | Works, with its modules for the network |
 | C++ with the standard library | Works: text, files, collections and exceptions, also between libraries |
 | Lua 5.4.9 | Works, with files and when you type commands. The same test gives the same results as on Linux. |
@@ -178,7 +183,8 @@ Other differences:
 - `/tmp` is the folder `tmp` in your own folder, so nobody else can read your
   temporary files. They stay after a restart.
 - FAT drives don't keep permissions, only a label that says "read-only". So `chmod a-w`
-  protects a file from being changed or removed, and `chmod u+w` ends that. Everything
+  protects a file from being changed, and `chmod u+w` ends that. Programs of Folf-OS can't remove
+  such a file either, but those for Linux can, as they do on Linux. Everything
   else in `chmod` is accepted but changes nothing. Who can use a file depends on its
   folder, see [accounts.md](accounts.md).
 - `/proc` only has the files in the list below. Folf-OS doesn't count some things, and they
