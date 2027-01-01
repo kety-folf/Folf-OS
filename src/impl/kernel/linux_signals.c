@@ -133,6 +133,101 @@ int64_t linux_wait_signal(uint64_t address, uint64_t size) {
     return LINUX_INTERRUPTED;
 }
 
+int64_t linux_block_for_call(uint64_t address, uint64_t size) {
+    struct Task* task = tasks_current();
+    uint64_t signals;
+
+    if (address == 0) {
+        return 0;
+    }
+    if (size != sizeof(signals)) {
+        return LINUX_BAD_VALUE;
+    }
+    if (!user_memory_check(address, size, false)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    memcpy(&signals, (const void*) address, size);
+    program()->has_old_blocked = true;
+    program()->old_blocked = task->signals_blocked;
+    task->signals_blocked = signals & ~NEVER_BLOCKED;
+    return 0;
+}
+
+int64_t linux_unblock_after_call(int64_t result) {
+    // if a signal ended it, the old ones come back after its function
+    if (program()->has_old_blocked && result != LINUX_INTERRUPTED) {
+        program()->has_old_blocked = false;
+        tasks_current()->signals_blocked = program()->old_blocked;
+    }
+    return result;
+}
+
+// ---- Alarms ----
+
+struct Timer { // in seconds and millionths
+    int64_t every[2];
+    int64_t left[2];
+};
+
+static uint64_t get_alarm_left() {
+    const struct Task* task = tasks_current();
+
+    // never 0 if there is one
+    return task->alarm_at == 0 ? 0 : task->alarm_at > timer_ms() ? task->alarm_at - timer_ms() : 1;
+}
+
+int64_t linux_set_alarm(uint32_t seconds) {
+    uint64_t left = get_alarm_left();
+
+    tasks_current()->alarm_at = seconds != 0 ? timer_ms() + seconds * 1000ull : 0;
+    tasks_current()->alarm_every = 0;
+    return (left + 999) / 1000;
+}
+
+int64_t linux_get_timer(int which, uint64_t address) {
+    uint64_t left = get_alarm_left();
+    uint64_t every = tasks_current()->alarm_every;
+    struct Timer timer = { { every / 1000, every % 1000 * 1000 }, { left / 1000, left % 1000 * 1000 } };
+
+    if (which != 0) {
+        return LINUX_BAD_VALUE; // those that count how long the program calculates
+    }
+    if (!user_memory_check(address, sizeof(timer), true)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    memcpy((void*) address, &timer, sizeof(timer));
+    return 0;
+}
+
+static bool read_timer_value(const int64_t value[2], uint64_t* ms) {
+    *ms = (value[0] < UINT32_MAX ? (uint64_t) value[0] : UINT32_MAX) * 1000 + (value[1] + 999) / 1000;
+    return value[0] >= 0 && value[1] >= 0 && value[1] <= 999999;
+}
+
+int64_t linux_set_timer(int which, uint64_t address, uint64_t old) {
+    struct Timer timer = { 0 };
+    uint64_t every, left;
+
+    if (which != 0) {
+        return LINUX_BAD_VALUE;
+    }
+    if (address != 0) {
+        if (!user_memory_check(address, sizeof(timer), false)) {
+            return LINUX_BAD_ADDRESS;
+        }
+        memcpy(&timer, (const void*) address, sizeof(timer));
+    }
+    if (!read_timer_value(timer.every, &every) || !read_timer_value(timer.left, &left)) {
+        return LINUX_BAD_VALUE;
+    }
+    int64_t result = old != 0 ? linux_get_timer(which, old) : 0;
+    if (result == 0) {
+        tasks_current()->alarm_at = left != 0 ? timer_ms() + left : 0;
+        tasks_current()->alarm_every = every;
+    }
+    return result;
+}
+
 // ---- Sending ----
 
 // The program gave up.
@@ -245,8 +340,9 @@ static bool make_frame(struct CpuState* state, int signal, uint64_t blocked) {
 }
 
 static bool is_repeated(int64_t call) {
-    // read, write, readv, writev, wait4, futex
-    return call == 0 || call == 1 || call == 19 || call == 20 || call == 61 || call == 202;
+    // read, write, readv, writev, wait4, futex, and those of sockets
+    return call == 0 || call == 1 || call == 19 || call == 20 || call == 61 || call == 202
+        || (call >= 42 && call <= 47) || call == 288;
 }
 
 void linux_run_signals(struct CpuState* state, int64_t call) {

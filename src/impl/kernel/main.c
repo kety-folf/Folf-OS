@@ -12,7 +12,6 @@
 #include "layout.h"
 #include "login.h"
 #include "net.h"
-#include "net_user.h"
 #include "pages.h"
 #include "paging.h"
 #include "permissions.h"
@@ -89,7 +88,7 @@ static void run_installed() {
 
 // Things to do while waiting for keys
 static void idle() {
-    net_idle(); // answer the network
+    net_poll(); // answer the network
     shell_idle();
 }
 

@@ -15,7 +15,7 @@
 #include "permissions.h"
 #include "print.h"
 #include "processors.h"
-#include "net_user.h"
+#include "net.h"
 #include "streams.h"
 #include "string.h"
 #include "tasks.h"
@@ -493,6 +493,7 @@ enum ProgramResult program_replace(const struct ProgramPlan* plan, const char** 
     task->heap_end = next->heap_end;
     task->wants_control_keys = next->wants_control_keys;
     task->wants_all_keys = false;
+    task->wants_stop_keys = false;
     task->thread_pointer = 0;
     user_mode_set_thread_pointer(0);
     program_set_name(task, plan->words[0]);
@@ -628,7 +629,7 @@ void program_wait(struct Task* task) {
             program_print_background(task);
             return;
         }
-        net_idle();
+        net_poll();
         timer_rest();
     }
 

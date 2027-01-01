@@ -345,8 +345,12 @@ bool tasks_is_foreground() {
 }
 
 bool tasks_is_interrupted() {
-    const struct Task* task = tasks_current();
+    struct Task* task = tasks_current();
 
+    if (task->alarm_at != 0 && timer_ms() >= task->alarm_at) {
+        task->alarm_at = task->alarm_every != 0 ? timer_ms() + task->alarm_every : 0;
+        tasks_interrupt(task, SIGNAL_ALARM);
+    }
     return task->is_stop_wanted || (task->signals_waiting & ~task->signals_blocked) != 0;
 }
 

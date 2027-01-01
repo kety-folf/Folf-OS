@@ -6,7 +6,7 @@
 #include "graphics.h"
 #include "keyboard.h"
 #include "mouse.h"
-#include "net_user.h"
+#include "net.h"
 #include "permissions.h"
 #include "print.h"
 #include "program.h"
@@ -705,6 +705,9 @@ static void place_window(struct Window* window) {
         window->is_resized = true;
         console_resize(window->console, limit(place.width / FONT_WIDTH, MIN_COLUMNS, CONSOLE_MAX_COLUMNS),
             limit(place.height / FONT_HEIGHT, MIN_ROWS, CONSOLE_MAX_ROWS));
+        if (window->console->foreground != NULL) {
+            tasks_interrupt_group(window->console->foreground, SIGNAL_WINDOW); // Linux programs draw it again
+        }
         update_text(window, false); // or the old rows and columns would be drawn
     }
     add_damage(window_area(window));
@@ -1316,7 +1319,7 @@ static void run() {
     while (!is_end_wanted) {
         uint64_t now = timer_ms();
 
-        net_idle();
+        net_poll();
         collect_ended();
         collect_background();
         while ((key = keyboard_next_desktop_key()) != 0) {

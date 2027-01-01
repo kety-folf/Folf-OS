@@ -1,9 +1,11 @@
 #include "linux_calls.h"
 #include "memory.h"
+#include "net.h"
 #include "open_files.h"
 #include "permissions.h"
 #include "random.h"
 #include "shared_files.h"
+#include "sockets.h"
 #include "streams.h"
 #include "string.h"
 #include "user_memory.h"
@@ -18,7 +20,7 @@
 #define FLAG_APPEND 02000
 #define FLAG_FOLDER 0200000
 #define FLAG_CLOSE_ON_START 02000000
-#define FLAG_DONT_WAIT 04000 // only for pipes
+#define FLAG_DONT_WAIT 04000 // only for pipes and sockets
 #define FLAGS_THAT_CHANGE (FLAG_APPEND | FLAG_DONT_WAIT)
 
 #define MAX_LIST 1024
@@ -37,6 +39,11 @@ bool linux_can_read(const struct LinuxFile* file) {
 
 bool linux_can_write(const struct LinuxFile* file) {
     return (file->flags & FLAG_ACCESS) != FLAG_READ_ONLY;
+}
+
+// Something that comes from another program or computer, so it has no positions
+static bool is_flow(const struct LinuxFile* file) {
+    return file->kind == LINUX_PIPE || file->kind == LINUX_SOCKET;
 }
 
 // ---- Opening and closing ----
@@ -141,9 +148,47 @@ static struct LinuxFile* make_file(enum LinuxFileKind kind, int flags) {
     return file;
 }
 
+static void write_address(uint32_t address, char* text) {
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        uint32_t part = address >> shift & 0xFF;
+
+        if (part >= 100) {
+            *text++ = '0' + part / 100;
+        }
+        if (part >= 10) {
+            *text++ = '0' + part / 10 % 10;
+        }
+        *text++ = '0' + part % 10;
+        *text++ = shift > 0 ? '.' : '\n';
+    }
+    *text = '\0';
+}
+
+// Linux programs look in two files to find other computers by name. If the user hasn't
+// made those, they get what Folf-OS knows itself.
+static bool make_text(const char* name, char text[LINUX_TEXT_SIZE]) {
+    static const char hosts[] = "127.0.0.1 localhost\n";
+    static const char server[] = "nameserver ";
+
+    if (strcmp(name, "/etc/hosts") == 0) {
+        memcpy(text, hosts, sizeof(hosts));
+        return true;
+    }
+    if (strcmp(name, "/etc/resolv.conf") != 0) {
+        return false;
+    }
+    socket_prepare(); // or we don't know it yet
+    if (net_settings.name_server == 0) {
+        return false;
+    }
+    memcpy(text, server, sizeof(server));
+    write_address(net_settings.name_server, text + sizeof(server) - 1);
+    return true;
+}
+
 int64_t linux_open(int folder, uint64_t path, int flags) {
     struct Location location;
-    char start[16];
+    char start[17];
     int number = find_number(0);
 
     if (number < 0) {
@@ -159,6 +204,10 @@ int64_t linux_open(int folder, uint64_t path, int flags) {
         int64_t result = linux_find_path(folder, path, &location);
         if (result == 0) {
             result = open_location(file, &location);
+        }
+        if (result == LINUX_NOT_FOUND && !linux_can_write(file) && user_memory_copy_text(path, start, sizeof(start)) && make_text(start, file->text)) {
+            file->kind = LINUX_TEXT;
+            result = 0;
         }
         if (result < 0) {
             memory_free(file);
@@ -209,10 +258,26 @@ int64_t linux_make_pipe(uint64_t address, int flags) {
     return 0;
 }
 
+int64_t linux_add_socket(struct Socket* socket, int flags) {
+    int number = find_number(0);
+    struct LinuxFile* file = number < 0 ? NULL : make_file(LINUX_SOCKET, flags);
+
+    if (file != NULL) {
+        file->stream = stream_make_socket(socket);
+    }
+    if (file == NULL || file->stream == NULL) {
+        memory_free(file);
+        socket_close(socket);
+        return number < 0 ? number : LINUX_NO_MEMORY;
+    }
+    set_number(number, file);
+    return number;
+}
+
 // What the command line gave a program, as an open file.
 static struct LinuxFile* make_first(struct Stream* stream, int flags) {
     enum LinuxFileKind kind = stream == NULL ? LINUX_TERMINAL : stream->kind == STREAM_FILE ? LINUX_FILE
-        : stream->kind == STREAM_NOTHING ? LINUX_NULL : LINUX_PIPE;
+        : stream->kind == STREAM_NOTHING ? LINUX_NULL : stream->kind == STREAM_SOCKET ? LINUX_SOCKET : LINUX_PIPE;
     struct LinuxFile* file = make_file(kind, stream != NULL && stream->is_adding ? flags | FLAG_APPEND : flags);
 
     if (file != NULL && stream != NULL) {
@@ -391,8 +456,20 @@ static int64_t write_file(struct LinuxFile* file, uint64_t position, const uint8
     return total;
 }
 
+static int64_t read_text(const struct LinuxFile* file, uint64_t position, uint8_t* data, uint64_t size) {
+    uint64_t length = strlen(file->text);
+    uint64_t left = position < length ? length - position : 0;
+
+    size = size < left ? size : left;
+    memcpy(data, file->text + length - left, size);
+    return size;
+}
+
 static int64_t read_device(struct LinuxFile* file, uint8_t* data, uint64_t size) {
     if (file->kind == LINUX_TERMINAL) {
+        if ((file->flags & FLAG_DONT_WAIT) && !linux_terminal_has_keys()) {
+            return LINUX_TRY_AGAIN;
+        }
         return linux_terminal_read(data, size);
     }
     if (file->kind == LINUX_NULL) {
@@ -408,12 +485,37 @@ static int64_t read_device(struct LinuxFile* file, uint8_t* data, uint64_t size)
     return length;
 }
 
-static int64_t get_pipe_result(int64_t result) {
+static int64_t get_net_result(enum NetResult result) {
     switch (result) {
+        case NET_REFUSED: return LINUX_REFUSED;
+        case NET_CLOSED: return LINUX_CUT;
+        case NET_TIMEOUT: return LINUX_TIME_IS_UP;
+        case NET_UNREACHABLE: return LINUX_UNREACHABLE;
+        default: return LINUX_NO_NETWORK;
+    }
+}
+
+int64_t linux_stream_result(int64_t result, bool has_signal) {
+    if (result <= SOCKET_NET_PROBLEM) {
+        return get_net_result(SOCKET_NET_PROBLEM - result);
+    }
+    switch (result) {
+        case SOCKET_NO_MEMORY: return LINUX_NO_MEMORY;
+        case SOCKET_NAME_TAKEN: return LINUX_NAME_TAKEN;
+        case SOCKET_NOT_CONNECTED: return LINUX_NOT_CONNECTED;
+        case SOCKET_IS_CONNECTED: return LINUX_IS_CONNECTED;
+        case SOCKET_WRONG_KIND: return LINUX_NOT_SUPPORTED;
+        case SOCKET_BAD_ADDRESS: return LINUX_NOT_OUR_ADDRESS;
+        case SOCKET_NOBODY: return LINUX_NOT_FOUND;
+        case SOCKET_TOO_LONG: return LINUX_TOO_LONG_MESSAGE;
+        case SOCKET_BUSY: return LINUX_IS_CONNECTING;
+        case SOCKET_STARTED: return LINUX_STARTED;
         case STREAM_MUST_WAIT: return LINUX_TRY_AGAIN;
         case STREAM_INTERRUPTED: return LINUX_INTERRUPTED;
         case STREAM_NO_READER:
-            tasks_interrupt(tasks_current(), SIGNAL_PIPE); // most programs end now
+            if (has_signal) {
+                tasks_interrupt(tasks_current(), SIGNAL_PIPE); // most programs end now
+            }
             return LINUX_NO_READER;
         default: return result;
     }
@@ -435,19 +537,23 @@ static int64_t read_any(uint64_t number, uint64_t address, uint64_t size, const 
     if (size == 0) {
         return 0;
     }
-    if (position != NULL && (file->kind == LINUX_TERMINAL || file->kind == LINUX_PIPE)) {
+    if (position != NULL && (file->kind == LINUX_TERMINAL || is_flow(file))) {
         return LINUX_CANT_SEEK;
     }
-    if (file->kind == LINUX_PIPE) {
-        return get_pipe_result(stream_read(file->stream, (uint8_t*) address, size, !(file->flags & FLAG_DONT_WAIT)));
+    if (is_flow(file)) {
+        int64_t result = stream_read(file->stream, (uint8_t*) address, size, !(file->flags & FLAG_DONT_WAIT));
+        // for a socket that was never connected
+        return result == SOCKET_WRONG_KIND ? LINUX_BAD_VALUE : linux_stream_result(result, true);
     }
-    if (file->kind != LINUX_FILE) {
+    if (file->kind != LINUX_FILE && file->kind != LINUX_TEXT) {
         return read_device(file, (uint8_t*) address, size);
     }
 
-    int64_t result = read_file(file, position != NULL ? *position : file->stream->position, (uint8_t*) address, size);
+    uint64_t* current = file->kind == LINUX_FILE ? &file->stream->position : &file->position;
+    uint64_t start = position != NULL ? *position : *current;
+    int64_t result = file->kind == LINUX_FILE ? read_file(file, start, (uint8_t*) address, size) : read_text(file, start, (uint8_t*) address, size);
     if (position == NULL && result > 0) {
-        file->stream->position += result;
+        *current += result;
     }
     return result;
 }
@@ -461,14 +567,14 @@ static int64_t write_any(uint64_t number, uint64_t address, uint64_t size, const
     if (!user_memory_check(address, size, false)) {
         return LINUX_BAD_ADDRESS;
     }
-    if (position != NULL && (file->kind == LINUX_TERMINAL || file->kind == LINUX_PIPE)) {
+    if (position != NULL && (file->kind == LINUX_TERMINAL || is_flow(file))) {
         return LINUX_CANT_SEEK;
     }
     if (file->kind == LINUX_TERMINAL) {
         return linux_terminal_write((const uint8_t*) address, size);
     }
-    if (file->kind == LINUX_PIPE) {
-        return get_pipe_result(stream_write(file->stream, (const uint8_t*) address, size, !(file->flags & FLAG_DONT_WAIT)));
+    if (is_flow(file)) {
+        return linux_stream_result(stream_write(file->stream, (const uint8_t*) address, size, !(file->flags & FLAG_DONT_WAIT)), true);
     }
     if (file->kind != LINUX_FILE) {
         return size; // thrown away
@@ -551,14 +657,14 @@ int64_t linux_seek(uint64_t number, int64_t offset, int from) {
     if (file == NULL) {
         return LINUX_BAD_FILE;
     }
-    if (file->kind == LINUX_TERMINAL || file->kind == LINUX_PIPE) {
+    if (file->kind == LINUX_TERMINAL || is_flow(file)) {
         return LINUX_CANT_SEEK;
     }
     uint64_t* position = file->kind == LINUX_FILE ? &file->stream->position : &file->position;
     switch (from) {
         case 0: start = 0; break;
         case 1: start = *position; break;
-        case 2: start = file->kind == LINUX_FILE ? shared_file_size(file->file) : 0; break;
+        case 2: start = file->kind == LINUX_FILE ? shared_file_size(file->file) : file->kind == LINUX_TEXT ? strlen(file->text) : 0; break;
         default: return LINUX_BAD_VALUE;
     }
 
@@ -656,6 +762,7 @@ int64_t linux_file_settings(uint64_t number, int command, uint64_t value) {
 }
 
 #define GET_WAITING 0x541B
+#define SET_DONT_WAIT 0x5421
 
 int64_t linux_device_settings(uint64_t number, uint64_t command, uint64_t address) {
     struct LinuxFile* file = linux_get_file(number);
@@ -663,7 +770,14 @@ int64_t linux_device_settings(uint64_t number, uint64_t command, uint64_t addres
     if (file == NULL) {
         return LINUX_BAD_FILE;
     }
-    if (file->kind == LINUX_PIPE && command == GET_WAITING) {
+    if (command == SET_DONT_WAIT) {
+        if (!user_memory_check(address, sizeof(uint32_t), false)) {
+            return LINUX_BAD_ADDRESS;
+        }
+        file->flags = *(const uint32_t*) address != 0 ? file->flags | FLAG_DONT_WAIT : file->flags & ~FLAG_DONT_WAIT;
+        return 0;
+    }
+    if (is_flow(file) && command == GET_WAITING) {
         if (!user_memory_check(address, sizeof(uint32_t), true)) {
             return LINUX_BAD_ADDRESS;
         }

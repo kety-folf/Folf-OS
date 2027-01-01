@@ -2,7 +2,9 @@
 #include "cpu_state.h"
 #include "processors.h"
 #include "program.h"
+#include "string.h"
 #include "tasks.h"
+#include "user_memory.h"
 
 #include <stddef.h>
 
@@ -31,13 +33,32 @@ enum LinuxCall {
     CALL_writev = 20,
     CALL_access = 21,
     CALL_pipe = 22,
+    CALL_select = 23,
     CALL_sched_yield = 24,
     CALL_mincore = 27,
     CALL_dup = 32,
     CALL_dup2 = 33,
     CALL_pause = 34,
+    CALL_getitimer = 36,
+    CALL_alarm = 37,
+    CALL_setitimer = 38,
     CALL_nanosleep = 35,
     CALL_getpid = 39,
+    CALL_socket = 41,
+    CALL_connect = 42,
+    CALL_accept = 43,
+    CALL_sendto = 44,
+    CALL_recvfrom = 45,
+    CALL_sendmsg = 46,
+    CALL_recvmsg = 47,
+    CALL_shutdown = 48,
+    CALL_bind = 49,
+    CALL_listen = 50,
+    CALL_getsockname = 51,
+    CALL_getpeername = 52,
+    CALL_socketpair = 53,
+    CALL_setsockopt = 54,
+    CALL_getsockopt = 55,
     CALL_clone = 56,
     CALL_fork = 57,
     CALL_vfork = 58,
@@ -76,6 +97,8 @@ enum LinuxCall {
     CALL_getpgrp = 111,
     CALL_setsid = 112,
     CALL_getpgid = 121,
+    CALL_setfsuid = 122,
+    CALL_setfsgid = 123,
     CALL_getsid = 124,
     CALL_rt_sigsuspend = 130,
     CALL_sigaltstack = 131,
@@ -90,6 +113,7 @@ enum LinuxCall {
     CALL_set_tid_address = 218,
     CALL_fadvise64 = 221,
     CALL_clock_gettime = 228,
+    CALL_clock_getres = 229,
     CALL_clock_nanosleep = 230,
     CALL_exit_group = 231,
     CALL_tgkill = 234,
@@ -100,12 +124,16 @@ enum LinuxCall {
     CALL_renameat = 264,
     CALL_readlinkat = 267,
     CALL_fchmodat = 268,
+    CALL_utimensat = 280,
     CALL_faccessat = 269,
+    CALL_pselect6 = 270,
     CALL_ppoll = 271,
     CALL_set_robust_list = 273,
+    CALL_accept4 = 288,
     CALL_dup3 = 292,
     CALL_pipe2 = 293,
     CALL_prlimit64 = 302,
+    CALL_sendmmsg = 307,
     CALL_renameat2 = 316,
     CALL_getrandom = 318,
     CALL_faccessat2 = 439,
@@ -116,6 +144,26 @@ enum LinuxCall {
 #define CLOSE_ON_START 02000000 // O_CLOEXEC
 #define REMOVE_FOLDER 0x200 // AT_REMOVEDIR
 #define NEW_FILE_LIMITS 022
+
+// These two can block other signals while they wait.
+static int64_t wait_time(uint64_t address, uint64_t count, uint64_t time, uint64_t signals, uint64_t size) {
+    int64_t problem = linux_block_for_call(signals, size);
+
+    return problem != 0 ? problem : linux_unblock_after_call(linux_wait_time(address, count, time));
+}
+
+static int64_t select_time(int count, const uint64_t sets[3], uint64_t time, uint64_t signals_address) {
+    uint64_t signals[2] = { 0 }; // their address and size
+
+    if (signals_address != 0) {
+        if (!user_memory_check(signals_address, sizeof(signals), false)) {
+            return LINUX_BAD_ADDRESS;
+        }
+        memcpy(signals, (const void*) signals_address, sizeof(signals));
+    }
+    int64_t problem = linux_block_for_call(signals[0], signals[1]);
+    return problem != 0 ? problem : linux_unblock_after_call(linux_select(count, sets, time, false));
+}
 
 static int64_t get_number() {
     return tasks_number(tasks_current());
@@ -149,7 +197,28 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_pipe: return linux_make_pipe(a, 0);
         case CALL_pipe2: return linux_make_pipe(a, b);
         case CALL_poll: return linux_wait(a, b, (int) c);
-        case CALL_ppoll: return linux_wait_time(a, b, c);
+        case CALL_ppoll: return wait_time(a, b, c, d, e);
+        case CALL_select: return linux_select(a, &values[1], e, true);
+        case CALL_pselect6: return select_time(a, &values[1], e, f);
+
+        // sockets
+        case CALL_socket: return linux_make_socket(a, b, c);
+        case CALL_socketpair: return linux_make_socket_pair(a, b, c, d);
+        case CALL_bind: return linux_name_socket(a, b, (uint32_t) c);
+        case CALL_listen: return linux_listen(a, b);
+        case CALL_accept: return linux_accept(a, b, c, 0);
+        case CALL_accept4: return linux_accept(a, b, c, d);
+        case CALL_connect: return linux_connect(a, b, (uint32_t) c);
+        case CALL_shutdown: return linux_end_socket(a, b);
+        case CALL_getsockname: return linux_get_socket_address(a, b, c, false);
+        case CALL_getpeername: return linux_get_socket_address(a, b, c, true);
+        case CALL_sendto: return linux_send(a, b, c, d, e, (uint32_t) f);
+        case CALL_recvfrom: return linux_receive(a, b, c, d, e, f);
+        case CALL_sendmsg: return linux_send_message(a, b, c);
+        case CALL_sendmmsg: return linux_send_messages(a, b, (uint32_t) c, d);
+        case CALL_recvmsg: return linux_receive_message(a, b, c);
+        case CALL_setsockopt: return linux_set_socket(a, b, c, d, (uint32_t) e);
+        case CALL_getsockopt: return linux_get_socket(a, b, c, d, e);
 
         // names and folders
         case CALL_stat:
@@ -161,10 +230,13 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_faccessat2: return linux_check_access(a, b, c);
         case CALL_readlink: return linux_read_link(HERE, a);
         case CALL_readlinkat: return linux_read_link(a, b);
-        case CALL_chmod: return linux_set_access(HERE, a);
-        case CALL_fchmodat: return linux_set_access(a, b);
+        case CALL_chmod: return linux_set_access(HERE, a, b);
+        case CALL_fchmodat: return linux_set_access(a, b, c);
+        case CALL_fchmod: return linux_set_open_access(a, b);
+        case CALL_utimensat: // files have no times
+            return b != 0 ? linux_check_access(a, b, 2) : linux_get_file(a) != NULL ? 0 : LINUX_BAD_FILE;
         case CALL_fadvise64: // only advice
-        case CALL_fchmod: return linux_get_file(a) != NULL ? 0 : LINUX_BAD_FILE;
+            return linux_get_file(a) != NULL ? 0 : LINUX_BAD_FILE;
         case CALL_getdents64: return linux_list_folder(a, b, c);
         case CALL_mkdir: return linux_make_folder(HERE, a);
         case CALL_mkdirat: return linux_make_folder(a, b);
@@ -187,6 +259,7 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
 
         // time and other information
         case CALL_clock_gettime: return linux_get_time(a, b);
+        case CALL_clock_getres: return linux_get_clock_step(a, b);
         case CALL_gettimeofday: return linux_get_time_of_day(a);
         case CALL_time: return linux_get_seconds(a);
         case CALL_times: return linux_get_times(a);
@@ -200,7 +273,9 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_getuid:
         case CALL_getgid:
         case CALL_geteuid:
-        case CALL_getegid: return linux_get_user();
+        case CALL_getegid:
+        case CALL_setfsuid: // these two give the old one, and never a problem
+        case CALL_setfsgid: return linux_get_user();
 
         // the program itself
         case CALL_exit:
@@ -214,6 +289,9 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_rt_sigprocmask: return linux_block_signals(a, b, c, d);
         case CALL_rt_sigsuspend: return linux_wait_signal(a, b);
         case CALL_pause: return linux_wait_signal(0, 0);
+        case CALL_alarm: return linux_set_alarm(a);
+        case CALL_setitimer: return linux_set_timer(a, b, c);
+        case CALL_getitimer: return linux_get_timer(a, b);
         case CALL_rt_sigreturn: return linux_end_signal(tasks_current()->linux_program->state);
         case CALL_kill:
         case CALL_tkill: return linux_send_signal((int) a, b);

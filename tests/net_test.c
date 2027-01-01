@@ -6,6 +6,7 @@
 #include "string.h"
 #include "tcp.h"
 #include "timer.h"
+#include "memory.h"
 
 #include <sanitizer/asan_interface.h>
 #include <stdio.h>
@@ -37,6 +38,8 @@ static const uint8_t everyone[6] = { 255, 255, 255, 255, 255, 255 };
 static uint64_t now = 0;
 void random_bytes(uint8_t* data, size_t size) { while (size--) *data++ = rand(); }
 uint64_t timer_ms() { return now; }
+void* memory_alloc(size_t size) { return calloc(1, size); }
+void memory_free(void* memory) { free(memory); }
 static void web_tick();
 void timer_rest() { now++; web_tick(); }
 

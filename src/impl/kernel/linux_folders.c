@@ -13,6 +13,7 @@
 #define TYPE_FILE 0100000
 #define TYPE_DEVICE 0020000
 #define TYPE_PIPE 0010000
+#define TYPE_SOCKET 0140000
 #define EVERYONE_READ 0555
 #define OWNER_WRITE 0200
 
@@ -81,6 +82,7 @@ bool linux_find_system(const char* path, struct Location* location) {
     // the longer ones first
     static const char* const folders[][2] = {
         { "/usr/lib/x86_64-linux-gnu", "/lib" }, { "/lib/x86_64-linux-gnu", "/lib" }, { "/usr/lib64", "/lib" }, { "/lib64", "/lib" }, { "/lib", "/lib" },
+        { "/usr/share/terminfo", "/lib/terminfo" },
         { "/usr/local/bin", "/programs" }, { "/usr/bin", "/programs" }, { "/bin", "/programs" },
     };
 
@@ -175,8 +177,12 @@ static int64_t give_info(uint64_t address, enum LinuxFileKind kind, const struct
     info.user = linux_get_user();
     info.group = info.user;
     if (entry == NULL) {
-        info.mode = kind == LINUX_PIPE ? TYPE_PIPE | 0600 : TYPE_DEVICE | 0666;
-        info.device_type = kind == LINUX_PIPE ? 0 : get_device_type(kind);
+        bool is_device = kind != LINUX_PIPE && kind != LINUX_SOCKET && kind != LINUX_TEXT;
+
+        info.mode = kind == LINUX_PIPE ? TYPE_PIPE | 0600 : kind == LINUX_SOCKET ? TYPE_SOCKET | 0777
+            : kind == LINUX_TEXT ? TYPE_FILE | EVERYONE_READ : TYPE_DEVICE | 0666;
+        info.device_type = is_device ? get_device_type(kind) : 0;
+        info.size = size;
         info.number = kind;
     } else {
         info.device = drive - drives_get(0) + 1;
@@ -214,6 +220,12 @@ int64_t linux_get_info(int folder, uint64_t path, uint64_t address, int flags) {
         result = find_entry(&location, &entry);
     }
     if (result != 0) {
+        struct SocketAddress name;
+        char text[SOCKET_NAME_SIZE + 1];
+        if (user_memory_copy_text(path, text, sizeof(text)) && linux_find_socket_name(text, &name) && socket_has_name(name.name, name.name_length)) {
+            return give_info(address, LINUX_SOCKET, NULL, NULL, 0);
+        }
+
         // the devices only exist by name
         int64_t number = linux_open(folder, path, 0);
         if (number < 0) {
@@ -249,7 +261,7 @@ int64_t linux_get_open_info(uint64_t number, uint64_t address) {
         int64_t result = find_entry(&file->folder, &entry);
         return result == 0 ? give_info(address, file->kind, file->folder.drive, &entry, 0) : result;
     }
-    return give_info(address, file->kind, NULL, NULL, 0);
+    return give_info(address, file->kind, NULL, NULL, file->kind == LINUX_TEXT ? strlen(file->text) : 0);
 }
 
 int64_t linux_check_access(int folder, uint64_t path, int access) {
@@ -271,8 +283,38 @@ int64_t linux_check_access(int folder, uint64_t path, int access) {
 // Positions in a folder: 0 is ".", 1 is "..", and then the entries on the disk.
 #define NUM_DOTS 2
 
-int64_t linux_set_access(int folder, uint64_t path) {
-    return linux_check_access(folder, path, 2); // may it be changed?
+// The disk only knows if a file can be changed, and not by whom. Folders have no such
+// label, so nothing happens there.
+int64_t linux_set_access(int folder, uint64_t path, uint32_t mode) {
+    struct Location location;
+    struct FatEntry entry;
+    int64_t result = linux_find_path(folder, path, &location);
+
+    if (result == 0) {
+        result = find_entry(&location, &entry);
+    }
+    if (result == 0) {
+        result = linux_problem(permissions_check(&location, ACCESS_WRITE));
+    }
+    if (result == 0 && !entry.is_folder && entry.is_read_only != !(mode & OWNER_WRITE)) {
+        result = linux_problem(shared_files_set_read_only(location.drive, &entry, !(mode & OWNER_WRITE)));
+    }
+    return result;
+}
+
+int64_t linux_set_open_access(uint64_t number, uint32_t mode) {
+    struct LinuxFile* file = linux_get_file(number);
+
+    if (file == NULL) {
+        return LINUX_BAD_FILE;
+    }
+    if (file->kind != LINUX_FILE || shared_file_entry(file->file)->is_read_only == !(mode & OWNER_WRITE)) {
+        return 0;
+    }
+    if ((file->flags & 3) == 0) {
+        return LINUX_NOT_PERMITTED; // only open for reading, so maybe this user can't change it
+    }
+    return linux_problem(shared_file_set_read_only(file->file, !(mode & OWNER_WRITE)));
 }
 
 int64_t linux_read_link(int folder, uint64_t path) {
@@ -352,6 +394,15 @@ int64_t linux_make_folder(int folder, uint64_t path) {
     return result == 0 ? linux_problem(fat_make_folder(&location.drive->volume, location.path)) : result;
 }
 
+// The name of a socket isn't on the disk, but programs remove it like a file.
+static bool forget_socket(uint64_t path) {
+    char text[SOCKET_NAME_SIZE + 1];
+    struct SocketAddress address;
+
+    return user_memory_copy_text(path, text, sizeof(text)) && linux_find_socket_name(text, &address)
+        && socket_forget_name(address.name, address.name_length);
+}
+
 int64_t linux_remove(int folder, uint64_t path, bool is_folder) {
     struct Location location;
     struct FatEntry entry;
@@ -359,6 +410,9 @@ int64_t linux_remove(int folder, uint64_t path, bool is_folder) {
 
     if (result == 0) {
         result = find_entry(&location, &entry);
+    }
+    if (result == LINUX_NOT_FOUND && !is_folder && forget_socket(path)) {
+        return 0;
     }
     if (result == 0) {
         result = linux_problem(permissions_check(&location, ACCESS_WRITE));

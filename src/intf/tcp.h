@@ -6,7 +6,8 @@
 #include <stdint.h>
 
 // TCP: a connection that delivers everything, in order, even if the network
-// loses packets. One connection at a time, always started by us.
+// loses packets. This is the simple way: one connection at a time, always started
+// by us, and these functions wait. See connections.h for more.
 
 // Call net_connect() first. Always end with tcp_close, even after a problem.
 enum NetResult tcp_connect(uint32_t address, uint16_t port);
@@ -19,6 +20,3 @@ enum NetResult tcp_send(const uint8_t* data, uint32_t length);
 enum NetResult tcp_receive(uint64_t until, uint8_t* data, uint32_t size, uint32_t* length);
 
 void tcp_close();
-
-// Only for net.c: deal with a packet whose checksum is right.
-void tcp_packet(uint32_t from, const uint8_t* packet, uint32_t length);

@@ -248,6 +248,22 @@ bool shared_files_is_used(const struct Drive* drive, const struct FatEntry* entr
     return find(drive, entry) != NULL;
 }
 
+enum FatResult shared_file_set_read_only(struct SharedFile* file, bool is_read_only) {
+    // the place of a removed file could belong to another one now
+    enum FatResult result = file->is_removed ? FAT_OK : fat_set_read_only(&file->drive->volume, &file->entry, is_read_only);
+
+    if (result == FAT_OK) {
+        file->entry.is_read_only = is_read_only;
+    }
+    return result;
+}
+
+enum FatResult shared_files_set_read_only(struct Drive* drive, const struct FatEntry* entry, bool is_read_only) {
+    struct SharedFile* file = find(drive, entry);
+
+    return file != NULL ? shared_file_set_read_only(file, is_read_only) : fat_set_read_only(&drive->volume, entry, is_read_only);
+}
+
 enum FatResult shared_files_remove(struct Drive* drive, const struct FatEntry* entry) {
     struct SharedFile* file = find(drive, entry);
 

@@ -19,8 +19,15 @@
 #define PROBLEM_NO_READER -59
 #define PROBLEM_NO_PROGRAM -60
 #define PROBLEM_CANT_START -61
+#define PROBLEM_NAME_TAKEN -62
+#define PROBLEM_NOBODY -63
+#define PROBLEM_NOT_CONNECTED -64
+#define PROBLEM_NET -100 // minus what is wrong, from net.h
 
 const char* problem_text(int64_t problem);
+
+// Turn a result from streams.h or sockets.h into one of these.
+int64_t problem_from_stream(int64_t result);
 
 // Call before a program starts. False if there is no memory left.
 bool open_files_init(struct Task* task);
@@ -32,8 +39,13 @@ int64_t open_files_create(const char* path);
 // Make a pipe. What is written to one of the two files can be read from the other.
 int64_t open_files_make_pipe(int32_t* reader, int32_t* writer);
 
-// The end of a pipe, or NULL if this number is something else.
+// The end of a pipe or a socket, or NULL if this number is something else.
 struct Stream* open_files_get_pipe(uint64_t number, bool is_writer);
+
+// Get a number for a socket.
+int64_t open_files_add(struct Stream* socket);
+
+bool open_files_is_open(uint64_t number);
 
 // Returns how much was read or written; 0 is the end of the file.
 int64_t open_files_read(uint64_t number, uint8_t* data, uint64_t size);

@@ -17,9 +17,3 @@ bool net_take() {
 void net_release() {
     user = NULL;
 }
-
-void net_idle() {
-    if (user == NULL || user == tasks_current()) {
-        net_poll();
-    }
-}

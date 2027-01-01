@@ -2,20 +2,22 @@
 #include "fat.h"
 #include "location.h"
 #include "memory.h"
+#include "net.h"
 #include "permissions.h"
 #include "shared_files.h"
+#include "sockets.h"
 #include "streams.h"
 #include "string.h"
 #include "tasks.h"
 
-#define MAX_FILES 8
+#define MAX_FILES 16
 
 // The file system works with whole sectors, so each file has one here that is
 // partly used.
 struct OpenFile {
     bool is_open;
     bool is_new;
-    struct Stream* pipe; // if it is the end of one, and nothing below matters
+    struct Stream* pipe; // if it is the end of one, or a socket, and nothing below matters
     struct Location location;
     struct FatEntry entry; // unless it is new
     struct FatFile file;
@@ -40,13 +42,33 @@ const char* problem_text(int64_t problem) {
         case PROBLEM_IN_USE: return "the file is in use";
         case PROBLEM_NO_MEMORY: return "not enough memory";
         case PROBLEM_NO_DESKTOP: return "this only works on the desktop";
-        case PROBLEM_NO_READER: return "nobody reads the other end of the pipe";
+        case PROBLEM_NO_READER: return "nobody reads the other end";
         case PROBLEM_NO_PROGRAM: return "there is no such program";
         case PROBLEM_CANT_START: return "the program couldn't start";
+        case PROBLEM_NAME_TAKEN: return "another program already uses that name or port";
+        case PROBLEM_NOBODY: return "no program has that name";
+        case PROBLEM_NOT_CONNECTED: return "it is not connected";
         case PROBLEM_WEB: return "couldn't get it from the web";
     }
 
+    if (problem <= PROBLEM_NET && problem >= PROBLEM_NET - NET_WAITING) {
+        return net_error(PROBLEM_NET - problem);
+    }
     return problem <= 0 && problem >= -FAT_NOT_ALLOWED ? fat_error(-problem) : "unknown problem";
+}
+
+int64_t problem_from_stream(int64_t result) {
+    if (result <= SOCKET_NET_PROBLEM) {
+        return PROBLEM_NET - (SOCKET_NET_PROBLEM - result);
+    }
+    switch (result) {
+        case STREAM_INTERRUPTED: return 0; // the program ends now
+        case STREAM_NO_READER: return PROBLEM_NO_READER;
+        case SOCKET_NO_MEMORY: return PROBLEM_NO_MEMORY;
+        case SOCKET_NAME_TAKEN: return PROBLEM_NAME_TAKEN;
+        case SOCKET_NOBODY: return PROBLEM_NOBODY;
+        default: return result <= STREAM_NO_READER ? PROBLEM_NOT_CONNECTED : result;
+    }
 }
 
 static struct OpenFile* get_file(uint64_t number, bool is_new) {
@@ -138,9 +160,26 @@ int64_t open_files_make_pipe(int32_t* reader, int32_t* writer) {
 }
 
 struct Stream* open_files_get_pipe(uint64_t number, bool is_writer) {
-    const struct OpenFile* file = get_file(number, is_writer);
+    const struct OpenFile* files = tasks_current()->files;
 
-    return file != NULL ? file->pipe : NULL;
+    if (number >= MAX_FILES || !files[number].is_open || files[number].pipe == NULL) {
+        return NULL;
+    }
+    return files[number].is_new == is_writer || files[number].pipe->kind == STREAM_SOCKET ? files[number].pipe : NULL;
+}
+
+int64_t open_files_add(struct Stream* socket) {
+    int number = find_number(0);
+
+    if (number >= MAX_FILES) {
+        return PROBLEM_TOO_MANY_FILES;
+    }
+    tasks_current()->files[number] = (struct OpenFile) { .is_open = true, .pipe = socket };
+    return number;
+}
+
+bool open_files_is_open(uint64_t number) {
+    return number < MAX_FILES && tasks_current()->files[number].is_open;
 }
 
 int64_t open_files_read(uint64_t number, uint8_t* data, uint64_t size) {

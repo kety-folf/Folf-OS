@@ -6,8 +6,11 @@
 #include <stdint.h>
 
 #define UDP_MAX_DATA 1472
+#define UDP_HEADER_SIZE 8
 #define PROTOCOL_TCP 6
+#define PROTOCOL_UDP 17
 #define IP_BROADCAST 0xFFFFFFFF
+#define NET_THIS_COMPUTER 0x7F000001 // 127.0.0.1
 
 enum NetResult {
     NET_OK,
@@ -24,6 +27,7 @@ enum NetResult {
     NET_CLOSED,
     NET_STOPPED,
     NET_NOT_SECURE,
+    NET_WAITING, // only from net_try_send
 };
 
 // Addresses are numbers: 192.168.1.2 is 0xC0A80102. 0 means not set.
@@ -59,6 +63,12 @@ enum NetResult net_ping(uint32_t address, uint16_t number, uint32_t* time_ms);
 // Send a packet of another protocol. A checksum that also covers the addresses
 // is filled in at checksum_place.
 enum NetResult net_send(uint32_t address, uint8_t protocol, const uint8_t* packet, uint32_t length, uint32_t checksum_place);
+
+// The same without waiting: NET_WAITING means to try again later.
+enum NetResult net_try_send(uint32_t from, uint32_t to, uint8_t protocol, const uint8_t* packet, uint32_t length, uint32_t checksum_place);
+
+// The address that another computer sees when we send something there.
+uint32_t net_our_address(uint32_t address);
 
 // UDP, for one conversation at a time: open a port, send, wait, then close.
 // Only packets from their_port, and from their_address unless it is 0, are

@@ -67,6 +67,16 @@ int64_t linux_get_time(int clock, uint64_t address) {
     return give(address, &time, sizeof(time));
 }
 
+int64_t linux_get_clock_step(int clock, uint64_t address) {
+    struct Time step = { 0, 1000000 };
+    uint64_t ms;
+
+    if (!read_clock(clock, &ms)) {
+        return LINUX_BAD_VALUE;
+    }
+    return address == 0 ? 0 : give(address, &step, sizeof(step));
+}
+
 int64_t linux_get_time_of_day(uint64_t address) {
     struct Time time = { clock_ms() / 1000, clock_ms() % 1000 * 1000 };
 

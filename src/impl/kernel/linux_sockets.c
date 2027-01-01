@@ -1,0 +1,769 @@
+#include "linux_calls.h"
+#include "net.h"
+#include "sockets.h"
+#include "streams.h"
+#include "string.h"
+#include "tasks.h"
+#include "user_memory.h"
+
+#include <stddef.h>
+
+// Sockets, as Linux programs know them. What they do is in sockets.c.
+//
+// There is no IPv6, and programs can't send open files to each other. Programs that could
+// use those normally try without them.
+
+#define FAMILY_NONE 0
+#define FAMILY_LOCAL 1
+#define FAMILY_INTERNET 2
+
+#define TYPE_MASK 0xF // the rest are flags, the same as for files
+#define TYPE_CONNECTION 1
+#define TYPE_PACKETS 2
+#define TYPE_RAW 3
+#define FLAG_BOTH 2 // for reading and writing
+#define FLAG_DONT_WAIT 04000
+#define FLAG_CLOSE_ON_START 02000000
+
+// For sending and receiving
+#define NOW_URGENT 0x1
+#define NOW_PEEK 0x2
+#define NOW_WHOLE_SIZE 0x20
+#define NOW_DONT_WAIT 0x40
+#define NOW_ALL 0x100
+#define NOW_NO_SIGNAL 0x4000
+
+#define MAX_LIST 1024
+#define MAX_PACKETS 1024
+#define LOCAL_START 2 // where the name starts in the address
+#define MAX_ADDRESS 128
+
+struct InternetAddress {
+    uint16_t family;
+    uint8_t port[2]; // the big part first
+    uint8_t address[4];
+    uint8_t unused[8];
+};
+
+struct ListItem {
+    uint64_t address;
+    uint64_t size;
+};
+
+struct Message {
+    uint64_t address;
+    uint32_t address_size;
+    uint64_t list;
+    uint64_t count;
+    uint64_t extra;
+    uint64_t extra_size;
+    int32_t flags;
+};
+
+struct MessageOfMany {
+    struct Message message;
+    uint32_t done;
+};
+
+// Returns what is wrong, or 0.
+static int64_t get_socket(uint64_t number, struct Socket** socket) {
+    const struct LinuxFile* file = linux_get_file(number);
+
+    if (file == NULL) {
+        return LINUX_BAD_FILE;
+    }
+    if (file->stream == NULL || file->stream->kind != STREAM_SOCKET) {
+        return LINUX_NOT_A_SOCKET;
+    }
+    *socket = file->stream->socket;
+    return 0;
+}
+
+static bool can_wait(uint64_t number, int flags) {
+    return !(linux_get_file(number)->flags & FLAG_DONT_WAIT) && !(flags & NOW_DONT_WAIT);
+}
+
+// ---- Addresses ----
+
+// The folder is added to a name without one, and otherwise it must always be written the
+// same way.
+bool linux_find_socket_name(const char* text, struct SocketAddress* address) {
+    const char* folder = text[0] == '/' ? "" : location_current()->path;
+    size_t length = strlen(folder);
+    bool needs_slash = length > 0 && folder[length - 1] != '/';
+    size_t total = length + needs_slash + strlen(text);
+
+    if (total > SOCKET_NAME_SIZE) {
+        return false;
+    }
+    *address = (struct SocketAddress) { .name_length = total };
+    memcpy(address->name, folder, length);
+    if (needs_slash) {
+        address->name[length++] = '/';
+    }
+    memcpy(address->name + length, text, total - length);
+    return true;
+}
+
+static int64_t read_address(uint64_t from, uint64_t size, enum SocketKind kind, struct SocketAddress* address) {
+    uint8_t data[MAX_ADDRESS + 1] = { 0 }; // text in it always ends
+    uint16_t family;
+
+    if (size < sizeof(family) || size > MAX_ADDRESS) {
+        return LINUX_BAD_VALUE;
+    }
+    if (!user_memory_check(from, size, false)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    memcpy(data, (const void*) from, size);
+    memcpy(&family, data, sizeof(family));
+
+    if (kind == SOCKET_LOCAL) {
+        const char* name = (const char*) data + LOCAL_START;
+
+        size -= LOCAL_START;
+        if (family != FAMILY_LOCAL || size == 0 || size > SOCKET_NAME_SIZE) {
+            return LINUX_BAD_VALUE;
+        }
+        if (name[0] != '\0') {
+            return linux_find_socket_name(name, address) ? 0 : LINUX_NAME_TOO_LONG;
+        }
+        *address = (struct SocketAddress) { .name_length = size };
+        memcpy(address->name, name, size);
+        return 0;
+    }
+
+    const struct InternetAddress* internet = (const struct InternetAddress*) data;
+    if (family != FAMILY_INTERNET) {
+        return LINUX_WRONG_FAMILY;
+    }
+    if (size < sizeof(*internet)) {
+        return LINUX_BAD_VALUE;
+    }
+    *address = (struct SocketAddress) { .port = internet->port[0] << 8 | internet->port[1] };
+    for (int i = 0; i < 4; i++) {
+        address->address = address->address << 8 | internet->address[i];
+    }
+    return 0;
+}
+
+// Give as much of an address as fits. Returns its whole size, or a problem.
+static int64_t write_address(uint64_t to, uint32_t room, enum SocketKind kind, const struct SocketAddress* address) {
+    uint8_t data[MAX_ADDRESS] = { 0 };
+    uint16_t family = kind == SOCKET_LOCAL ? FAMILY_LOCAL : FAMILY_INTERNET;
+    uint32_t size;
+
+    if (kind == SOCKET_LOCAL) {
+        size = LOCAL_START + address->name_length + (address->name_length > 0 && address->name[0] != '\0' ? 1 : 0);
+        memcpy(data + LOCAL_START, address->name, address->name_length);
+    } else {
+        struct InternetAddress internet = { .port = { address->port >> 8, address->port & 0xFF } };
+
+        for (int i = 0; i < 4; i++) {
+            internet.address[i] = address->address >> (24 - 8 * i);
+        }
+        size = sizeof(internet);
+        memcpy(data, &internet, size);
+    }
+    memcpy(data, &family, sizeof(family));
+
+    uint32_t length = size < room ? size : room;
+    if (!user_memory_check(to, length, true)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    memcpy((void*) to, data, length);
+    return size;
+}
+
+// The same, but how much fits is in the program's memory, and is replaced. Without an
+// address there, this does nothing.
+static int64_t give_address(uint64_t to, uint64_t size_address, enum SocketKind kind, const struct SocketAddress* address) {
+    int32_t size;
+
+    if (to == 0) {
+        return 0;
+    }
+    if (!user_memory_check(size_address, sizeof(size), true)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    memcpy(&size, (const void*) size_address, sizeof(size));
+    if (size < 0) {
+        return LINUX_BAD_VALUE;
+    }
+
+    int64_t result = address == NULL ? 0 : write_address(to, size, kind, address);
+    if (result < 0) {
+        return result;
+    }
+    size = result;
+    memcpy((void*) size_address, &size, sizeof(size));
+    return 0;
+}
+
+// ---- Making and connecting ----
+
+static int64_t get_kind(int family, int type, int protocol, enum SocketKind* kind) {
+    if (family != FAMILY_LOCAL && family != FAMILY_INTERNET) {
+        return LINUX_NO_FAMILY;
+    }
+    if (type & ~(TYPE_MASK | FLAG_DONT_WAIT | FLAG_CLOSE_ON_START)) {
+        return LINUX_BAD_VALUE;
+    }
+
+    type &= TYPE_MASK;
+    if (family == FAMILY_INTERNET && type == TYPE_RAW) {
+        return LINUX_NOT_PERMITTED;
+    }
+    if (type != TYPE_CONNECTION && (type != TYPE_PACKETS || family == FAMILY_LOCAL)) {
+        return LINUX_NO_SUCH_TYPE;
+    }
+    if (protocol != 0 && protocol != (family == FAMILY_LOCAL ? FAMILY_LOCAL : type == TYPE_CONNECTION ? PROTOCOL_TCP : PROTOCOL_UDP)) {
+        return LINUX_NO_PROTOCOL;
+    }
+    *kind = family == FAMILY_LOCAL ? SOCKET_LOCAL : type == TYPE_CONNECTION ? SOCKET_CONNECTION : SOCKET_PACKETS;
+    return 0;
+}
+
+int64_t linux_make_socket(int family, int type, int protocol) {
+    enum SocketKind kind;
+    int64_t problem = get_kind(family, type, protocol, &kind);
+
+    if (problem != 0) {
+        return problem;
+    }
+    struct Socket* socket = socket_make(kind);
+    return socket == NULL ? LINUX_NO_MEMORY : linux_add_socket(socket, FLAG_BOTH | (type & ~TYPE_MASK));
+}
+
+int64_t linux_make_socket_pair(int family, int type, int protocol, uint64_t address) {
+    enum SocketKind kind;
+    struct Socket* pair[2];
+    int32_t numbers[2];
+    int flags = FLAG_BOTH | (type & ~TYPE_MASK);
+    int64_t problem = get_kind(family, type, protocol, &kind);
+
+    if (problem != 0 || kind != SOCKET_LOCAL) {
+        return problem != 0 ? problem : LINUX_NOT_SUPPORTED;
+    }
+    if (!user_memory_check(address, sizeof(numbers), true)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    if (!socket_make_pair(pair)) {
+        return LINUX_NO_MEMORY;
+    }
+    numbers[0] = linux_add_socket(pair[0], flags);
+    if (numbers[0] < 0) {
+        socket_close(pair[1]);
+        return numbers[0];
+    }
+    numbers[1] = linux_add_socket(pair[1], flags);
+    if (numbers[1] < 0) {
+        linux_close(numbers[0]);
+        return numbers[1];
+    }
+    memcpy((void*) address, numbers, sizeof(numbers));
+    return 0;
+}
+
+// For these, Linux has only one answer if it is too late or too early.
+static int64_t translate_order(int64_t result) {
+    return result == SOCKET_NOT_CONNECTED || result == SOCKET_IS_CONNECTED ? LINUX_BAD_VALUE : linux_stream_result(result, false);
+}
+
+int64_t linux_name_socket(uint64_t number, uint64_t address, uint64_t size) {
+    struct Socket* socket;
+    struct SocketAddress name;
+    int64_t problem = get_socket(number, &socket);
+
+    if (problem == 0) {
+        problem = read_address(address, size, socket_kind(socket), &name);
+    }
+    return problem != 0 ? problem : translate_order(socket_name(socket, &name));
+}
+
+int64_t linux_listen(uint64_t number, int room) {
+    struct Socket* socket;
+    int64_t problem = get_socket(number, &socket);
+
+    return problem != 0 ? problem : translate_order(socket_listen(socket, room));
+}
+
+int64_t linux_accept(uint64_t number, uint64_t address, uint64_t size_address, int flags) {
+    struct Socket* socket;
+    struct Socket* visitor;
+    struct SocketAddress theirs;
+    int64_t result = get_socket(number, &socket);
+
+    if (result == 0 && (flags & ~(FLAG_DONT_WAIT | FLAG_CLOSE_ON_START))) {
+        result = LINUX_BAD_VALUE;
+    }
+    if (result == 0) {
+        result = translate_order(socket_accept(socket, &visitor, can_wait(number, 0)));
+    }
+    if (result != 0) {
+        return result;
+    }
+
+    socket_get_address(visitor, true, &theirs);
+    result = give_address(address, size_address, socket_kind(visitor), &theirs);
+    if (result != 0) {
+        socket_close(visitor);
+        return result;
+    }
+    return linux_add_socket(visitor, FLAG_BOTH | flags);
+}
+
+int64_t linux_connect(uint64_t number, uint64_t address, uint64_t size) {
+    struct Socket* socket;
+    struct SocketAddress to;
+    uint16_t family;
+    int64_t result = get_socket(number, &socket);
+
+    if (result != 0) {
+        return result;
+    }
+    if (size >= sizeof(family) && user_memory_check(address, sizeof(family), false) && socket_kind(socket) == SOCKET_PACKETS) {
+        memcpy(&family, (const void*) address, sizeof(family));
+        if (family == FAMILY_NONE) {
+            socket_disconnect(socket);
+            return 0;
+        }
+    }
+
+    result = read_address(address, size, socket_kind(socket), &to);
+    if (result != 0) {
+        return result;
+    }
+    result = socket_connect(socket, &to, can_wait(number, 0));
+    if (result == SOCKET_NOBODY && to.name[0] == '\0') {
+        return LINUX_REFUSED; // there is no file that could be missing
+    }
+    return linux_stream_result(result, false);
+}
+
+int64_t linux_end_socket(uint64_t number, int how) {
+    struct Socket* socket;
+    int64_t problem = get_socket(number, &socket);
+
+    if (problem != 0) {
+        return problem;
+    }
+    return how < 0 || how > 2 ? LINUX_BAD_VALUE : linux_stream_result(socket_end(socket, how != 1, how != 0), false);
+}
+
+int64_t linux_get_socket_address(uint64_t number, uint64_t address, uint64_t size_address, bool is_theirs) {
+    struct Socket* socket;
+    struct SocketAddress found;
+    int64_t problem = get_socket(number, &socket);
+
+    if (problem != 0) {
+        return problem;
+    }
+    if (!socket_get_address(socket, is_theirs, &found)) {
+        return LINUX_NOT_CONNECTED;
+    }
+    return address == 0 ? LINUX_BAD_ADDRESS : give_address(address, size_address, socket_kind(socket), &found);
+}
+
+// ---- Sending and receiving ----
+
+static int64_t send(uint64_t number, struct Socket* socket, const void* data, uint64_t size, const struct SocketAddress* to, int flags) {
+    if (flags & NOW_URGENT) {
+        return LINUX_NOT_SUPPORTED;
+    }
+
+    int64_t result = socket_write(socket, data, size, to, can_wait(number, flags));
+    if (result == SOCKET_NOT_CONNECTED && socket_kind(socket) == SOCKET_PACKETS) {
+        return LINUX_NO_RECEIVER;
+    }
+    return linux_stream_result(result, !(flags & NOW_NO_SIGNAL));
+}
+
+int64_t linux_send(uint64_t number, uint64_t data, uint64_t size, int flags, uint64_t address, uint64_t address_size) {
+    struct Socket* socket;
+    struct SocketAddress to;
+    int64_t problem = get_socket(number, &socket);
+
+    if (problem != 0) {
+        return problem;
+    }
+    if (!user_memory_check(data, size, false)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    bool has_address = address != 0 && socket_kind(socket) == SOCKET_PACKETS;
+    if (has_address) {
+        problem = read_address(address, address_size, socket_kind(socket), &to);
+        if (problem != 0) {
+            return problem;
+        }
+    }
+    return send(number, socket, (const void*) data, size, has_address ? &to : NULL, flags);
+}
+
+// from can be NULL. The result can be more than size for a packet that was cut off, but
+// only if the program asked for that.
+static int64_t receive(uint64_t number, struct Socket* socket, uint8_t* data, uint64_t size, struct SocketAddress* from, int flags, bool* is_cut) {
+    struct SocketRead how = { .can_wait = can_wait(number, flags), .is_peek = flags & NOW_PEEK, .from = from };
+    bool is_packet = socket_kind(socket) == SOCKET_PACKETS;
+    uint64_t total = 0;
+    int64_t result;
+
+    if (flags & NOW_URGENT) {
+        return LINUX_BAD_VALUE;
+    }
+    do {
+        result = socket_read(socket, data + total, size - total, &how);
+        total += result > 0 ? result : 0;
+    } while (result > 0 && total < size && (flags & NOW_ALL) && !is_packet && !how.is_peek);
+
+    if (result < 0 && total == 0) {
+        return result == SOCKET_WRONG_KIND ? LINUX_BAD_VALUE : linux_stream_result(result, false);
+    }
+    *is_cut = is_packet && how.whole_size > total;
+    return *is_cut && (flags & NOW_WHOLE_SIZE) ? how.whole_size : total;
+}
+
+int64_t linux_receive(uint64_t number, uint64_t data, uint64_t size, int flags, uint64_t address, uint64_t size_address) {
+    struct Socket* socket;
+    struct SocketAddress from;
+    bool is_cut;
+    int64_t result = get_socket(number, &socket);
+
+    if (result != 0) {
+        return result;
+    }
+    if (!user_memory_check(data, size, true)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    result = receive(number, socket, (uint8_t*) data, size, &from, flags, &is_cut);
+    if (result >= 0) {
+        // only for packets, others know who it is
+        int64_t problem = give_address(address, size_address, socket_kind(socket), socket_kind(socket) == SOCKET_PACKETS ? &from : NULL);
+        return problem != 0 ? problem : result;
+    }
+    return result;
+}
+
+// Copy the list, and check all places in it.
+static int64_t read_message(uint64_t address, struct Message* message, bool is_receiving) {
+    if (!user_memory_check(address, sizeof(*message), is_receiving)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    memcpy(message, (const void*) address, sizeof(*message));
+    if (message->count > MAX_LIST) {
+        return LINUX_TOO_LONG_MESSAGE;
+    }
+    if (!user_memory_check(message->list, message->count * sizeof(struct ListItem), false)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    for (uint64_t i = 0; i < message->count; i++) {
+        struct ListItem item = ((const struct ListItem*) message->list)[i];
+
+        if (!user_memory_check(item.address, item.size, is_receiving)) {
+            return LINUX_BAD_ADDRESS;
+        }
+    }
+    return 0;
+}
+
+// Nothing in the program's memory can change while it is in this file, except by
+// what is received. So look at each item before using the one in front of it.
+static int64_t send_parts(uint64_t number, struct Socket* socket, const struct Message* message, int flags) {
+    const struct ListItem* items = (const struct ListItem*) message->list;
+    int64_t total = 0;
+
+    for (uint64_t i = 0; i < message->count; i++) {
+        int64_t result = items[i].size == 0 ? 0 : send(number, socket, (const void*) items[i].address, items[i].size, NULL, flags);
+
+        if (result < 0) {
+            return total > 0 ? total : result;
+        }
+        total += result;
+        if ((uint64_t) result < items[i].size) {
+            break;
+        }
+    }
+    // sending nothing can still tell that the connection is gone
+    return total > 0 ? total : send(number, socket, NULL, 0, NULL, flags);
+}
+
+// A packet must be sent as a whole.
+static int64_t send_packet(uint64_t number, struct Socket* socket, const struct Message* message, int flags) {
+    const struct ListItem* items = (const struct ListItem*) message->list;
+    uint8_t data[UDP_MAX_DATA];
+    uint64_t size = 0;
+    struct SocketAddress to;
+
+    for (uint64_t i = 0; i < message->count; i++) {
+        if (items[i].size > sizeof(data) - size) {
+            return LINUX_TOO_LONG_MESSAGE;
+        }
+        memcpy(data + size, (const void*) items[i].address, items[i].size);
+        size += items[i].size;
+    }
+    if (message->address != 0) {
+        int64_t problem = read_address(message->address, message->address_size, socket_kind(socket), &to);
+        if (problem != 0) {
+            return problem;
+        }
+    }
+    return send(number, socket, data, size, message->address != 0 ? &to : NULL, flags);
+}
+
+int64_t linux_send_message(uint64_t number, uint64_t address, int flags) {
+    struct Socket* socket;
+    struct Message message;
+    int64_t problem = get_socket(number, &socket);
+
+    if (problem == 0) {
+        problem = read_message(address, &message, false);
+    }
+    if (problem != 0) {
+        return problem;
+    }
+    if (message.extra_size != 0) {
+        return LINUX_NOT_SUPPORTED; // such as open files
+    }
+    return socket_kind(socket) == SOCKET_PACKETS ? send_packet(number, socket, &message, flags) : send_parts(number, socket, &message, flags);
+}
+
+int64_t linux_send_messages(uint64_t number, uint64_t address, uint64_t count, int flags) {
+    uint64_t done = 0;
+
+    if (count > MAX_PACKETS) {
+        count = MAX_PACKETS;
+    }
+    if (!user_memory_check(address, count * sizeof(struct MessageOfMany), true)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    while (done < count) {
+        struct MessageOfMany* next = (struct MessageOfMany*) address + done;
+        int64_t result = linux_send_message(number, (uint64_t) &next->message, flags);
+
+        if (result < 0) {
+            return done > 0 ? (int64_t) done : result;
+        }
+        next->done = result;
+        done++;
+    }
+    return done;
+}
+
+static int64_t receive_parts(uint64_t number, struct Socket* socket, const struct Message* message, int flags) {
+    int64_t total = 0;
+    bool is_all_empty = true;
+    bool is_cut;
+
+    for (uint64_t i = 0; i < message->count; i++) {
+        struct ListItem item = ((const struct ListItem*) message->list)[i];
+
+        // what it receives could have changed the list
+        if (!user_memory_check(item.address, item.size, true)) {
+            return total > 0 ? total : LINUX_BAD_ADDRESS;
+        }
+        if (item.size == 0) {
+            continue;
+        }
+        is_all_empty = false;
+        bool must_wait = total == 0 || (flags & NOW_ALL);
+        int64_t result = receive(number, socket, (uint8_t*) item.address, item.size, NULL, must_wait ? flags : flags | NOW_DONT_WAIT, &is_cut);
+        if (result < 0) {
+            return total > 0 ? total : result;
+        }
+        total += result;
+        if ((uint64_t) result < item.size || (flags & NOW_PEEK)) {
+            break;
+        }
+    }
+    return is_all_empty ? receive(number, socket, NULL, 0, NULL, flags, &is_cut) : total;
+}
+
+static int64_t receive_packet(uint64_t number, struct Socket* socket, const struct Message* message, struct SocketAddress* from, int flags, bool* is_cut) {
+    uint8_t data[UDP_MAX_DATA];
+    uint64_t room = 0;
+    uint64_t used = 0;
+
+    for (uint64_t i = 0; i < message->count && room < sizeof(data); i++) {
+        uint64_t size = ((const struct ListItem*) message->list)[i].size;
+        room = size < sizeof(data) - room ? room + size : sizeof(data);
+    }
+
+    int64_t result = receive(number, socket, data, room, from, flags, is_cut);
+    for (uint64_t i = 0; result > 0 && i < message->count && used < room && used < (uint64_t) result; i++) {
+        struct ListItem item = ((const struct ListItem*) message->list)[i];
+        uint64_t left = ((uint64_t) result < room ? (uint64_t) result : room) - used;
+        uint64_t length = item.size < left ? item.size : left;
+
+        if (!user_memory_check(item.address, length, true)) {
+            return LINUX_BAD_ADDRESS;
+        }
+        memcpy((void*) item.address, data + used, length);
+        used += length;
+    }
+    return result;
+}
+
+int64_t linux_receive_message(uint64_t number, uint64_t address, int flags) {
+    struct Socket* socket;
+    struct Message message;
+    struct SocketAddress from;
+    bool is_cut = false;
+    int64_t result = get_socket(number, &socket);
+
+    if (result == 0) {
+        result = read_message(address, &message, true);
+    }
+    if (result != 0) {
+        return result;
+    }
+    bool is_packet = socket_kind(socket) == SOCKET_PACKETS;
+    result = is_packet ? receive_packet(number, socket, &message, &from, flags, &is_cut) : receive_parts(number, socket, &message, flags);
+    if (result < 0) {
+        return result;
+    }
+
+    int64_t size = is_packet && message.address != 0 ? write_address(message.address, message.address_size, SOCKET_PACKETS, &from) : 0;
+    if (size < 0) {
+        return size;
+    }
+    message.address_size = size;
+    message.extra_size = 0;
+    message.flags = is_cut ? NOW_WHOLE_SIZE : 0;
+    memcpy((void*) address, &message, sizeof(message));
+    return result;
+}
+
+// ---- Settings ----
+
+#define LEVEL_INTERNET 0
+#define LEVEL_SOCKET 1
+#define LEVEL_CONNECTION 6
+
+#define SETTING_TYPE 3
+#define SETTING_PROBLEM 4
+#define SETTING_SEND_ROOM 7
+#define SETTING_RECEIVE_ROOM 8
+#define SETTING_RECEIVE_TIME 20
+#define SETTING_SEND_TIME 21
+#define SETTING_IS_LISTENING 30
+#define SETTING_PROTOCOL 38
+#define SETTING_FAMILY 39
+#define SETTING_MAX_SEGMENT 2
+
+#define ROOM 65536
+#define MAX_SEGMENT 1460
+
+struct Time {
+    int64_t seconds;
+    int64_t millionths;
+};
+
+// Settings that only change how fast something goes, or that are always like this here.
+// It is fine to ignore these.
+static bool is_harmless(int level, int setting) {
+    static const uint64_t sockets = 1 << 1 | 1 << 2 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 12 | 1 << 13 | 1 << 15 | 1 << 18;
+    static const uint64_t internet = 1 << 1 | 1 << 2 | 1 << 10 | 1 << 11;
+    static const uint64_t connections = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 9 | 1 << 10 | 1 << 12 | 1 << 18;
+    uint64_t known = level == LEVEL_SOCKET ? sockets : level == LEVEL_INTERNET ? internet : level == LEVEL_CONNECTION ? connections : 0;
+
+    return setting >= 0 && setting < 64 && (known >> setting & 1);
+}
+
+int64_t linux_set_socket(uint64_t number, int level, int setting, uint64_t address, uint64_t size) {
+    struct Socket* socket;
+    struct Time time;
+    int64_t problem = get_socket(number, &socket);
+
+    if (problem != 0) {
+        return problem;
+    }
+    if (level == LEVEL_SOCKET && (setting == SETTING_RECEIVE_TIME || setting == SETTING_SEND_TIME)) {
+        if (size < sizeof(time)) {
+            return LINUX_BAD_VALUE;
+        }
+        if (!user_memory_check(address, sizeof(time), false)) {
+            return LINUX_BAD_ADDRESS;
+        }
+        memcpy(&time, (const void*) address, sizeof(time));
+        if (time.millionths < 0 || time.millionths > 999999) {
+            return LINUX_OUT_OF_RANGE;
+        }
+
+        // below 0 is not at all, and 0 is forever
+        int64_t seconds = time.seconds < 0 ? 0 : time.seconds < 1000000 ? time.seconds : 1000000;
+        uint32_t limit = time.seconds < 0 ? 1 : seconds * 1000 + (time.millionths + 999) / 1000;
+        socket_set_limits(socket, setting == SETTING_RECEIVE_TIME ? &limit : NULL, setting == SETTING_SEND_TIME ? &limit : NULL);
+        return 0;
+    }
+    if (!is_harmless(level, setting)) {
+        return LINUX_NO_SUCH_SETTING;
+    }
+    return size < sizeof(int32_t) ? LINUX_BAD_VALUE : !user_memory_check(address, sizeof(int32_t), false) ? LINUX_BAD_ADDRESS : 0;
+}
+
+static int64_t get_setting(struct Socket* socket, int level, int setting, int32_t* value) {
+    enum SocketKind kind = socket_kind(socket);
+
+    *value = 0;
+    if (level == LEVEL_SOCKET) {
+        switch (setting) {
+            case SETTING_TYPE: *value = kind == SOCKET_PACKETS ? TYPE_PACKETS : TYPE_CONNECTION; return 0;
+            case SETTING_PROBLEM: *value = -linux_stream_result(socket_take_problem(socket), false); return 0;
+            case SETTING_SEND_ROOM:
+            case SETTING_RECEIVE_ROOM: *value = ROOM; return 0;
+            case SETTING_IS_LISTENING: *value = socket_is_listening(socket); return 0;
+            case SETTING_PROTOCOL: *value = kind == SOCKET_LOCAL ? 0 : kind == SOCKET_PACKETS ? PROTOCOL_UDP : PROTOCOL_TCP; return 0;
+            case SETTING_FAMILY: *value = kind == SOCKET_LOCAL ? FAMILY_LOCAL : FAMILY_INTERNET; return 0;
+        }
+    }
+    if (level == LEVEL_CONNECTION && setting == SETTING_MAX_SEGMENT) {
+        *value = MAX_SEGMENT;
+        return 0;
+    }
+    return is_harmless(level, setting) ? 0 : LINUX_NO_SUCH_SETTING;
+}
+
+int64_t linux_get_socket(uint64_t number, int level, int setting, uint64_t address, uint64_t size_address) {
+    struct Socket* socket;
+    struct Time time;
+    int32_t value;
+    int32_t size;
+    const void* answer = &value;
+    int32_t answer_size = sizeof(value);
+    int64_t problem = get_socket(number, &socket);
+
+    if (problem != 0) {
+        return problem;
+    }
+    if (!user_memory_check(size_address, sizeof(size), true)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    memcpy(&size, (const void*) size_address, sizeof(size));
+    if (size < 0) {
+        return LINUX_BAD_VALUE;
+    }
+
+    if (level == LEVEL_SOCKET && (setting == SETTING_RECEIVE_TIME || setting == SETTING_SEND_TIME)) {
+        uint32_t limits[2];
+
+        socket_get_limits(socket, &limits[0], &limits[1]);
+        uint32_t limit = limits[setting - SETTING_RECEIVE_TIME];
+        time = (struct Time) { limit / 1000, limit % 1000 * 1000 };
+        answer = &time;
+        answer_size = sizeof(time);
+    } else {
+        problem = get_setting(socket, level, setting, &value);
+        if (problem != 0) {
+            return problem;
+        }
+    }
+    if (size > answer_size) {
+        size = answer_size;
+    }
+    if (!user_memory_check(address, size, true)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    memcpy((void*) address, answer, size);
+    memcpy((void*) size_address, &size, sizeof(size));
+    return 0;
+}

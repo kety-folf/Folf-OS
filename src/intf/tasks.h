@@ -46,6 +46,7 @@ struct Task {
     struct Console* console; // where it prints
     bool wants_all_keys; // also arrows and such, when it reads what is typed
     bool wants_control_keys; // Ctrl and a letter, except C and Z
+    bool wants_stop_keys; // also C and Z, which then do nothing else
     bool wants_clicks; // of the mouse
     bool hides_cursor;
     uint32_t screen_size; // of what it showed last, or 0 (see app_screen.c)
@@ -77,6 +78,8 @@ struct Task {
     volatile uint64_t signals_caught;
     volatile uint64_t signals_ignored;
     volatile int signal; // the one that ended it
+    uint64_t alarm_at; // when to get a signal, or 0
+    uint64_t alarm_every; // and then again after this time, or 0
 
     // the rest is for program.c
     char name[TASK_NAME_SIZE];
@@ -141,8 +144,10 @@ bool tasks_is_interrupted();
 #define SIGNAL_INTERRUPT 2 // Ctrl+C
 #define SIGNAL_KILL 9 // always works
 #define SIGNAL_PIPE 13
+#define SIGNAL_ALARM 14
 #define SIGNAL_TERMINATE 15
 #define SIGNAL_CHILD 17
+#define SIGNAL_WINDOW 28 // it has another size
 #define SIGNAL_BIT(signal) (1ull << ((signal) - 1))
 
 // Child, continue, urgent and window changes do nothing unless a program asks. Neither do

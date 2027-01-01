@@ -21,14 +21,17 @@ enum StreamKind {
     STREAM_PIPE_READER,
     STREAM_PIPE_WRITER,
     STREAM_NOTHING, // empty, and throws everything away
+    STREAM_SOCKET, // see sockets.h
 };
 
 struct Pipe; // see streams.c
+struct Socket;
 
 struct Stream {
     enum StreamKind kind;
     int users;
     struct Pipe* pipe;
+    struct Socket* socket;
     struct SharedFile* file;
     uint64_t position; // in the file
     bool is_adding; // always write at the end of the file
@@ -39,11 +42,13 @@ struct Stream {
 #define STREAM_NO_READER -100 // nobody will ever read what is written
 #define STREAM_INTERRUPTED -101
 #define STREAM_MUST_WAIT -102 // only if waiting isn't allowed
+// Sockets have more of them.
 
 // These return false or NULL if there is no memory.
 bool stream_make_pipe(struct Stream** reader, struct Stream** writer);
 struct Stream* stream_make_nothing();
 struct Stream* stream_make_file(struct SharedFile* file); // takes over the file
+struct Stream* stream_make_socket(struct Socket* socket); // the same
 
 enum StreamUse {
     STREAM_READ,
@@ -61,6 +66,9 @@ enum FatResult stream_release(struct Stream* stream); // the last one closes it
 // Read what there is, but wait until there is something. 0 is the end.
 int64_t stream_read(struct Stream* stream, uint8_t* data, uint64_t size, bool can_wait);
 
+// Look at what is in a pipe, but leave it there. Never waits.
+int64_t stream_peek(const struct Stream* stream, uint8_t* data, uint64_t size);
+
 // Write everything. Less only if something went wrong halfway.
 int64_t stream_write(struct Stream* stream, const uint8_t* data, uint64_t size, bool can_wait);
 
@@ -68,7 +76,7 @@ int64_t stream_write(struct Stream* stream, const uint8_t* data, uint64_t size, 
 bool stream_can_read(const struct Stream* stream);
 bool stream_can_write(const struct Stream* stream);
 
-// Is the other end of the pipe gone?
+// Is the other end of the pipe or socket gone?
 bool stream_is_cut(const struct Stream* stream);
 
-uint32_t stream_waiting(const struct Stream* stream); // bytes in the pipe
+uint32_t stream_waiting(const struct Stream* stream); // bytes that can be read from a pipe or socket

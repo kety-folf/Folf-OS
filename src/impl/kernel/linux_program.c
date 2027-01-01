@@ -103,7 +103,7 @@ static bool fill_stack(struct Task* task, const struct LinuxImage* image, const 
         list[count++] = push_text(&stack, "USER=", permissions_is_portable() ? "portable" : permissions_user());
         list[count++] = push_text(&stack, "PWD=", location_current()->path);
         list[count++] = push_text(&stack, "PATH=", "/programs");
-        list[count++] = push_text(&stack, "TERM=", "dumb"); // promises the least
+        list[count++] = push_text(&stack, "TERM=", "linux"); // see linux_screen.c
     }
     list[count++] = 0;
 
@@ -164,6 +164,7 @@ const char* linux_program_init(struct Task* task, const struct LinuxImage* image
     }
     program->input->users = 1;
     linux_terminal_init(&program->input->terminal);
+    linux_screen_init(&program->input->screen);
     program->memory_end = USER_HEAP_START;
     program->start_time = timer_ms();
     task->wants_control_keys = true;
@@ -199,6 +200,7 @@ bool linux_program_copy(struct Task* child, const struct Task* parent) {
 
 static void release_input(struct LinuxProgram* program) {
     if (program->input != NULL && --program->input->users <= 0) {
+        linux_screen_end(&program->input->screen);
         memory_free(program->input);
     }
 }

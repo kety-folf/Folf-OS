@@ -2,28 +2,30 @@
 #include "console.h"
 #include "input.h"
 #include "keyboard.h"
-#include "print.h"
+#include "program.h"
 #include "string.h"
 #include "tasks.h"
+#include "timer.h"
 #include "user_memory.h"
 
 #define LETTERS_PER_TURN 1024
-#define TAB_SIZE 8
-#define KEY_ESCAPE 27
-#define NORMAL_COLOR (PRINT_COLOR_WHITE | PRINT_COLOR_BLACK << 4)
 
 // Settings
-#define LOCAL_SIGNALS 01
+#define INPUT_NEW_LINES 0400 // Enter gives the character for a new line
+#define LOCAL_SIGNALS 01 // Ctrl+C stops the program
 #define LOCAL_LINES 02 // give whole lines, which can be corrected first
 #define LOCAL_ECHO 010
-#define CHARACTER_MINIMUM 6 // in the list of characters: how many keys to wait for
+#define CHARACTER_TIME 5 // in the list of characters: how long to wait for keys
+#define CHARACTER_MINIMUM 6 // and for how many
+
+#define BACKSPACE "\x7F" // what Linux programs expect
 
 static struct LinuxInput* get_input() {
     return tasks_current()->linux_program->input;
 }
 
 void linux_terminal_init(struct LinuxTerminal* terminal) {
-    static const uint8_t characters[19] = { 3, 28, 8, 21, 4, 0, 1, 0, 17, 19, 26, 0, 18, 15, 23, 22 };
+    static const uint8_t characters[19] = { 3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26, 0, 18, 15, 23, 22 };
 
     terminal->input_flags = 02400; // Enter is a new line, and Ctrl+S waits
     terminal->output_flags = 05;
@@ -34,115 +36,6 @@ void linux_terminal_init(struct LinuxTerminal* terminal) {
 
 // ---- Writing ----
 
-static uint8_t get_color(int number) {
-    // the same 8 colors, in the order of Linux
-    static const uint8_t colors[8] = { 0, 4, 2, 6, 1, 5, 3, 7 };
-
-    return colors[number];
-}
-
-static void set_color(const int* numbers, int count) {
-    uint8_t* color = &tasks_current()->color;
-
-    for (int i = 0; i < count; i++) {
-        int number = numbers[i];
-
-        if (number == 0) {
-            *color = NORMAL_COLOR;
-        } else if (number == 1) {
-            *color |= 8;
-        } else if (number == 7) {
-            *color = *color >> 4 | *color << 4;
-        } else if (number >= 30 && number <= 37) {
-            *color = (*color & 0xF8) | get_color(number - 30);
-        } else if (number == 39) {
-            *color = (*color & 0xF0) | (NORMAL_COLOR & 0x0F);
-        } else if (number >= 40 && number <= 47) {
-            *color = (*color & 0x0F) | get_color(number - 40) << 4;
-        } else if (number == 49) {
-            *color &= 0x0F;
-        } else if (number >= 90 && number <= 97) {
-            *color = (*color & 0xF0) | 8 | get_color(number - 90);
-        } else if (number == 38 || number == 48) {
-            return; // one of 256 colors or more
-        }
-    }
-}
-
-// Do a command like "[1;32m". Most are ignored.
-static void run_escape(const char* text, uint32_t length) {
-    const struct Console* console = console_current();
-    int numbers[8] = { 0 };
-    int count = 1;
-
-    for (uint32_t i = 1; i < length - 1; i++) {
-        if (text[i] >= '0' && text[i] <= '9' && numbers[count - 1] < 1000) {
-            numbers[count - 1] = numbers[count - 1] * 10 + text[i] - '0';
-        } else if (text[i] == ';' && count < 8) {
-            count++;
-        }
-    }
-
-    char command = text[length - 1];
-    if (command == 'm') {
-        set_color(numbers, count);
-    } else if (command == 'H') {
-        int row = numbers[0] > 0 ? numbers[0] - 1 : 0;
-        int column = numbers[1] > 0 ? numbers[1] - 1 : 0;
-        print_move_cursor(column < console->columns ? column : console->columns - 1, row < console->rows ? row : console->rows - 1);
-    } else if (command == 'J' && numbers[0] == 2) {
-        int column = console->column;
-        int row = console->row;
-        print_clear();
-        print_move_cursor(column, row);
-    }
-}
-
-// True if this character belongs to a command, which starts with Escape.
-static bool take_escape(struct LinuxInput* input, uint8_t character) {
-    if (character == KEY_ESCAPE) {
-        input->escape_length = 1;
-        return true;
-    }
-    if (input->escape_length == 0) {
-        return false;
-    }
-
-    // the first one isn't kept, only counted
-    uint32_t length = input->escape_length++;
-    input->escape[length - 1] = character;
-    if (length == 1 && character != '[') {
-        input->escape_length = 0; // a short one
-    } else if (length > 1 && character >= '@' && character <= '~') {
-        run_escape(input->escape, length);
-        input->escape_length = 0;
-    } else if (length == sizeof(input->escape)) {
-        input->escape_length = 0; // too long
-    }
-    return true;
-}
-
-static void write_character(uint8_t character) {
-    const struct Console* console = console_current();
-
-    if (take_escape(get_input(), character)) {
-        return;
-    }
-    if (character == '\n' || (character >= ' ' && character < 127)) {
-        print_char(character);
-    } else if (character == '\r') {
-        print_move_cursor(0, console->row);
-    } else if (character == '\b' && console->column > 0) {
-        print_move_cursor(console->column - 1, console->row);
-    } else if (character == '\t') {
-        do {
-            print_char(' ');
-        } while (console->column % TAB_SIZE != 0);
-    } else if (character >= 0xC0) {
-        print_char('?'); // the first byte of a letter that we don't have
-    }
-}
-
 int64_t linux_terminal_write(const uint8_t* data, uint64_t size) {
     for (uint64_t i = 0; i < size && !tasks_current()->is_stop_wanted; i++) {
         if (i % LETTERS_PER_TURN == LETTERS_PER_TURN - 1) {
@@ -151,9 +44,10 @@ int64_t linux_terminal_write(const uint8_t* data, uint64_t size) {
         if (i % LETTERS_PER_TURN == 0 && !tasks_is_foreground()) {
             input_make_room();
         }
-        write_character(data[i]);
+        linux_screen_write(get_input(), data[i]);
     }
 
+    linux_screen_use_color(&get_input()->screen);
     return size;
 }
 
@@ -170,18 +64,21 @@ static void add(const char* text) {
 // Keys without a character are several characters on Linux.
 static void add_key(uint8_t key) {
     char text[2] = { key, '\0' };
+    bool has_other_arrows = get_input()->screen.has_other_arrows;
 
     switch (key) {
-        case KEY_UP: add("\x1B[A"); break;
-        case KEY_DOWN: add("\x1B[B"); break;
-        case KEY_RIGHT: add("\x1B[C"); break;
-        case KEY_LEFT: add("\x1B[D"); break;
-        case KEY_HOME: add("\x1B[H"); break;
-        case KEY_END: add("\x1B[F"); break;
+        case KEY_UP: add(has_other_arrows ? "\x1BOA" : "\x1B[A"); break;
+        case KEY_DOWN: add(has_other_arrows ? "\x1BOB" : "\x1B[B"); break;
+        case KEY_RIGHT: add(has_other_arrows ? "\x1BOC" : "\x1B[C"); break;
+        case KEY_LEFT: add(has_other_arrows ? "\x1BOD" : "\x1B[D"); break;
+        case KEY_HOME: add("\x1B[1~"); break;
+        case KEY_END: add("\x1B[4~"); break;
         case KEY_PAGE_UP: add("\x1B[5~"); break;
         case KEY_PAGE_DOWN: add("\x1B[6~"); break;
         case KEY_DELETE: add("\x1B[3~"); break;
         case KEY_BACK_TAB: add("\x1B[Z"); break;
+        case '\b': add(BACKSPACE); break;
+        case '\n': add(get_input()->terminal.input_flags & INPUT_NEW_LINES ? "\n" : "\r"); break;
         default:
             if (key < 128) {
                 add(text);
@@ -192,8 +89,15 @@ static void add_key(uint8_t key) {
 static void read_keys() {
     struct LinuxTerminal* terminal = &get_input()->terminal;
 
-    if (terminal->characters[CHARACTER_MINIMUM] == 0 && !keyboard_has_typed()) {
-        return; // the program doesn't want to wait
+    if (terminal->characters[CHARACTER_MINIMUM] == 0) {
+        uint64_t until = timer_ms() + terminal->characters[CHARACTER_TIME] * 100;
+
+        while (!linux_terminal_has_keys()) {
+            if (timer_ms() >= until || tasks_is_interrupted()) {
+                return; // the program doesn't want to wait for longer
+            }
+            timer_rest();
+        }
     }
 
     do {
@@ -204,19 +108,29 @@ static void read_keys() {
         }
         add_key(key);
         if ((terminal->local_flags & LOCAL_ECHO) && (key == '\n' || (key >= ' ' && key < 127))) {
-            print_char(key);
+            linux_screen_write(get_input(), key);
         }
     } while (keyboard_has_typed() && get_input()->typed_end < LINUX_LINE_SIZE - 8);
 }
 
+// Which keys should be given to the program, and not do something else?
+static void choose_keys() {
+    uint32_t flags = get_input()->terminal.local_flags;
+
+    tasks_current()->wants_all_keys = !(flags & LOCAL_LINES);
+    tasks_current()->wants_stop_keys = !(flags & (LOCAL_LINES | LOCAL_SIGNALS));
+}
+
 bool linux_terminal_has_keys() {
-    return get_input()->typed_start != get_input()->typed_end || (tasks_is_foreground() && keyboard_has_typed());
+    choose_keys();
+    return get_input()->typed_start != get_input()->typed_end || (program_take_foreground() && keyboard_has_typed());
 }
 
 int64_t linux_terminal_read(uint8_t* data, uint64_t size) {
     struct LinuxInput* input = get_input();
 
-    tasks_current()->wants_all_keys = !(input->terminal.local_flags & LOCAL_LINES);
+    choose_keys();
+    linux_screen_use_color(&input->screen); // for what is shown while typing
     if (input->typed_start == input->typed_end) {
         input->typed_start = 0;
         input->typed_end = 0;
@@ -265,7 +179,7 @@ int64_t linux_terminal_settings(uint64_t command, uint64_t address) {
                 return LINUX_BAD_ADDRESS;
             }
             memcpy(terminal, (const void*) address, sizeof(*terminal));
-            tasks_current()->wants_all_keys = !(terminal->local_flags & LOCAL_LINES);
+            choose_keys();
             return 0;
         case GET_SIZE: {
             uint16_t size[4] = { console->rows, console->columns, 0, 0 };
@@ -278,6 +192,7 @@ int64_t linux_terminal_settings(uint64_t command, uint64_t address) {
         }
         case GET_WAITING:
             number = get_input()->typed_end - get_input()->typed_start;
+            number += number == 0 && linux_terminal_has_keys() ? 1 : 0;
             // fall through
         case GET_GROUP:
             number = command == GET_GROUP ? (uint32_t) tasks_foreground()->group : number;

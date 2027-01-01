@@ -58,6 +58,10 @@ int main() {
 }
 ```
 
+To talk to other computers or other programs, there is
+[connect.h](../programs/lib/connect.h), for Folf-OS 1.5 or newer. See
+[networking.md](networking.md).
+
 Programs made for Linux can also work, see [linux.md](linux.md).
 
 Any program can read from the web without asking. So a bad program could also send
@@ -70,6 +74,7 @@ away what it can read. Only run programs that you trust.
 | `count` | Reading and writing files, or what `\|` gives |
 | `sort`, `find` | Reading what another program prints |
 | `time` | Starting another program |
+| `chat` | Connections between two programs or computers |
 | `timer` | Waiting, best in the background: `timer 60 &` |
 | `primes` | A lot of work, to try running something else meanwhile |
 | `naughty` | What happens when a program breaks the rules |

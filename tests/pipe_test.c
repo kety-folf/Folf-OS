@@ -4,6 +4,7 @@
 #include "drives.h"
 #include "location.h"
 #include "memory.h"
+#include "net.h"
 #include "open_files.h"
 #include "permissions.h"
 #include "streams.h"
@@ -72,6 +73,10 @@ enum FatResult permissions_check(const struct Location* location, enum Access ac
 }
 static bool is_read = false;
 bool open_files_is_read(const struct Location* location, const struct FatEntry* entry) { (void) location; (void) entry; return is_read; }
+uint64_t timer_ms() { return rests; }
+int strcasecmp(const char* a, const char* b);
+enum NetResult dhcp_get_address(const uint8_t mac[6]) { (void) mac; return NET_NO_ADDRESS; }
+enum NetResult dns_find(const char* name, uint32_t* address) { (void) name; (void) address; return NET_BAD_NAME; }
 const char* problem_text(int64_t problem) { return problem == PROBLEM_IN_USE ? "in use" : "no memory"; }
 
 // ---- Pipes ----

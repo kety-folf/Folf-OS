@@ -32,6 +32,11 @@ enum FatResult shared_file_read(struct SharedFile* file, uint32_t position, uint
 // did fit.
 enum FatResult shared_file_write(struct SharedFile* file, uint32_t position, const uint8_t* data, uint32_t size, uint32_t* done);
 
+// Protect a file from being changed or removed, or not any more. Whoever has it open
+// for writing already can still write.
+enum FatResult shared_file_set_read_only(struct SharedFile* file, bool is_read_only);
+enum FatResult shared_files_set_read_only(struct Drive* drive, const struct FatEntry* entry, bool is_read_only);
+
 // Make it smaller.
 enum FatResult shared_file_cut(struct SharedFile* file, uint32_t size);
 

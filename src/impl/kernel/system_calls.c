@@ -8,6 +8,7 @@
 #include "processors.h"
 #include "program.h"
 #include "program_call.h"
+#include "socket_call.h"
 #include "streams.h"
 #include "string.h"
 #include "tasks.h"
@@ -16,7 +17,7 @@
 #include "web_call.h"
 
 // What programs can ask the kernel to do. These numbers must match
-// programs/lib/folf.c, game.c, app.c, window.c and start.c, and must never change once programs use them.
+// those in programs/lib, and must never change once programs use them.
 enum SystemCall {
     CALL_EXIT = 0,
     CALL_PRINT = 1,
@@ -56,6 +57,12 @@ enum SystemCall {
     CALL_PRINT_ON_SCREEN = 35,
     CALL_CONNECTIONS = 36,
     CALL_IS_RUNNING = 37,
+    CALL_CONNECT = 38,
+    CALL_SERVE = 39,
+    CALL_ACCEPT = 40,
+    CALL_WAIT_FOR_ANY = 41,
+    CALL_END_WRITING = 42,
+    CALL_WHO = 43,
 };
 
 // Let others run after this much work
@@ -97,8 +104,7 @@ static int64_t call_read(uint64_t file, uint64_t address, uint64_t size) {
 
     struct Stream* pipe = open_files_get_pipe(file, false);
     if (pipe != NULL) {
-        int64_t result = stream_read(pipe, (uint8_t*) address, size, true);
-        return result == STREAM_INTERRUPTED ? 0 : result;
+        return problem_from_stream(stream_read(pipe, (uint8_t*) address, size, true));
     }
 
     while (true) {
@@ -125,8 +131,7 @@ static int64_t call_write(uint64_t file, uint64_t address, uint64_t size) {
 
     struct Stream* pipe = open_files_get_pipe(file, true);
     if (pipe != NULL) {
-        int64_t result = stream_write(pipe, (const uint8_t*) address, size, true);
-        return result == STREAM_NO_READER ? PROBLEM_NO_READER : result == STREAM_INTERRUPTED ? 0 : result;
+        return problem_from_stream(stream_write(pipe, (const uint8_t*) address, size, true));
     }
 
     while (true) {
@@ -227,6 +232,18 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return program_call_connections();
         case CALL_IS_RUNNING:
             return program_call_is_running(a);
+        case CALL_CONNECT:
+            return socket_call_connect(a, b);
+        case CALL_SERVE:
+            return socket_call_serve(a, b);
+        case CALL_ACCEPT:
+            return socket_call_accept(a);
+        case CALL_WAIT_FOR_ANY:
+            return socket_call_wait(a, b, c);
+        case CALL_END_WRITING:
+            return socket_call_end_writing(a);
+        case CALL_WHO:
+            return socket_call_who(a, b);
         default:
             return PROBLEM_BAD_CALL;
     }

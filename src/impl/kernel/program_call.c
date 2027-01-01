@@ -53,11 +53,6 @@ int64_t program_call_print_on_screen(uint64_t address, uint64_t size) {
     return size;
 }
 
-// Translate what went wrong with a stream.
-static int64_t get_result(int64_t result) {
-    return result == STREAM_NO_READER ? PROBLEM_NO_READER : result == STREAM_INTERRUPTED ? 0 : result;
-}
-
 int64_t program_call_print(uint64_t address, uint64_t size) {
     struct Stream* output = tasks_current()->output;
 
@@ -74,7 +69,7 @@ int64_t program_call_print(uint64_t address, uint64_t size) {
         tasks_current()->signal = SIGNAL_PIPE;
         program_stop();
     }
-    return get_result(result);
+    return problem_from_stream(result);
 }
 
 // ---- Reading ----
@@ -109,7 +104,7 @@ int64_t program_call_read_input(uint64_t address, uint64_t size) {
         return PROBLEM_BAD_ADDRESS;
     }
     if (task->input != NULL) {
-        return get_result(stream_read(task->input, (uint8_t*) address, size, true));
+        return problem_from_stream(stream_read(task->input, (uint8_t*) address, size, true));
     }
     task->wants_control_keys = true; // for Ctrl+D
     return input_read_text((char*) address, size, true);

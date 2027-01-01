@@ -2,6 +2,7 @@
 #include "memory.h"
 #include "open_files.h"
 #include "permissions.h"
+#include "sockets.h"
 #include "string.h"
 #include "tasks.h"
 #include "timer.h"
@@ -56,6 +57,15 @@ struct Stream* stream_make_file(struct SharedFile* file) {
 
     if (stream != NULL) {
         stream->file = file;
+    }
+    return stream;
+}
+
+struct Stream* stream_make_socket(struct Socket* socket) {
+    struct Stream* stream = make(STREAM_SOCKET);
+
+    if (stream != NULL) {
+        stream->socket = socket;
     }
     return stream;
 }
@@ -122,6 +132,8 @@ enum FatResult stream_release(struct Stream* stream) {
 
     if (stream->kind == STREAM_FILE) {
         result = shared_file_close(stream->file);
+    } else if (stream->kind == STREAM_SOCKET) {
+        socket_close(stream->socket);
     } else if (stream->pipe != NULL) {
         struct Pipe* pipe = stream->pipe;
 
@@ -135,6 +147,15 @@ enum FatResult stream_release(struct Stream* stream) {
 }
 
 // ---- Pipes ----
+
+static uint32_t copy_from_pipe(const struct Pipe* pipe, uint8_t* data, uint64_t size) {
+    uint32_t length = size < pipe->length ? size : pipe->length;
+    uint32_t first = length < PIPE_SIZE - pipe->start ? length : PIPE_SIZE - pipe->start;
+
+    memcpy(data, pipe->data + pipe->start, first);
+    memcpy(data + first, pipe->data, length - first);
+    return length;
+}
 
 static int64_t read_pipe(struct Pipe* pipe, uint8_t* data, uint64_t size, bool can_wait) {
     while (pipe->length == 0) {
@@ -150,10 +171,7 @@ static int64_t read_pipe(struct Pipe* pipe, uint8_t* data, uint64_t size, bool c
         timer_rest();
     }
 
-    uint32_t length = size < pipe->length ? size : pipe->length;
-    uint32_t first = length < PIPE_SIZE - pipe->start ? length : PIPE_SIZE - pipe->start;
-    memcpy(data, pipe->data + pipe->start, first);
-    memcpy(data + first, pipe->data, length - first);
+    uint32_t length = copy_from_pipe(pipe, data, size);
     pipe->start = (pipe->start + length) % PIPE_SIZE;
     pipe->length -= length;
     return length;
@@ -228,35 +246,65 @@ static int64_t use_file(struct Stream* stream, uint8_t* to, const uint8_t* from,
     return total;
 }
 
-// ---- Both ----
+// ---- All of them ----
 
 int64_t stream_read(struct Stream* stream, uint8_t* data, uint64_t size, bool can_wait) {
     if (size == 0 || stream->kind == STREAM_NOTHING) {
         return 0;
     }
+    if (stream->kind == STREAM_SOCKET) {
+        struct SocketRead how = { .can_wait = can_wait };
+        return socket_read(stream->socket, data, size, &how);
+    }
     return stream->kind == STREAM_FILE ? use_file(stream, data, NULL, size) : read_pipe(stream->pipe, data, size, can_wait);
 }
 
+int64_t stream_peek(const struct Stream* stream, uint8_t* data, uint64_t size) {
+    if (size > 0 && stream->pipe->length == 0 && stream->pipe->writers > 0) {
+        return STREAM_MUST_WAIT;
+    }
+    return copy_from_pipe(stream->pipe, data, size);
+}
+
 int64_t stream_write(struct Stream* stream, const uint8_t* data, uint64_t size, bool can_wait) {
+    if (stream->kind == STREAM_SOCKET) {
+        return socket_write(stream->socket, data, size, NULL, can_wait); // can be an empty packet
+    }
     if (size == 0 || stream->kind == STREAM_NOTHING) {
         return size;
     }
     return stream->kind == STREAM_FILE ? use_file(stream, NULL, data, size) : write_pipe(stream->pipe, data, size, can_wait);
 }
 
+static struct SocketState get_state(const struct Stream* stream) {
+    struct SocketState state;
+
+    socket_get_state(stream->socket, &state);
+    return state;
+}
+
 bool stream_can_read(const struct Stream* stream) {
+    if (stream->kind == STREAM_SOCKET) {
+        return get_state(stream).can_read;
+    }
     return stream->kind != STREAM_PIPE_READER || stream->pipe->length > 0 || stream->pipe->writers == 0;
 }
 
 bool stream_can_write(const struct Stream* stream) {
+    if (stream->kind == STREAM_SOCKET) {
+        return get_state(stream).can_write;
+    }
     return stream->kind != STREAM_PIPE_WRITER || PIPE_SIZE - stream->pipe->length >= PIPE_WHOLE || stream->pipe->readers == 0;
 }
 
 bool stream_is_cut(const struct Stream* stream) {
+    if (stream->kind == STREAM_SOCKET) {
+        return get_state(stream).is_cut;
+    }
     return (stream->kind == STREAM_PIPE_READER && stream->pipe->writers == 0)
         || (stream->kind == STREAM_PIPE_WRITER && stream->pipe->readers == 0);
 }
 
 uint32_t stream_waiting(const struct Stream* stream) {
-    return stream->kind == STREAM_PIPE_READER ? stream->pipe->length : 0;
+    return stream->kind == STREAM_SOCKET ? get_state(stream).waiting : stream->kind == STREAM_PIPE_READER ? stream->pipe->length : 0;
 }

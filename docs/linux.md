@@ -69,13 +69,40 @@ a file of its own. `/bin`, `/usr/bin` and `/usr/local/bin` all mean `/programs`,
 scripts that start with `#!/bin/sh` or `#!/usr/bin/env` run if you type their name.
 Programs of Folf-OS and of Linux can start each other and use the same pipes.
 
+## Programs that use the whole screen
+
+Editors and menus work too, also when the size of the window changes. They look up how
+the screen works in a small file, so copy that as well. On Debian it is
+`/lib/terminfo/l/linux`, and on Folf-OS it must be at the same place:
+
+```
+mkdir /lib/terminfo
+mkdir /lib/terminfo/l
+```
+
+`vim.tiny` starts like the old `vi`, where the arrow keys end typing. `vim.tiny -N`
+is easier.
+
+## The network
+
+Linux programs can use the network, also as a server, and talk to each other on the same
+computer. Programs from older Linux systems need two more libraries for names like `example.com`:
+`libnss_dns.so.2` and `libresolv.so.2`.
+
+Programs such as `wget` check who a server is with a list of certificates. That list
+can't be added yet, so they only accept https if you turn the check off, and then
+somebody could pretend to be the server.
+
 ## Programs that were tried
 
 | Program | Result |
 |---|---|
 | `cat`, `date`, `grep`, `head`, `ls`, `mawk`, `sed`, `seq`, `sort` and `wc` from Debian 13 | Work, as they come with Debian |
 | The shells `dash` and `bash` 5 from Debian 13 | Work, with pipes, functions, `trap`, background programs and Ctrl+C. A test script gives the same results as on Linux. Only `dash` was also tried by typing commands. |
-| Perl 5.40 from Debian 13 | Works with a small script. Its modules weren't tried. |
+| `vim.tiny`, `nano`, `less`, `whiptail`, `watch`, `tput`, `stty` from Debian 13 | Work |
+| `wget` and `openssl` from Debian 13 | Work, with http and https (see above about certificates) |
+| `top` from Debian 13 | Doesn't work: it needs `/proc`. Use `tasks`. |
+| Perl 5.40 from Debian 13 | Works, with its modules for the network |
 | C++ with the standard library | Works: text, files, collections and exceptions, also between libraries |
 | Lua 5.4.9 | Works, with files and when you type commands. The same test gives the same results as on Linux. |
 | Rust, standard library | Works: collections, files, time, input and panics. Threads give an error that the program can handle. |
@@ -98,12 +125,15 @@ rustc -O --target x86_64-unknown-linux-musl hello.rs
 
 | | |
 |---|---|
-| Text | `printf`, `scanf`, colors, reading single keys, and waiting for one with `poll` |
+| Text | `printf`, `scanf`, colors, reading single keys, and waiting for one |
+| Screen | What the `linux` terminal can do: moving, colors, lines, and a second screen |
+| Network | Connections, servers and packets (TCP and UDP, IPv4), and connections inside the computer |
 | Files | Everything usual, also changing a part, adding to the end, renaming and folders |
 | Memory | `malloc`, `mmap` and `mprotect` |
 | Libraries | Shared libraries, also when a program loads one later with `dlopen` |
 | Programs | Starting others (`fork`, `exec`, `wait`), pipes, groups of programs |
 | Signals | Sending them, and functions that are called when one comes |
+| Waiting | `poll`, `select`, and timers such as `alarm` |
 | Time | The date and time, and waiting |
 | Devices | `/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom` and `/dev/tty` |
 
@@ -114,13 +144,15 @@ windows work as usual. Ctrl+D ends what you type, as on Linux.
 
 - Programs with a fixed address, such as Python from Debian
 - Threads
-- `select` and `alarm`. `poll` works.
+- `epoll`. `poll` and `select` work.
 - Its own stack for signals. They use the normal one.
 - Pausing: Ctrl+Z moves a program to the background, where it goes on. So `bg` of a
   Linux shell has nothing to do.
-- The network, and anything with its own windows
+- Anything with its own windows
+- IPv6, and giving an open file to another program through a connection
+- Terminals made by a program, which `tmux`, `screen` and `ssh` servers need
 - Dates of files: they are all 1 January 1980.
-- Letters that aren't in English: they are shown as `?`.
+- Most letters that aren't in Western Europe: they are shown as `?`.
 
 A program that asks for something else gets the answer that Linux gives when it
 doesn't know a call. Many programs then do without.
@@ -132,8 +164,10 @@ Other differences:
   [files-and-installer.md](files-and-installer.md)).
 - `/tmp` is the folder `tmp` in your own folder, so nobody else can read your
   temporary files. They stay after a restart.
-- `chmod` is accepted but changes nothing, because files have no permissions of
-  their own.
+- FAT drives don't keep permissions, only a label that says "read-only". So `chmod a-w`
+  protects a file from being changed or removed, and `chmod u+w` ends that. Everything
+  else in `chmod` is accepted but changes nothing. Who can use a file depends on its
+  folder, see [accounts.md](accounts.md).
 - There is no `/proc`.
 - `fork` copies all memory of the program, so it is slow for a program that uses a
   lot. A program can only start others while more than 8 places are free (see
@@ -174,7 +208,9 @@ updated when the last one closes it, or with `fsync`.
 | `kernel/linux_program.c` | Prepares a program to start |
 | `kernel/linux_files.c`, `linux_folders.c` | Files and folders |
 | `kernel/linux_memory.c` | Memory |
-| `kernel/linux_terminal.c` | The screen and keyboard |
+| `kernel/linux_terminal.c` | The keyboard, and the settings of the terminal |
+| `kernel/linux_screen.c` | The screen |
+| `kernel/linux_sockets.c` | The network |
 | `kernel/linux_wait.c` | Waiting until something can be read |
 | `kernel/linux_start.c` | `fork`, `exec` and waiting for other programs |
 | `kernel/linux_signals.c` | Signals |
@@ -183,5 +219,5 @@ updated when the last one closes it, or with `fsync`.
 | `kernel/shared_files.c` | Files that change in place |
 | `X86_64/clock.c`, `kernel/date.c` | The date and time |
 
-`make test` does the same random things with files and pipes on Folf-OS and on the real Linux,
+`make test` does the same random things with files, pipes and connections on Folf-OS and on the real Linux,
 and compares every answer.

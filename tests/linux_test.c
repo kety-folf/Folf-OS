@@ -9,6 +9,7 @@
 #include "linux_program.h"
 #include "location.h"
 #include "memory.h"
+#include "net.h"
 #include "permissions.h"
 #include "processors.h"
 #include "program.h"
@@ -18,7 +19,11 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <netinet/in.h>
 #include <signal.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,6 +106,8 @@ int64_t linux_terminal_settings(uint64_t command, uint64_t address) { (void) com
 bool linux_terminal_has_keys() { return has_keys; }
 void folder_find_home(struct Location* location) { *location = (struct Location) { .drive = &drive, .path = "/" }; }
 uint64_t timer_ms() { return now; }
+enum NetResult dhcp_get_address(const uint8_t mac[6]) { (void) mac; return NET_NO_ADDRESS; }
+enum NetResult dns_find(const char* name, uint32_t* address) { (void) name; (void) address; return NET_BAD_NAME; }
 void timer_rest() { now++; }
 int64_t linux_get_priority(uint64_t a) { return a; }
 int64_t linux_get_user() { return 1000; }
@@ -112,6 +119,7 @@ int64_t linux_unmap(uint64_t a, uint64_t b) { return a + b; }
 int64_t linux_protect(uint64_t a, uint64_t b, int c) { return a + b + c; }
 int64_t linux_check_memory(uint64_t a, uint64_t b, uint64_t c) { return a + b + c; }
 int64_t linux_get_time(int a, uint64_t b) { return a + b; }
+int64_t linux_get_clock_step(int a, uint64_t b) { return a + b; }
 int64_t linux_get_time_of_day(uint64_t a) { return a; }
 int64_t linux_get_seconds(uint64_t a) { return a; }
 int64_t linux_sleep(int a, int b, uint64_t c, uint64_t d) { return a + b + c + d; }
@@ -125,6 +133,11 @@ int64_t linux_set_signal(uint64_t a, uint64_t b, uint64_t c, uint64_t d) { retur
 int64_t linux_send_signal(int64_t a, uint64_t b) { return a + b; }
 int64_t linux_block_signals(int a, uint64_t b, uint64_t c, uint64_t d) { return a + b + c + d; }
 int64_t linux_wait_signal(uint64_t a, uint64_t b) { return a + b; }
+int64_t linux_block_for_call(uint64_t a, uint64_t b) { (void) a; (void) b; return 0; }
+int64_t linux_unblock_after_call(int64_t a) { return a; }
+int64_t linux_set_alarm(uint32_t a) { return a; }
+int64_t linux_set_timer(int a, uint64_t b, uint64_t c) { return a + b + c; }
+int64_t linux_get_timer(int a, uint64_t b) { return a + b; }
 int64_t linux_end_signal(struct CpuState* state) { return state->rax; }
 void linux_run_signals(struct CpuState* state, int64_t call) { (void) state; (void) call; }
 int64_t linux_fork(uint64_t a, uint64_t b, uint64_t c, uint64_t d) { return a + b + c + d; }
@@ -511,6 +524,46 @@ static void test_special_cases() {
 }
 
 // Ask both which files are ready.
+static uint32_t get_mode(const char* path) {
+    uint8_t info[144];
+    uint32_t mode;
+
+    CHECK(run(4, ADDRESS(path), ADDRESS(info), 0, 0) == 0);
+    memcpy(&mode, info + 24, sizeof(mode));
+    return mode;
+}
+
+// Only "can it be changed" is kept, as the read-only label of the disk.
+static void test_read_only() {
+    new_disk();
+    int64_t file = run(2, ADDRESS("hd0:/a.txt"), 0102, 0, 0);
+    int64_t reader = run(2, ADDRESS("hd0:/a.txt"), 0, 0, 0);
+    CHECK(file >= 0 && reader >= 0 && get_mode("hd0:/a.txt") == 0100755);
+
+    CHECK(run(90, ADDRESS("hd0:/a.txt"), 0444, 0, 0) == 0 && get_mode("hd0:/a.txt") == 0100555);
+    CHECK(run(1, file, ADDRESS("abc"), 3, 0) == 3); // it was open before
+    CHECK(run(2, ADDRESS("hd0:/a.txt"), 1, 0, 0) == -13 && run(21, ADDRESS("hd0:/a.txt"), 2, 0, 0) == -13);
+    CHECK(run(87, ADDRESS("hd0:/a.txt"), 0, 0, 0) == -13 && run(82, ADDRESS("hd0:/a.txt"), ADDRESS("hd0:/b.txt"), 0, 0) == -13);
+    CHECK(run(91, reader, 0644, 0, 0) == -1 && run(91, reader, 0400, 0, 0) == 0); // the second one changes nothing
+    CHECK(run(91, file, 0644, 0, 0) == 0 && get_mode("hd0:/a.txt") == 0100755);
+    CHECK(run(91, file, 0, 0, 0) == 0 && run(3, file, 0, 0, 0) == 0 && run(3, reader, 0, 0, 0) == 0);
+    CHECK(get_mode("hd0:/a.txt") == 0100555); // still there after saving
+    CHECK(run(268, -100, ADDRESS("hd0:/a.txt"), 0600, 0) == 0 && get_mode("hd0:/a.txt") == 0100755);
+
+    // a removed file must not change the one that has its place now
+    file = run(2, ADDRESS("hd0:/a.txt"), 1, 0, 0);
+    CHECK(run(87, ADDRESS("hd0:/a.txt"), 0, 0, 0) == 0);
+    int64_t other = run(2, ADDRESS("hd0:/b.txt"), 0102, 0, 0);
+    CHECK(run(91, file, 0444, 0, 0) == 0 && get_mode("hd0:/b.txt") == 0100755);
+    CHECK(run(3, file, 0, 0, 0) == 0 && run(3, other, 0, 0, 0) == 0);
+
+    CHECK(run(83, ADDRESS("hd0:/folder"), 0, 0, 0) == 0 && run(90, ADDRESS("hd0:/folder"), 0, 0, 0) == 0);
+    CHECK(run(84, ADDRESS("hd0:/folder"), 0, 0, 0) == 0); // folders have no label
+    CHECK(run(90, ADDRESS("hd0:/none"), 0, 0, 0) == -2 && run(91, 50, 0, 0, 0) == -9);
+    CHECK(run(280, -100, ADDRESS("hd0:/b.txt"), 0, 0) == 0 && run(280, 50, 0, 0, 0) == -9);
+    end_program();
+}
+
 static void test_waiting() {
     struct pollfd ours[5], theirs[5];
     const char* name = "/dev/null";
@@ -649,6 +702,353 @@ static void test_pipes() {
     end_program();
 }
 
+// ---- Sockets ----
+
+// Let packets arrive.
+static void settle() {
+    for (int i = 0; i < 6; i++) { now++; net_poll(); }
+}
+
+static int64_t real6(long number, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
+    long result = syscall(number, a, b, c, d, e, f);
+    return result < 0 ? -errno : result;
+}
+
+static int flow_kind; // what the pair is: 0 local, 1 a connection, 2 packets
+
+// Two sockets that are connected to each other, on both systems
+static void make_pairs(int32_t ours[2], int32_t theirs[2]) {
+    if (flow_kind == 0) {
+        same(__LINE__, OURS(53, 1, 1 | 04000, 0, ADDRESS(ours)), real(53, 1, 1 | 04000, 0, ADDRESS(theirs)));
+        return;
+    }
+    int type = flow_kind == 1 ? SOCK_STREAM : SOCK_DGRAM;
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) }, b = a;
+    socklen_t size_a = sizeof(a), size_b = sizeof(b);
+    int server = OURS(41, 2, type, 0), real_server = real(41, 2, type, 0, 0);
+    same(__LINE__, OURS(49, server, ADDRESS(&a), 16), real(49, real_server, ADDRESS(&b), 16, 0));
+    same(__LINE__, OURS(51, server, ADDRESS(&a), ADDRESS(&size_a)), real(51, real_server, ADDRESS(&b), ADDRESS(&size_b), 0));
+    CHECK(size_a == 16 && size_b == 16 && a.sin_port != 0 && a.sin_addr.s_addr == b.sin_addr.s_addr && a.sin_family == AF_INET);
+    if (flow_kind == 1) same(__LINE__, OURS(50, server, 5), real(50, real_server, 5, 0, 0));
+    ours[0] = OURS(41, 2, type, 0);
+    theirs[0] = real(41, 2, type, 0, 0);
+    same(__LINE__, OURS(42, ours[0], ADDRESS(&a), 16), real(42, theirs[0], ADDRESS(&b), 16, 0));
+    settle();
+    if (flow_kind == 1) {
+        ours[1] = OURS(288, server, ADDRESS(&a), ADDRESS(&size_a), 04000);
+        theirs[1] = real(288, real_server, ADDRESS(&b), ADDRESS(&size_b), 04000);
+        CHECK(ours[1] >= 0 && theirs[1] >= 0 && size_a == 16 && a.sin_port != 0);
+        same(__LINE__, OURS(3, server), real(3, real_server, 0, 0, 0));
+    } else {
+        ours[1] = server;
+        theirs[1] = real_server;
+        OURS(51, ours[0], ADDRESS(&a), ADDRESS(&size_a)); real(51, theirs[0], ADDRESS(&b), ADDRESS(&size_b), 0);
+        same(__LINE__, OURS(42, server, ADDRESS(&a), 16), real(42, real_server, ADDRESS(&b), 16, 0));
+    }
+    int yes = 1;
+    for (int i = 0; i < 2 && flow_kind == 1; i++) real6(54, theirs[i], 6, 1, ADDRESS(&yes), 4, 0); // don't hold small parts back
+    for (int i = 0; i < 2; i++) same(__LINE__, OURS(16, ours[i], 0x5421, ADDRESS(&yes)), real(16, theirs[i], 0x5421, ADDRESS(&yes), 0));
+}
+
+static void compare_ready(const int32_t ours[2], const int32_t theirs[2], const bool is_closed[2]) {
+    struct pollfd a[2], b[2];
+    fd_set sets[2][3];
+    struct timeval none = { 0, 0 };
+    int wanted = rand() % 2 ? POLLIN | POLLOUT | 0x2000 : rand();
+    for (int j = 0; j < 2; j++) {
+        a[j] = (struct pollfd) { is_closed[j] ? -1 : ours[j], wanted & 0x21C7, 0 };
+        b[j] = (struct pollfd) { is_closed[j] ? -1 : theirs[j], wanted & 0x21C7, 0 };
+    }
+    same(__LINE__, OURS(7, ADDRESS(a), 2, 0), real(7, ADDRESS(b), 2, 0, 0));
+    for (int j = 0; j < 2; j++) if (a[j].revents != b[j].revents) { printf("end %d: %x but %x\n", j, a[j].revents, b[j].revents); CHECK(false); }
+    for (int i = 0; i < 3; i++) {
+        FD_ZERO(&sets[0][i]); FD_ZERO(&sets[1][i]);
+        for (int j = 0; j < 2; j++) if (!is_closed[j] && rand() % 4) { FD_SET(ours[j], &sets[0][i]); FD_SET(theirs[j], &sets[1][i]); }
+    }
+    same(__LINE__, OURS(23, 64, ADDRESS(&sets[0][0]), ADDRESS(&sets[0][1]), ADDRESS(&sets[0][2]), ADDRESS(&none)),
+        real6(23, 64, ADDRESS(&sets[1][0]), ADDRESS(&sets[1][1]), ADDRESS(&sets[1][2]), ADDRESS(&none), 0));
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 2; j++) CHECK(is_closed[j] || !FD_ISSET(ours[j], &sets[0][i]) == !FD_ISSET(theirs[j], &sets[1][i]));
+}
+
+static void test_sockets() {
+    static uint8_t data[2][6000];
+    for (int round = 0; round < 1500; round++) {
+        int32_t ours[2], theirs[2];
+        bool is_closed[2] = { false };
+        int waiting[2] = { 0 };
+        srand(round);
+        new_disk();
+        flow_kind = round % 3;
+        snprintf(step, sizeof(step), "making sockets, kind %d, round %d", flow_kind, round);
+        make_pairs(ours, theirs);
+        for (int i = 0; i < 60; i++) {
+            int end = rand() % 2, call = rand() % 12;
+            uint64_t size = rand() % 4 ? rand() % 1400 : rand() % 3;
+            int flags = 0x4040 | (rand() % 6 == 0 ? 2 : 0) | (rand() % 6 == 0 ? 0x20 : 0);
+            snprintf(step, sizeof(step), "kind %d, round %d, step %d: %d on %d size %ld flags %x", flow_kind, round, i, call, end, (long) size, flags);
+            if (flow_kind == 1) flags &= ~0x20; // it means something else there
+            if (is_closed[end]) { compare_ready(ours, theirs, is_closed); continue; }
+            memset(data, 0, sizeof(data));
+            if (call < 4 && waiting[end] < 6) {
+                struct iovec parts[2][3];
+                struct msghdr message[2] = { 0 };
+                for (uint64_t j = 0; j < size; j++) data[0][j] = rand();
+                for (int j = 0; j < 2; j++) {
+                    parts[j][0] = (struct iovec) { data[0], size / 3 }; parts[j][1] = (struct iovec) { data[0] + size / 3, 0 }; parts[j][2] = (struct iovec) { data[0] + size / 3, size - size / 3 };
+                    message[j].msg_iov = parts[j]; message[j].msg_iovlen = 3;
+                }
+                int64_t result = call == 0 ? OURS(1, ours[end], ADDRESS(data[0]), size) : call == 1 ? OURS(46, ours[end], ADDRESS(&message[0]), flags & ~0x22) : OURS(44, ours[end], ADDRESS(data[0]), size, flags & ~0x22);
+                same(__LINE__, result, call == 0 ? real(1, theirs[end], ADDRESS(data[0]), size, 0) : call == 1 ? real(46, theirs[end], ADDRESS(&message[1]), flags & ~0x22, 0) : real6(44, theirs[end], ADDRESS(data[0]), size, flags & ~0x22, 0, 0));
+                waiting[end]++;
+            } else if (call < 9) {
+                struct iovec parts[2][3];
+                struct msghdr message[2] = { 0 };
+                size = rand() % 3 ? sizeof(data[0]) : size;
+                waiting[1 - end] = size == sizeof(data[0]) && !(flags & 2) ? (flow_kind == 2 ? waiting[1 - end] - 1 : 0) : waiting[1 - end];
+                if (waiting[1 - end] < 0) waiting[1 - end] = 0;
+                for (int j = 0; j < 2; j++) {
+                    parts[j][0] = (struct iovec) { data[j], size / 3 }; parts[j][1] = (struct iovec) { data[j] + size / 3, 0 }; parts[j][2] = (struct iovec) { data[j] + size / 3, size - size / 3 };
+                    message[j].msg_iov = parts[j]; message[j].msg_iovlen = 3; message[j].msg_flags = 77;
+                }
+                bool is_list = call == 7 && !(flow_kind != 2 && (flags & 2)); // we look at less
+                int64_t result = call == 6 ? OURS(0, ours[end], ADDRESS(data[0]), size) : is_list ? OURS(47, ours[end], ADDRESS(&message[0]), flags) : OURS(45, ours[end], ADDRESS(data[0]), size, flags);
+                same(__LINE__, result, call == 6 ? real(0, theirs[end], ADDRESS(data[1]), size, 0) : is_list ? real(47, theirs[end], ADDRESS(&message[1]), flags, 0) : real6(45, theirs[end], ADDRESS(data[1]), size, flags, 0, 0));
+                CHECK(memcmp(data[0], data[1], sizeof(data[0])) == 0);
+                if (is_list && result >= 0) CHECK((message[0].msg_flags & 0x20) == (message[1].msg_flags & 0x20));
+            } else if (call == 9 && rand() % 6 == 0 && flow_kind != 2) {
+                int how = rand() % 4;
+                // what is waiting when nobody wants it any more is different
+                if (how != 1 && waiting[1 - end] > 0) continue;
+                same(__LINE__, OURS(48, ours[end], how), real(48, theirs[end], how, 0, 0));
+                if (how == 0 || how == 2) break; // then both forget things in their own way
+            } else if (call == 10 && rand() % 6 == 0 && flow_kind != 2 && waiting[0] == 0 && waiting[1] == 0) {
+                same(__LINE__, OURS(3, ours[end]), real(3, theirs[end], 0, 0, 0));
+                is_closed[end] = true;
+                settle();
+                compare_ready(ours, theirs, is_closed);
+                int other = 1 - end;
+                if (is_closed[other]) break;
+                same(__LINE__, OURS(0, ours[other], ADDRESS(data[0]), 50), real(0, theirs[other], ADDRESS(data[1]), 50, 0));
+                int64_t result = OURS(44, ours[other], ADDRESS(data[0]), 50, 0x4000);
+                same(__LINE__, result, real6(44, theirs[other], ADDRESS(data[0]), 50, 0x4000, 0, 0));
+                settle();
+                same(__LINE__, OURS(44, ours[other], ADDRESS(data[0]), 50, 0x4000), real6(44, theirs[other], ADDRESS(data[0]), 50, 0x4000, 0, 0));
+                same(__LINE__, OURS(0, ours[other], ADDRESS(data[0]), 50), real(0, theirs[other], ADDRESS(data[1]), 50, 0));
+                break;
+            } else {
+                int count[2] = { 0 };
+                same(__LINE__, OURS(16, ours[end], 0x541B, ADDRESS(&count[0])), real(16, theirs[end], 0x541B, ADDRESS(&count[1]), 0));
+                if (flow_kind != 0) same(__LINE__, count[0], count[1]);
+                else CHECK(!count[0] == !count[1]); // newer versions of Linux count too much
+            }
+            settle();
+            compare_ready(ours, theirs, is_closed);
+        }
+        for (int i = 0; i < 2; i++) if (!is_closed[i]) real(3, theirs[i], 0, 0, 0);
+        linux_close_all(task.linux_program);
+        for (int i = 0; i < 200; i++) { now += 1000; net_poll(); } // let connections end
+        end_program();
+    }
+}
+
+// The same call on both, with the same values except for the number
+#define BOTH(call, ours, theirs, ...) do { \
+    uint64_t values[6] = { 0, __VA_ARGS__ }; \
+    values[0] = ours; \
+    int64_t result = linux_run_call(call, values); \
+    same(__LINE__, result, real6(call, theirs, values[1], values[2], values[3], values[4], values[5])); \
+} while (0)
+
+static void test_socket_cases() {
+    uint8_t data[2000] = { 0 };
+    struct sockaddr_in internet = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK), .sin_port = htons(45671) };
+    struct sockaddr_un local = { .sun_family = AF_UNIX, .sun_path = "sock" };
+    struct sockaddr_un hidden = { .sun_family = AF_UNIX, .sun_path = "\0folf-os-test" };
+    int a, b, c, d;
+    new_disk();
+    snprintf(step, sizeof(step), "socket cases");
+
+    // kinds
+    static const int kinds[][3] = { { 16, 3, 0 }, { 99, 1, 0 }, { 2, 1, 17 }, { 2, 2, 6 }, { 2, 9, 0 }, { 2, 1 | 0x100, 0 }, { 1, 1, 6 } };
+    for (size_t i = 1; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        snprintf(step, sizeof(step), "kind %zu", i);
+        same(__LINE__, OURS(41, kinds[i][0], kinds[i][1], kinds[i][2]), real(41, kinds[i][0], kinds[i][1], kinds[i][2], 0));
+    }
+    CHECK(OURS(41, 16, 3, 0) == -97 && OURS(41, 10, 1, 0) == -97);
+
+    for (int kind = 0; kind < 3; kind++) {
+        int type = kind == 2 ? SOCK_DGRAM : SOCK_STREAM;
+        snprintf(step, sizeof(step), "a new socket of kind %d", kind);
+        a = OURS(41, kind == 0 ? 1 : 2, type, 0);
+        b = real(41, kind == 0 ? 1 : 2, type, 0, 0);
+        bool open[2] = { false, true };
+        compare_ready((int32_t[2]) { a, a }, (int32_t[2]) { b, b }, open);
+        int yes = 1, value[2];
+        BOTH(54, a, b, 1, 2, ADDRESS(&yes), 4);
+        BOTH(54, a, b, 1, 2, ADDRESS(&yes), 3);
+        BOTH(54, a, b, 1, 4000, ADDRESS(&yes), 4);
+        static const int asked[] = { 2, 3, 4, 30, 38, 39 };
+        for (size_t i = 0; i < 6; i++) {
+            socklen_t size[2] = { 4, 4 };
+            if (asked[i] == 2) continue;
+            same(__LINE__, OURS(55, a, 1, asked[i], ADDRESS(&value[0]), ADDRESS(&size[0])), real6(55, b, 1, asked[i], ADDRESS(&value[1]), ADDRESS(&size[1]), 0));
+            same(__LINE__, value[0], value[1]);
+            CHECK(size[0] == size[1]);
+        }
+        struct timeval limit = { 1, 500000 }, back[2];
+        socklen_t size[2] = { 16, 16 };
+        BOTH(54, a, b, 1, 20, ADDRESS(&limit), 16);
+        same(__LINE__, OURS(55, a, 1, 20, ADDRESS(&back[0]), ADDRESS(&size[0])), real6(55, b, 1, 20, ADDRESS(&back[1]), ADDRESS(&size[1]), 0));
+        CHECK(back[0].tv_sec == 1 && back[0].tv_usec == 500000 && back[1].tv_usec == 500000);
+        BOTH(8, a, b, 0, 0);
+        BOTH(77, a, b, 5);
+        BOTH(74, a, b, 0);
+        BOTH(43, a, b, 0, 0);
+        BOTH(48, a, b, 1);
+        BOTH(45, a, b, ADDRESS(data), 5, 0x40);
+        BOTH(44, a, b, ADDRESS(data), 5, 0x4040);
+        socklen_t length = sizeof(data);
+        BOTH(52, a, b, ADDRESS(data), ADDRESS(&length));
+        BOTH(42, a, b, ADDRESS(data), 1);
+        if (kind != 0) BOTH(49, a, b, ADDRESS(&local), 8);
+        struct sockaddr_in elsewhere = internet;
+        elsewhere.sin_addr.s_addr = htonl(0x08080808);
+        if (kind != 0) BOTH(49, a, b, ADDRESS(&elsewhere), 16);
+        struct stat info[2];
+        same(__LINE__, OURS(5, a, ADDRESS(&info[0])), real(5, b, ADDRESS(&info[1]), 0, 0));
+        CHECK(info[0].st_mode == info[1].st_mode);
+        BOTH(3, a, b, 0);
+    }
+    a = OURS(2, ADDRESS("/dev/null"), 0);
+    CHECK(OURS(44, a, ADDRESS(data), 1) == -88 && OURS(3, a) == 0 && OURS(44, 9, ADDRESS(data), 1) == -9);
+
+    // nobody is there
+    for (int i = 0; i < 2; i++) {
+        snprintf(step, sizeof(step), "nobody %d", i);
+        a = OURS(41, 2, SOCK_STREAM | (i ? 04000 : 0), 0); b = real(41, 2, SOCK_STREAM | (i ? 04000 : 0), 0, 0);
+        BOTH(42, a, b, ADDRESS(&internet), 16);
+        settle();
+        if (i) {
+            int value[2]; socklen_t size = 4;
+            compare_ready((int32_t[2]) { a, a }, (int32_t[2]) { b, b }, (bool[2]) { false, true });
+            OURS(55, a, 1, 4, ADDRESS(&value[0]), ADDRESS(&size)); real6(55, b, 1, 4, ADDRESS(&value[1]), ADDRESS(&size), 0);
+            CHECK(value[0] == 111 && value[1] == 111);
+        }
+        BOTH(3, a, b, 0);
+    }
+
+    // a server, with names and ports
+    for (int kind = 0; kind < 3; kind++) {
+        uint64_t address = kind == 0 ? ADDRESS(&local) : kind == 1 ? ADDRESS(&hidden) : ADDRESS(&internet);
+        uint64_t size = kind == 0 ? 7 : kind == 1 ? 15 : 16;
+        int family = kind == 2 ? 2 : 1;
+        struct sockaddr_un name[2] = { 0 };
+        socklen_t length[2] = { sizeof(name[0]), sizeof(name[1]) };
+        snprintf(step, sizeof(step), "server of kind %d", kind);
+        a = OURS(41, family, 1, 0); b = real(41, family, 1, 0, 0);
+        c = OURS(41, family, 1, 0); d = real(41, family, 1, 0, 0);
+        int yes = 1;
+        BOTH(54, a, b, 1, 2, ADDRESS(&yes), 4);
+        BOTH(42, c, d, address, size);
+        BOTH(49, a, b, address, size);
+        if (kind != 0) BOTH(49, a, b, address, size);
+        BOTH(42, c, d, address, size); // it has a name, but doesn't listen
+        BOTH(50, a, b, 2);
+        BOTH(49, c, d, address, size);
+        compare_ready((int32_t[2]) { a, a }, (int32_t[2]) { b, b }, (bool[2]) { false, true });
+        BOTH(42, c, d, address, size);
+        settle();
+        BOTH(42, c, d, address, size);
+        BOTH(50, c, d, 2);
+        compare_ready((int32_t[2]) { a, c }, (int32_t[2]) { b, d }, (bool[2]) { false });
+        int one = OURS(43, a, ADDRESS(&name[0]), ADDRESS(&length[0])), other = real(43, b, ADDRESS(&name[1]), ADDRESS(&length[1]), 0);
+        CHECK(one >= 0 && other >= 0);
+        same(__LINE__, length[0], length[1]);
+        length[0] = length[1] = sizeof(name[0]);
+        same(__LINE__, OURS(51, one, ADDRESS(&name[0]), ADDRESS(&length[0])), real(51, other, ADDRESS(&name[1]), ADDRESS(&length[1]), 0));
+        if (kind != 0) CHECK(length[0] == length[1] && memcmp(&name[0], &name[1], length[0]) == 0);
+        else CHECK(strcmp(name[0].sun_path, "/sock") == 0); // ours has the folder too
+        // accept doesn't wait here
+        BOTH(72, a, b, 4, 04000);
+        BOTH(43, a, b, 0, 0);
+        // what was sent before closing still arrives
+        BOTH(1, c, d, ADDRESS("hello"), 5);
+        BOTH(3, c, d, 0);
+        settle();
+        BOTH(0, one, other, ADDRESS(data), 100);
+        CHECK(memcmp(data, "hello", 5) == 0);
+        BOTH(0, one, other, ADDRESS(data), 100);
+        BOTH(3, one, other, 0);
+        BOTH(3, a, b, 0);
+        a = OURS(41, family, 1, 0); b = real(41, family, 1, 0, 0);
+        BOTH(54, a, b, 1, 2, ADDRESS(&yes), 4);
+        // the name stays on Linux, until it is removed like a file
+        if (kind == 0) { same(__LINE__, OURS(87, ADDRESS("sock")), -2); real(87, ADDRESS("sock"), 0, 0, 0); }
+        BOTH(49, a, b, address, size);
+        if (kind == 0) same(__LINE__, OURS(87, ADDRESS("sock")), real(87, ADDRESS("sock"), 0, 0, 0));
+        BOTH(3, a, b, 0);
+    }
+
+    // waiting has an end
+    int32_t pair[2];
+    struct timeval limit = { 0, 30000 }, none = { 0, 20001 };
+    fd_set set;
+    CHECK(OURS(53, 1, 1, 0, ADDRESS(pair)) == 0 && OURS(54, pair[0], 1, 20, ADDRESS(&limit), 16) == 0);
+    uint64_t start = now;
+    CHECK(OURS(0, pair[0], ADDRESS(data), 5) == -11 && now - start == 30);
+    FD_ZERO(&set); FD_SET(pair[0], &set);
+    start = now;
+    CHECK(OURS(23, pair[0] + 1, ADDRESS(&set), 0, 0, ADDRESS(&none)) == 0 && now - start == 21 && !FD_ISSET(pair[0], &set) && none.tv_usec == 0);
+    FD_SET(20, &set);
+    CHECK(OURS(23, 21, ADDRESS(&set), 0, 0, ADDRESS(&none)) == -9 && OURS(23, -1, 0, 0, 0, 0) == -22 && OURS(270, 5, 1, 0, 0, 0, 0) == -14);
+    task.is_stop_wanted = true;
+    CHECK(OURS(0, pair[1], ADDRESS(data), 5) == -4 && OURS(23, 0, 0, 0, 0, 0) == -4);
+    task.is_stop_wanted = false;
+    // a list that is too long, and open files
+    struct msghdr message = { .msg_iov = (struct iovec*) data, .msg_iovlen = 2000 };
+    CHECK(OURS(46, pair[0], ADDRESS(&message), 0) == -90 && OURS(46, pair[0], 1, 0) == -14);
+    message.msg_iovlen = 0; message.msg_controllen = 20;
+    CHECK(OURS(46, pair[0], ADDRESS(&message), 0) == -95);
+
+    // several packets at once, as used for names of computers
+    struct { struct msghdr msg_hdr; unsigned msg_len; } many[2] = { 0 };
+    struct iovec parts[2] = { { data, 3 }, { data, 4 } };
+    int port = OURS(41, 2, 2, 0);
+    CHECK(OURS(49, port, ADDRESS(&internet), 16) == 0 && OURS(42, port, ADDRESS(&internet), 16) == 0);
+    for (int i = 0; i < 2; i++) { many[i].msg_hdr.msg_iov = &parts[i]; many[i].msg_hdr.msg_iovlen = 1; }
+    CHECK(OURS(307, port, ADDRESS(many), 2, 0) == 2 && many[0].msg_len == 3 && many[1].msg_len == 4);
+    struct sockaddr_in from = { 0 };
+    socklen_t length = sizeof(from);
+    CHECK(OURS(45, port, ADDRESS(data), 100, 0, ADDRESS(&from), ADDRESS(&length)) == 3 && length == 16 && from.sin_port == internet.sin_port);
+    // without an address again
+    from.sin_family = AF_UNSPEC;
+    CHECK(OURS(42, port, ADDRESS(&from), 16) == 0 && OURS(44, port, ADDRESS(data), 1, 0) == -89);
+    CHECK(OURS(44, port, ADDRESS(data), 1473, 0, ADDRESS(&internet), 16) == -90);
+    linux_close_all(task.linux_program);
+
+    // the files with names of computers
+    CHECK(OURS(2, ADDRESS("/etc/resolv.conf"), 0) == -2);
+    net_settings.name_server = 0x0A7B0001;
+    a = OURS(2, ADDRESS("/etc/resolv.conf"), 0);
+    memset(data, 0, sizeof(data));
+    CHECK(a >= 0 && OURS(17, a, ADDRESS(data), 4, 7) == 4 && memcmp(data, "ver ", 4) == 0);
+    CHECK(OURS(0, a, ADDRESS(data), 100) == 22 && memcmp(data, "nameserver 10.123.0.1\n", 22) == 0 && OURS(0, a, ADDRESS(data), 100) == 0);
+    CHECK(OURS(8, a, 0, 2) == 22 && OURS(8, a, 100, 0) == 100 && OURS(0, a, ADDRESS(data), 100) == 0 && OURS(1, a, ADDRESS(data), 1) == -9);
+    struct stat info;
+    CHECK(OURS(4, ADDRESS("/etc/hosts"), ADDRESS(&info)) == 0 && info.st_size == 20 && S_ISREG(info.st_mode) && OURS(2, ADDRESS("/etc/hosts"), 1) == -2);
+    net_settings.name_server = 0;
+
+    // no memory leaks with a closed listener that still has visitors
+    a = OURS(41, 1, 1, 0);
+    CHECK(OURS(49, a, ADDRESS(&hidden), 15) == 0 && OURS(50, a, 5) == 0);
+    for (int i = 0; i < 3; i++) { c = OURS(41, 1, 1, 0); CHECK(OURS(42, c, ADDRESS(&hidden), 15) == 0); }
+    CHECK(OURS(3, a) == 0 && OURS(0, c, ADDRESS(data), 5) == 0);
+    linux_close_all(task.linux_program);
+    for (int i = 0; i < 200; i++) { now += 1000; net_poll(); }
+    end_program();
+    remove("sock");
+}
+
 static void test_full() {
     static uint8_t data[30000], back[30000];
     int64_t result, total = 0;
@@ -727,9 +1127,12 @@ int main() {
     CHECK(mkdtemp(folder) != NULL && chdir(folder) == 0);
 
     test_special_cases();
+    test_read_only();
     test_waiting();
     test_like_linux();
     test_pipes();
+    test_sockets();
+    test_socket_cases();
     test_full();
     test_power_cuts();
     test_dates();

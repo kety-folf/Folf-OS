@@ -34,6 +34,7 @@
 #define KEY_F9 0x43
 #define KEY_F10 0x44
 #define KEY_ENTER 0x1C
+#define MOST_STOP_KEYS 2 // that the program has not read yet
 #define KEY_ESC 0x01
 #define KEY_LEFT_LOGO 0x5B // these two are extended
 #define KEY_RIGHT_LOGO 0x5C
@@ -100,6 +101,34 @@ static int get_extended_key(uint8_t key) {
         case 0x4F: return KEY_END;
         case 0x53: return KEY_DELETE;
         default: return get_game_key(key, true);
+    }
+}
+
+// Some programs use Ctrl+C for something else. But if one doesn't read its keys any more,
+// it must still be possible to stop it.
+static bool add_stop_key(struct Console* console, char key) {
+    int unread = 0;
+
+    for (size_t i = console->typed_start; i != console->typed_end; i = (i + 1) % CONSOLE_KEYS) {
+        unread += console->typed[i] == key;
+    }
+    if (!console->foreground->wants_stop_keys || unread >= MOST_STOP_KEYS) {
+        return false;
+    }
+    add_typed(key);
+    return true;
+}
+
+// Ctrl and some signs also have a number on Linux.
+static char get_control_key(char character) {
+    switch (character) {
+        case '[': return 27;
+        case '\\': return 28;
+        case ']': return 29;
+        case '6': return 30;
+        case '-':
+        case '/': return 31;
+        default: return character >= 'a' && character <= 'z' ? character - 'a' + 1 : 0;
     }
 }
 
@@ -224,6 +253,9 @@ static void handle_scancode(uint8_t scancode) {
         if (console == NULL) {
             return;
         }
+        if ((key == KEY_C || key == KEY_Z) && console->foreground != console->owner && add_stop_key(console, get_control_key(keyboard_map[key]))) {
+            return;
+        }
         if (key == KEY_C) {
             // Ask only once: another processor can change it at any moment.
             struct Task* task = console->foreground;
@@ -237,8 +269,8 @@ static void handle_scancode(uint8_t scancode) {
             }
         } else if (key == KEY_Z) {
             console->is_background_wanted = true;
-        } else if (console->foreground->wants_control_keys && keyboard_map[key] >= 'a' && keyboard_map[key] <= 'z') {
-            add_typed(keyboard_map[key] - 'a' + 1); // the same numbers as on Linux
+        } else if (console->foreground->wants_control_keys && get_control_key(keyboard_map[key]) != 0) {
+            add_typed(get_control_key(keyboard_map[key])); // the same numbers as on Linux
         }
         return;
     }
@@ -258,6 +290,9 @@ static void handle_scancode(uint8_t scancode) {
     }
 
     if (character != 0) {
+        if (alt && is_all_wanted() && console_focused()->foreground->wants_control_keys) {
+            add_typed(27); // on Linux, Alt is the same as Escape before the key
+        }
         add_typed(character);
     }
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cpu_state.h"
+#include "linux_screen.h"
 #include "location.h"
 #include "tasks.h"
 
@@ -15,6 +16,7 @@
 
 #define LINUX_FILES 32
 #define LINUX_LINE_SIZE 256
+#define LINUX_TEXT_SIZE 64
 #define LINUX_SIGNALS 64
 
 // What an open file number stands for. Several numbers can share one, also in
@@ -28,6 +30,8 @@ enum LinuxFileKind {
     LINUX_ZERO,
     LINUX_RANDOM,
     LINUX_PIPE,
+    LINUX_SOCKET,
+    LINUX_TEXT, // a short file that isn't on the disk
 };
 
 struct LinuxFile {
@@ -35,9 +39,10 @@ struct LinuxFile {
     int users; // how many numbers
     int flags; // from opening it
     uint64_t position; // in a folder; files have theirs in the stream
-    struct Stream* stream; // of a file or pipe
+    struct Stream* stream; // of a file, pipe or socket
     struct SharedFile* file; // the one in the stream
     struct Location folder;
+    char text[LINUX_TEXT_SIZE];
 };
 
 // Settings of the terminal, as Linux programs know them
@@ -57,8 +62,7 @@ struct LinuxInput {
     char typed[LINUX_LINE_SIZE]; // a line that wasn't read completely yet
     uint32_t typed_start;
     uint32_t typed_end;
-    char escape[24]; // the start of a command for the terminal
-    uint32_t escape_length;
+    struct LinuxScreen screen;
 };
 
 // What to do for a signal, as programs give it
