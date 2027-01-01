@@ -20,7 +20,8 @@ be moved off it.
   at once.
 - **Commands:** `help ls cat write rm mkdir cd cp mv drives clear reboot`.
 - **Installer:** lists disks with sizes, warns that the whole disk is erased,
-  and only continues after `ERASE` is typed. Copies Folf-OS and GRUB.
+  and only continues after `ERASE` is typed. Copies Folf-OS, GRUB and
+  the [UEFI loader](uefi.md).
 - **Installed disk:** GRUB in the first 1 MB, then one FAT partition with the
   kernel at `/boot/kernel.a` (and `kernel.b` after an update). GRUB starts it with the option `installed`, which
   skips the menu and opens that drive.
@@ -43,7 +44,8 @@ be moved off it.
   `notes.txt` are the same file.
 - Disks must use an MBR partition table (or none), with 512-byte sectors.
   FAT12, exFAT, NTFS and GPT are not supported.
-- Starting an installed disk needs a BIOS, or Legacy Boot (CSM) on newer PCs.
+- A disk that was installed before version 1.7 only starts with a BIOS, or Legacy Boot
+  (CSM) on newer PCs. For UEFI, install again (see [uefi.md](uefi.md)).
 - Installing always erases the disk. To move to a newer Folf-OS, use `update`
   instead (see [updates.md](updates.md)).
 - All files are dated 1 January 1980.

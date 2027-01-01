@@ -7,9 +7,13 @@
 #define TAG_OPTIONS 1
 #define TAG_FILE 3
 #define TAG_MEMORY 6
+#define TAG_SCREEN 8
 #define TAG_SECTIONS 9
 #define TAG_ACPI_OLD 14
 #define TAG_ACPI_NEW 15
+#define TAG_SCREEN_SIZES 0x666C6F46 // our own. Others ignore what they don't know.
+
+#define SCREEN_IS_COLOR 1 // and not text, for example
 
 #define MEMORY_IS_RAM 1
 #define SECTION_SYMBOLS 2
@@ -49,6 +53,23 @@ struct MemoryTag {
     uint32_t version;
     uint8_t parts[];
 };
+
+struct ScreenTag {
+    struct Tag tag;
+    uint64_t address;
+    uint32_t row_bytes;
+    uint32_t width;
+    uint32_t height;
+    uint8_t bits;
+    uint8_t kind;
+    uint16_t reserved;
+    uint8_t red_place;
+    uint8_t red_size;
+    uint8_t green_place;
+    uint8_t green_size;
+    uint8_t blue_place;
+    uint8_t blue_size;
+} __attribute__((packed));
 
 // The sections of kernel.bin, in the ELF format.
 struct Section {
@@ -272,6 +293,29 @@ bool boot_info_next_program(uint32_t* index, const char** name, struct BootFile*
     }
 
     return false;
+}
+
+bool boot_info_get_screen(struct Graphics* graphics) {
+    const struct ScreenTag* tag = (const struct ScreenTag*) find_tag(TAG_SCREEN);
+
+    if (tag == NULL || tag->tag.size < sizeof(*tag) || tag->kind != SCREEN_IS_COLOR || tag->bits != 32
+        || tag->red_place != 16 || tag->green_place != 8 || tag->blue_place != 0 || tag->address == 0
+        || tag->row_bytes % 4 != 0 || tag->row_bytes / 4 < tag->width) {
+        return false;
+    }
+    if (graphics != NULL) {
+        *graphics = (struct Graphics) { (uint32_t*) tag->address, tag->width, tag->height, tag->row_bytes / 4 };
+    }
+    return true;
+}
+
+int boot_info_get_screen_sizes(uint32_t sizes[GRAPHICS_MOST_SIZES]) {
+    const struct Tag* tag = find_tag(TAG_SCREEN_SIZES);
+    uint32_t count = tag != NULL ? (tag->size - sizeof(*tag)) / sizeof(sizes[0]) : 0;
+
+    count = count < GRAPHICS_MOST_SIZES ? count : GRAPHICS_MOST_SIZES;
+    memcpy(sizes, tag + 1, count * sizeof(sizes[0]));
+    return count;
 }
 
 const void* boot_info_acpi() {

@@ -5,13 +5,15 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-// One bit for each page of the first 3 GB: 1 if it can be used. The 4th GB is
-// where devices are, and main.asm doesn't map anything above that.
-#define MAX_PAGES (3ull * 1024 * 1024 * 1024 / PAGE_SIZE)
+// One bit for each page: 1 if it can be used. At first there is only room for the
+// first 3 GB here. For more, pages_grow() makes longer lists.
+#define FIRST_PAGES (PAGES_FIRST_END / PAGE_SIZE)
 #define FIRST_PAGE 256 // the first 1 MB belongs to the BIOS and the screen
 
-static uint64_t is_free[MAX_PAGES / 64];
-static uint64_t is_ram[MAX_PAGES / 64]; // to catch freeing something wrong
+static uint64_t first_lists[2][FIRST_PAGES / 64];
+static uint64_t* is_free = first_lists[0];
+static uint64_t* is_ram = first_lists[1]; // to catch freeing something wrong
+static uint64_t num_pages = FIRST_PAGES; // in the lists
 static uint64_t total = 0;
 static uint64_t available = 0;
 static uint64_t search_start = FIRST_PAGE;
@@ -31,11 +33,35 @@ static void set_bit(uint64_t* bits, uint64_t page, bool value) {
 }
 
 void pages_init() {
-    memset(is_free, 0, sizeof(is_free));
-    memset(is_ram, 0, sizeof(is_ram));
+    memset(first_lists, 0, sizeof(first_lists));
+    is_free = first_lists[0];
+    is_ram = first_lists[1];
+    num_pages = FIRST_PAGES;
     total = 0;
     available = 0;
     search_start = FIRST_PAGE;
+}
+
+bool pages_grow(uint64_t end) {
+    uint64_t count = (end / PAGE_SIZE + 63) / 64 * 64;
+    uint64_t size = count / 8; // of one list
+    uint64_t list_pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+
+    if (count <= num_pages) {
+        return true;
+    }
+    uint8_t* lists = pages_alloc(2 * list_pages);
+    if (lists == NULL) {
+        return false;
+    }
+
+    memset(lists, 0, 2 * list_pages * PAGE_SIZE);
+    memcpy(lists, is_free, num_pages / 8);
+    memcpy(lists + list_pages * PAGE_SIZE, is_ram, num_pages / 8);
+    is_free = (uint64_t*) lists;
+    is_ram = (uint64_t*) (lists + list_pages * PAGE_SIZE);
+    num_pages = count;
+    return true;
 }
 
 void pages_add(uint64_t start, uint64_t end) {
@@ -46,8 +72,8 @@ void pages_add(uint64_t start, uint64_t end) {
     if (first < FIRST_PAGE) {
         first = FIRST_PAGE;
     }
-    if (last > MAX_PAGES) {
-        last = MAX_PAGES;
+    if (last > num_pages) {
+        last = num_pages;
     }
 
     for (uint64_t page = first; page < last; page++) {
@@ -64,8 +90,8 @@ void pages_take(uint64_t start, uint64_t end) {
     // every page that is even partly inside
     uint64_t last = end / PAGE_SIZE + (end % PAGE_SIZE != 0);
 
-    if (last > MAX_PAGES) {
-        last = MAX_PAGES;
+    if (last > num_pages) {
+        last = num_pages;
     }
 
     for (uint64_t page = start / PAGE_SIZE; page < last; page++) {
@@ -110,14 +136,14 @@ void* pages_alloc(uint64_t count) {
     }
 
     // carry on from last time, then try from the beginning
-    void* pages = alloc_between(search_start, MAX_PAGES, count);
-    return pages != NULL ? pages : alloc_between(FIRST_PAGE, MAX_PAGES, count);
+    void* pages = alloc_between(search_start, num_pages, count);
+    return pages != NULL ? pages : alloc_between(FIRST_PAGE, num_pages, count);
 }
 
 void pages_free(void* start, uint64_t count) {
     uint64_t first = (uint64_t) start / PAGE_SIZE;
 
-    if ((uint64_t) start % PAGE_SIZE != 0 || first >= MAX_PAGES || count > MAX_PAGES - first) {
+    if ((uint64_t) start % PAGE_SIZE != 0 || first >= num_pages || count > num_pages - first) {
         crash("pages_free was given a bad address");
     }
 

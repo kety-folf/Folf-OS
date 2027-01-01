@@ -23,7 +23,8 @@ without any change.
 | Close a window | **X** | Alt+F4, or type `exit` |
 
 A bigger window shows more lines and longer ones. The smallest is 40 x 12
-characters, and the biggest is the screen, up to 160 x 64 characters. Games always
+characters, and the biggest is the screen, up to 240 x 80 characters. Programs
+made for Folf-OS use at most 160 x 64 of them. Games always
 have 80 x 25, so they get bigger characters instead, and the window can't be
 smaller than that.
 
@@ -46,8 +47,8 @@ These close all windows, so you have to choose them twice if there are any.
 
 | | |
 |---|---|
-| Video card | A graphics mode of at least 800 x 600 with 32-bit color. 1024 x 768 is used if there is one. |
-| Memory | About 3 MB, and as much again for a picture as the background |
+| Video card | A graphics mode of at least 800 x 600 with 32-bit color. 1024 x 768 is used if there is one, until you [choose another](settings.md#the-size-of-the-screen). |
+| Memory | About 3 MB at 1024 x 768 and 8 MB at 1920 x 1080, and as much again for a picture as the background |
 | Mouse | PS/2, or a USB one that the BIOS makes look like that. Without one, use the keyboard. |
 
 If there is no such graphics mode, it says so and the text screen stays.
@@ -56,7 +57,8 @@ If there is no such graphics mode, it says so and the text screen stays.
 
 - **Graphics mode:** only the BIOS of the video card can switch to it on every PC,
   and that only works in 16-bit mode. So one processor goes back to 16-bit mode
-  for a moment.
+  for a moment. With [UEFI](uefi.md) there is no such BIOS: the loader switches to it
+  before Folf-OS starts, and it stays.
 - **Consoles:** a console is a screen of characters, the keys that were typed for it,
   and what a game shows. Each window has one, and so does the text screen. A task
   prints to its console and never knows if that is a window. The desktop looks for
@@ -83,6 +85,7 @@ If there is no such graphics mode, it says so and the text screen stays.
 | `kernel/canvas.c` | Draws boxes, letters, pictures and the pointer |
 | `kernel/background.c` | What is behind the windows |
 | `X86_64/graphics.c` | Finds and starts a graphics mode |
+| `kernel/screen_size.c`, `screen_size_file.c` | The size that someone chose |
 | `X86_64/bios.c`, `bios_call.asm` | Ask the BIOS something |
 | `X86_64/mouse.c` | Reads the mouse |
 | `X86_64/acpi.c`, `power.c` | Switch the computer off |

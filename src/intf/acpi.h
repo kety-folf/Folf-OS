@@ -27,6 +27,9 @@ struct AcpiMachine {
 // False if there are no such tables.
 bool acpi_find(struct AcpiMachine* machine);
 
+// Where the registers of the newer timer (HPET) are, or 0 if there is none
+uint64_t acpi_find_other_timer();
+
 // How to switch the computer off: write these values to these ports.
 struct AcpiPowerOff {
     uint16_t ports[2]; // the second can be 0, for none

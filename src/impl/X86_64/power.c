@@ -47,6 +47,13 @@ void power_reboot() {
     }
     port_write(0x64, 0xFE);
 
+    // and on newer ones without it, the chipset
+    for (int i = 0; i < SECOND / 2; i++) {
+        port_read(0x64);
+    }
+    port_write(0xCF9, 0x02);
+    port_write(0xCF9, 0x06);
+
     while (1) {
         __asm__ volatile ("hlt");
     }

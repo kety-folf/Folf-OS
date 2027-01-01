@@ -12,5 +12,6 @@ extern uint8_t stack_guard[]; // one page that must never be used
 extern uint8_t stack_bottom[];
 extern uint8_t stack_top[];
 
-extern uint64_t page_table_l2[];
+extern uint64_t page_table_l2[]; // for the first 4 GB
+extern uint64_t page_table_l3[];
 extern uint64_t page_table_l4[];

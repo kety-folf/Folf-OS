@@ -7,6 +7,7 @@
 
 // Call after interrupts_init().
 void keyboard_init();
+bool keyboard_exists(); // false if this computer can only have USB keyboards
 
 // Throw away keys that weren't handled. The keyboard sends no more interrupts
 // until old data has been read.

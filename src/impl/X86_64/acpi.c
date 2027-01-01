@@ -23,6 +23,11 @@
 #define POWER_OTHER_WAY (1 << 20) // has no such ports
 #define POWER_TABLE_SIZE 116
 
+// And in the table about the newer timer ("HPET")
+#define TIMER_ADDRESS_KIND 40 // 0 if it is in memory
+#define TIMER_ADDRESS 44
+#define TIMER_TABLE_SIZE 56
+
 // That other table is code for a small computer language. We only need this.
 #define CODE_NAME 0x08
 #define CODE_PACKAGE 0x12
@@ -175,6 +180,17 @@ static uint32_t read32(const struct Table* table, uint32_t place) {
 
     memcpy(&value, (const uint8_t*) table + place, sizeof(value));
     return value;
+}
+
+uint64_t acpi_find_other_timer() {
+    const struct Table* table = find_table("HPET");
+
+    // it is always with the other devices, in the last of the first 4 GB
+    if (table == NULL || table->size < TIMER_TABLE_SIZE || ((const uint8_t*) table)[TIMER_ADDRESS_KIND] != 0
+        || read32(table, TIMER_ADDRESS + 4) != 0 || read32(table, TIMER_ADDRESS) < 0xC0000000) {
+        return 0;
+    }
+    return read32(table, TIMER_ADDRESS);
 }
 
 // Read a small number of the code. False if it is something else.

@@ -47,6 +47,19 @@ picture /home/kety/cat.png
 The picture itself isn't copied, so keep the file. If it is gone, you get the color.
 In portable mode this file is on `ram:`, so it is lost at shutdown.
 
+## The size of the screen
+
+Open **Settings**, then **Size of the screen...**, and choose one with a click or the
+arrow keys and Enter. Only admins can, because it is for everyone.
+
+The new size is tried first. If you can't see the question whether to keep it, wait:
+after 20 seconds the old size is back. With UEFI it can't change while Folf-OS runs,
+so you have to restart the computer.
+
+It is saved in `/boot/screen.txt`, such as `1920x1080`. If your screen shows nothing
+after all, start from the boot disc, choose portable and type `rm hd0:/boot/screen.txt`.
+In portable mode the size is forgotten at shutdown, and with UEFI it can't be changed.
+
 ## How it works
 
 Picture files often come from strangers, and reading them is complicated. That is

@@ -46,7 +46,25 @@ static void test_pages() {
     pages_add(3000 * MB, 9000 * MB); // stops at 3 GB
     CHECK(pages_total() == 5 + 72 * 256);
 
+    // more than that needs longer lists, which keep what was there
     pages_init();
+    pages_add(START, START + SIZE);
+    uint8_t* first = pages_alloc(3);
+    CHECK(pages_grow(2000 * MB) && pages_available() == 4096 - 3); // short enough already
+    CHECK(pages_grow(70000 * MB) && pages_available() == 4096 - 3 - 2 * 547);
+    pages_add(3000 * MB, 9000 * MB);
+    pages_add(69999 * MB, 80000 * MB);
+    CHECK(pages_total() == 4096 + 6001 * 256);
+    void* high = pages_alloc(5000 * 256);
+    CHECK(high == (void*) (3000 * MB));
+    CHECK(pages_alloc(1001 * 256) == NULL);
+    pages_free(high, 5000 * 256);
+    pages_free(first, 3);
+    CHECK_CRASH(pages_free(first, 1), "not in use");
+    CHECK_CRASH(pages_free((void*) (70001 * MB), 1), "bad address");
+
+    pages_init();
+    CHECK(!pages_grow(70000 * MB)); // no memory for that
     pages_add(8 * MB, 9 * MB);
     pages_take(8 * MB + 4096 * 10 + 5, 8 * MB + 4096 * 11 + 5); // touches 2 pages
     CHECK(pages_available() == 254);

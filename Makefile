@@ -69,8 +69,38 @@ build/programs/%: programs/built_in/%.c $(program_library) build/lib/folf.o buil
 
 build/x86_64/built_in_files.o: $(built_in_files)
 
+# The loader for computers with UEFI. It also uses some files of the kernel.
+loader_source_files := $(wildcard src/uefi/*.c) $(patsubst %, src/impl/kernel/%.c, fat names string boot_state screen_size_file)
+loader_object_files := $(patsubst %.c, build/uefi/%.o, $(notdir $(loader_source_files)))
+vpath %.c src/uefi src/impl/kernel
+
+$(loader_object_files): build/uefi/%.o : %.c $(wildcard src/uefi/*.h)
+	mkdir -p build/uefi && \
+	$(CC) -c -I src/intf -ffreestanding -fpie -fvisibility=hidden -fno-stack-protector -fno-asynchronous-unwind-tables -ffunction-sections -mno-red-zone -mgeneral-regs-only -Os -Wall -Wextra $< -o $@
+
+build/uefi/enter.o: src/uefi/enter.asm
+	mkdir -p build/uefi && \
+	nasm -f elf64 $< -o $@
+
+build/uefi/loader.efi: $(loader_object_files) build/uefi/enter.o src/uefi/loader.ld
+	$(LD) -pie --no-dynamic-linker -z noexecstack -z norelro --gc-sections --oformat binary -T src/uefi/loader.ld -o $@ $(loader_object_files) build/uefi/enter.o
+
+# UEFI starts a file from a FAT file system, and that is also the only one that our loader
+# can read. So everything it needs is in one, after the normal files of the disc. That also makes
+# it a partition, for starting from a USB stick.
+UEFI_IMAGE := build/uefi/disc.img
+define make_uefi_image
+	rm -f $(UEFI_IMAGE) && \
+	mformat -C -i $(UEFI_IMAGE) -T 8192 -h 16 -s 32 -c 1 -v FOLF-OS :: && \
+	mmd -i $(UEFI_IMAGE) ::/EFI ::/EFI/BOOT ::/boot ::/boot/install && \
+	mcopy -i $(UEFI_IMAGE) build/uefi/loader.efi ::/EFI/BOOT/BOOTX64.EFI && \
+	mcopy -i $(UEFI_IMAGE) $(ISO)/boot/kernel.bin ::/boot/ && \
+	mcopy -i $(UEFI_IMAGE) $(ISO)/boot/install/boot.img $(ISO)/boot/install/core.img $(ISO)/boot/install/disk.cfg ::/boot/install/ && \
+	mcopy -s -i $(UEFI_IMAGE) $(ISO)/boot/programs ::/boot/
+endef
+
 .PHONY: build-x86_64
-build-x86_64: $(kernel_object_files) $(x86_64_object_files) $(program_files) $(package_files)
+build-x86_64: $(kernel_object_files) $(x86_64_object_files) $(program_files) $(package_files) build/uefi/loader.efi
 	mkdir -p dist/x86_64 && \
 	$(LD) -n -o dist/x86_64/kernel.bin -T src/targets/x86_64/linker.ld $(kernel_object_files) $(x86_64_object_files) && \
 	cp dist/x86_64/kernel.bin $(ISO)/boot/kernel.bin && \
@@ -80,7 +110,9 @@ build-x86_64: $(kernel_object_files) $(x86_64_object_files) $(program_files) $(p
 	cp $(GRUB)/boot.img $(ISO)/boot/install/boot.img && \
 	grub-mkimage -O i386-pc -d $(GRUB) -p "(,msdos1)/boot/grub" -o $(ISO)/boot/install/core.img biosdisk part_msdos fat multiboot2 boot normal test loadenv && \
 	tr -d '\r' < src/targets/x86_64/installed.cfg > $(ISO)/boot/install/disk.cfg && \
-	grub-mkrescue -d $(GRUB) -o dist/x86_64/kernel.iso $(ISO)
+	cp build/uefi/loader.efi $(ISO)/boot/install/loader.efi && \
+	$(make_uefi_image) && \
+	grub-mkrescue -d $(GRUB) -o dist/x86_64/kernel.iso $(ISO) -eltorito-alt-boot -append_partition 2 0xEF $(UEFI_IMAGE) -e --interval:appended_partition_2:all:: -no-emul-boot
 
 # Test the file system, network and memory code on this computer, without booting
 TEST_CC := gcc -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover -I src/intf
@@ -103,6 +135,7 @@ test:
 	$(TEST_CC) -O1 tests/screen_test.c src/impl/kernel/linux_screen.c -o build/tests/screen_test && \
 	$(TEST_CC) -O1 tests/cache_test.c src/impl/kernel/disk_cache.c -o build/tests/cache_test && \
 	$(TEST_CC) tests/memory_test.c src/impl/kernel/pages.c src/impl/kernel/memory.c -o build/tests/memory_test && \
+	$(TEST_CC) -O1 tests/uefi_test.c src/uefi/memory_map.c src/impl/kernel/fat.c src/impl/kernel/names.c src/impl/kernel/boot_state.c src/impl/kernel/screen_size_file.c -o build/tests/uefi_test && \
 	$(TEST_CC) tests/elf_test.c src/impl/kernel/elf.c -o build/tests/elf_test && \
 	$(TEST_CC) -DPASSWORD_ROUNDS=100 tests/accounts_test.c src/impl/kernel/accounts.c src/impl/kernel/permissions.c src/impl/kernel/sha256.c src/impl/kernel/location.c src/impl/kernel/fat.c src/impl/kernel/names.c -o build/tests/accounts_test && \
 	build/tests/fat_test && \
@@ -120,5 +153,6 @@ test:
 	build/tests/screen_test && \
 	build/tests/cache_test && \
 	build/tests/memory_test && \
+	build/tests/uefi_test && \
 	build/tests/elf_test && \
 	build/tests/accounts_test

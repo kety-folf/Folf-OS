@@ -13,6 +13,7 @@
 #include "tasks.h"
 #include "program.h"
 #include "speaker.h"
+#include "text_screen.h"
 #include "vga.h"
 
 #include <stdbool.h>
@@ -136,6 +137,7 @@ __attribute__((noreturn))
 static void finish_screen() {
     print_str("\nPress any key to restart. ");
     desktop_show_crash();
+    text_screen_update();
 
     // interrupts are off, so ask the keyboard directly
     while (port_read(0x64) & 1) {

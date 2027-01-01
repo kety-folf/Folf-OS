@@ -13,7 +13,7 @@ shows how much is in use.
 
 | File | Job |
 |---|---|
-| `kernel/pages.c` | Hands out 4 KB pages, from the list of RAM that GRUB gives us |
+| `kernel/pages.c` | Hands out 4 KB pages, from the list of RAM that GRUB or the [UEFI loader](uefi.md) gives us |
 | `kernel/memory.c` | Hands out pieces of any size |
 | `X86_64/paging.c` | Protects memory that must not be used |
 
@@ -42,7 +42,9 @@ To stop with a message when the kernel finds a problem itself, call
 
 ## Limits
 
-- Only the first 3 GB of RAM is used.
+- At most 512 GB of RAM is used, and one program can use 64 GB of it.
+- The list of pages above 3 GB is itself in the first 3 GB. If there is no room for it,
+  Folf-OS only uses the first 3 GB.
 - Folf-OS needs at least 16 MB, mostly for the 8 MB `ram:` drive. The desktop needs 24 MB.
 - A mistake in the kernel stops everything. A mistake in a program only stops
   that program (see [programs.md](programs.md)).

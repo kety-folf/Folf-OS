@@ -37,7 +37,8 @@ program can have more files, in a folder with its name next to it.
 
 For buttons, clicks and pictures there is [window.h](../programs/lib/window.h), and
 [picture.h](../programs/lib/picture.h) reads picture files. These only work on the
-desktop of Folf-OS 1.2 or newer. [Settings](settings.md) shows how.
+desktop of Folf-OS 1.2 or newer. [Settings](settings.md) shows how. The size of the
+whole screen is in [screen.h](../programs/lib/screen.h), for Folf-OS 1.7 or newer.
 
 To start other programs, or to read what `|` and `<` give, there is
 [start.h](../programs/lib/start.h), for Folf-OS 1.4 or newer. What you `print` goes to

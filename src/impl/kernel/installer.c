@@ -15,15 +15,20 @@
 //   sector 0        GRUB's first stage and the partition table
 //   sector 1...     the rest of GRUB
 //   sector 2048...  one FAT partition, with the kernel at /boot/kernel.a
+// UEFI doesn't use GRUB. It starts a file from the partition. Both are always there, so
+// the disk also works in another computer.
 #define PARTITION_START 2048
 #define MIN_DISK_SECTORS (16 * 2048) // 16 MB
 #define BOOT_CODE_SIZE 440
+#define LOADER_PATH "/EFI/BOOT/BOOTX64.EFI" // where UEFI looks for it
+#define TYPE_UEFI 0xEF
 
 struct InstallFiles {
     struct BootFile boot; // GRUB's first stage
     struct BootFile core; // the rest of GRUB
     struct BootFile kernel;
     struct BootFile config; // tells GRUB what to start
+    struct BootFile loader; // instead of GRUB, on computers with UEFI
 };
 
 static void print_disk(int number) {
@@ -142,6 +147,9 @@ static bool install_kernel(struct FatVolume* volume, const struct InstallFiles* 
         && fat_make_folder(volume, "/boot/grub") == FAT_OK
         && install_file(volume, boot_slot_path('a'), &files->kernel)
         && install_file(volume, "/boot/grub/grub.cfg", &files->config)
+        && fat_make_folder(volume, "/EFI") == FAT_OK
+        && fat_make_folder(volume, "/EFI/BOOT") == FAT_OK
+        && install_file(volume, LOADER_PATH, &files->loader)
         && boot_state_write(volume, &state) == FAT_OK;
 }
 
@@ -174,7 +182,8 @@ static void make_first_sector(uint8_t data[SECTOR_SIZE], const struct BootFile* 
     partition[1] = 0xFE; // old-style positions, not used on modern disks
     partition[2] = 0xFF;
     partition[3] = 0xFF;
-    partition[4] = volume->is_fat32 ? 0x0C : 0x0E;
+    // Some computers with UEFI only start from its own type. But other systems hide that.
+    partition[4] = boot_info_get_screen(NULL) ? TYPE_UEFI : volume->is_fat32 ? 0x0C : 0x0E;
     partition[5] = 0xFE;
     partition[6] = 0xFF;
     partition[7] = 0xFF;
@@ -214,7 +223,7 @@ static const char* install(struct BlockDevice* disk, const struct InstallFiles* 
         return "can't make your account";
     }
 
-    print_str("Installing GRUB...\n");
+    print_str("Making the disk ready to start...\n");
     make_first_sector(first_sector, &files->boot, &volume, num_sectors);
     if (!write_sectors(disk, 1, files->core.data, files->core.size) || !write_sectors(disk, 0, first_sector, SECTOR_SIZE)) {
         return "can't write GRUB to the disk";
@@ -229,6 +238,7 @@ void installer_run() {
     if (!boot_info_find_file("boot.img", &files.boot) || files.boot.size != SECTOR_SIZE
         || !boot_info_find_file("core.img", &files.core) || files.core.size > (PARTITION_START - 1) * SECTOR_SIZE
         || !boot_info_find_file("disk.cfg", &files.config)
+        || !boot_info_find_file("loader.efi", &files.loader)
         || !boot_info_find_file("kernel.bin", &files.kernel)) {
         print_str("The files needed to install are missing from the boot disc.\n");
         return;

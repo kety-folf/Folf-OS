@@ -9,10 +9,17 @@
 #include "timer.h"
 #include "user_memory.h"
 
+// Programs for Folf-OS only have room for this much. In a bigger window, the rest
+// stays black.
+#define APP_MAX_COLUMNS 160
+#define APP_MAX_ROWS 64
+
 static uint32_t get_size() {
     const struct Console* console = console_current();
+    int columns = console->columns < APP_MAX_COLUMNS ? console->columns : APP_MAX_COLUMNS;
+    int rows = console->rows < APP_MAX_ROWS ? console->rows : APP_MAX_ROWS;
 
-    return console->columns | console->rows << 16;
+    return columns | rows << 16;
 }
 
 int64_t app_screen_size() {
@@ -35,7 +42,8 @@ int64_t app_screen_show(uint64_t address, uint64_t size, int64_t cursor) {
 
     struct Console* console = console_current();
     const uint16_t* cells = (const uint16_t*) address;
-    int count = console->columns * console->rows;
+    int columns = get_size() & 0xFFFF;
+    int rows = get_size() >> 16;
 
     task->wants_all_keys = true;
     task->screen_size = get_size();
@@ -43,14 +51,16 @@ int64_t app_screen_show(uint64_t address, uint64_t size, int64_t cursor) {
     if (size != task->screen_size) {
         return task->screen_size;
     }
-    for (int i = 0; i < count; i++) {
-        console->cells[i / console->columns * console->stride + i % console->columns] = cells[i];
+    for (int row = 0; row < console->rows; row++) {
+        for (int column = 0; column < console->columns; column++) {
+            console->cells[row * console->stride + column] = row < rows && column < columns ? cells[row * columns + column] : ' ';
+        }
     }
     task->hides_cursor = cursor < 0;
-    if (cursor < 0 || cursor >= count) {
-        cursor = count - console->columns;
+    if (cursor < 0 || cursor >= columns * rows) {
+        cursor = (rows - 1) * columns;
     }
-    print_move_cursor(cursor % console->columns, cursor / console->columns);
+    print_move_cursor(cursor % columns, cursor / columns);
     return size;
 }
 

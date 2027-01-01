@@ -1,5 +1,6 @@
 #include "graphics.h"
 #include "bios.h"
+#include "boot_info.h"
 #include "paging.h"
 #include "string.h"
 
@@ -24,8 +25,6 @@
 #define BEST_HEIGHT 768
 #define MIN_WIDTH 800
 #define MIN_HEIGHT 600
-#define MAX_WIDTH 1920
-#define MAX_HEIGHT 1200
 
 struct VbeInfo {
     char signature[4];
@@ -104,24 +103,68 @@ static bool is_usable(const struct VbeInfo* info, const struct VbeMode* mode) {
     return (mode->attributes & needed) == needed && mode->memory_model == MODE_DIRECT_COLOR && mode->bits == 32
         && mode->red_size == 8 && mode->red_place == 16 && mode->green_size == 8 && mode->green_place == 8
         && mode->blue_size == 8 && mode->blue_place == 0
-        && mode->width >= MIN_WIDTH && mode->height >= MIN_HEIGHT && mode->width <= MAX_WIDTH && mode->height <= MAX_HEIGHT
+        && mode->width >= MIN_WIDTH && mode->height >= MIN_HEIGHT && mode->width <= GRAPHICS_MAX_WIDTH && mode->height <= GRAPHICS_MAX_HEIGHT
         && row_bytes >= mode->width * 4u && row_bytes % 4 == 0
         && mode->address >= 0x100000 && mode->address % 4096 == 0
         && (uint64_t) mode->address + row_bytes * mode->height <= 1ull << 32;
 }
 
-// Lower is better: the best size, and otherwise the smallest.
-static uint32_t rate(const struct VbeMode* mode) {
-    return mode->width == BEST_WIDTH && mode->height == BEST_HEIGHT ? 0 : (uint32_t) mode->width * mode->height;
+// Lower is better: what someone chose, then the best size, and otherwise the smallest.
+static uint32_t rate(const struct VbeMode* mode, uint32_t size) {
+    if ((mode->width | (uint32_t) mode->height << 16) == size) {
+        return 0;
+    }
+    return mode->width == BEST_WIDTH && mode->height == BEST_HEIGHT ? 1 : (uint32_t) mode->width * mode->height;
 }
 
-bool graphics_start(struct Graphics* graphics) {
+// ---- The sizes to choose from ----
+
+static uint32_t sizes[GRAPHICS_MOST_SIZES];
+static int num_sizes = 0;
+
+static uint32_t count_pixels(uint32_t size) {
+    return (size & 0xFFFF) * (size >> 16);
+}
+
+// Put it in its place. If there are too many, the biggest are left out.
+static void add_size(uint32_t width, uint32_t height) {
+    uint32_t size = width | height << 16;
+    int place = 0;
+
+    while (place < num_sizes && sizes[place] != size && count_pixels(sizes[place]) <= count_pixels(size)) {
+        place++;
+    }
+    if (place == GRAPHICS_MOST_SIZES || (place < num_sizes && sizes[place] == size)) {
+        return;
+    }
+    num_sizes += num_sizes < GRAPHICS_MOST_SIZES;
+    memmove(&sizes[place + 1], &sizes[place], (num_sizes - place - 1) * sizeof(sizes[0]));
+    sizes[place] = size;
+}
+
+int graphics_get_sizes(uint32_t list[GRAPHICS_MOST_SIZES]) {
+    if (boot_info_get_screen(NULL)) {
+        return boot_info_get_screen_sizes(list);
+    }
+    memcpy(list, sizes, num_sizes * sizeof(sizes[0]));
+    return num_sizes;
+}
+
+bool graphics_needs_restart() {
+    return boot_info_get_screen(NULL); // only UEFI itself can change it, and that is gone
+}
+
+bool graphics_start(struct Graphics* graphics, uint32_t size) {
     static struct VbeInfo info;
     static struct VbeMode mode;
     static uint16_t modes[MAX_MODES];
     struct VbeMode* best = NULL;
     static struct VbeMode best_mode;
     uint16_t best_number = 0;
+
+    if (boot_info_get_screen(graphics)) {
+        return graphics->width >= MIN_WIDTH && graphics->height >= MIN_HEIGHT;
+    }
 
     memset(&info, 0, sizeof(info));
     memcpy(info.signature, "VBE2", 4); // ask for everything since version 2
@@ -132,7 +175,11 @@ bool graphics_start(struct Graphics* graphics) {
     int count = read_modes(&info, modes);
     for (int i = 0; i < count; i++) {
         memset(&mode, 0, sizeof(mode));
-        if (call(VBE_GET_MODE, 0, modes[i], &mode) && is_usable(&info, &mode) && (best == NULL || rate(&mode) < rate(best))) {
+        if (!call(VBE_GET_MODE, 0, modes[i], &mode) || !is_usable(&info, &mode)) {
+            continue;
+        }
+        add_size(mode.width, mode.height);
+        if (best == NULL || rate(&mode, size) < rate(best, size)) {
             best_mode = mode;
             best = &best_mode;
             best_number = modes[i];
@@ -143,8 +190,7 @@ bool graphics_start(struct Graphics* graphics) {
     }
 
     uint32_t row_bytes = get_row_bytes(&info, best);
-    paging_speed_up_screen(best->address, row_bytes * best->height);
-    if (!call(VBE_SET_MODE, best_number | VBE_LINEAR, 0, NULL)) {
+    if (!paging_speed_up_screen(best->address, (uint64_t) row_bytes * best->height) || !call(VBE_SET_MODE, best_number | VBE_LINEAR, 0, NULL)) {
         graphics_end(); // it may have changed something
         return false;
     }
@@ -161,5 +207,8 @@ bool graphics_start(struct Graphics* graphics) {
 void graphics_end() {
     struct BiosRegisters registers = { .eax = TEXT_MODE };
 
+    if (boot_info_get_screen(NULL)) {
+        return; // text_screen.c takes care of that
+    }
     bios_video(&registers, NULL);
 }

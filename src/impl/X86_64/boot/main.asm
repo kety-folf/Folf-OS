@@ -3,6 +3,7 @@ global stack_guard
 global stack_bottom
 global stack_top
 global page_table_l2
+global page_table_l3
 global page_table_l4
 extern long_mode_start
 

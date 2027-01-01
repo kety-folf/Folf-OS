@@ -3,7 +3,6 @@
 
 #include <stddef.h>
 
-#define MAX_ROW 1920 // the same as in graphics.c
 
 // The mouse pointers: X is black, O is white
 #define MAX_POINTER_HEIGHT 19
@@ -114,7 +113,7 @@ static uint64_t count_pages() {
 }
 
 bool canvas_start(const struct Graphics* graphics) {
-    if (graphics->width > MAX_ROW) {
+    if (graphics->width > GRAPHICS_MAX_WIDTH) {
         return false;
     }
     screen = *graphics;
@@ -257,7 +256,7 @@ static void add_pointer(uint32_t* pixels, int x, int y, int width) {
 }
 
 void canvas_show(int x, int y, int width, int height) {
-    static uint32_t pixels[MAX_ROW];
+    static uint32_t pixels[GRAPHICS_MAX_WIDTH];
 
     if (!clip(&x, &y, &width, &height)) {
         return;
