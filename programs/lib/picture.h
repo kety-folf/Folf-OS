@@ -1,6 +1,7 @@
 #pragma once
 
 #include "folf.h"
+#include "inflate.h"
 
 // Reads PNG, JPEG and BMP files. They often come from strangers, so nothing in
 // them is trusted.
@@ -36,6 +37,3 @@ const char* picture_make(struct Picture* picture, uint64_t width, uint64_t heigh
 const char* png_read(const uint8_t* data, size_t size, struct Picture* picture);
 const char* jpeg_read(const uint8_t* data, size_t size, struct Picture* picture);
 const char* bmp_read(const uint8_t* data, size_t size, struct Picture* picture);
-
-// Unpack what PNG files contain (zlib). True if it gave exactly to_size bytes.
-bool inflate(const uint8_t* data, size_t size, uint8_t* to, size_t to_size);

@@ -54,7 +54,8 @@ it fails. So an old file can never end up on the next flash drive.
 - On a USB 2 controller, USB 1 devices such as keyboards only work behind a USB 2 hub. Many
   PCs from 2009 to 2012 have one inside. This was only tried with a pretended controller.
   Without a hub, they only work if the BIOS makes them look like PS/2 ones.
-- Flash drives need FAT16, FAT32 or exFAT, and 512-byte sectors.
+- Flash drives need 512-byte sectors, and FAT16, FAT32 or exFAT. Ones with ext4, NTFS or Btrfs
+  can only be read.
 - Writing big files to a flash drive can be slow, because it gets one sector at a time.
 - No volume keys, mouse wheels or extra buttons. Some gaming keyboards only send up to six
   keys at once.

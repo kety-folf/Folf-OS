@@ -13,8 +13,9 @@ be moved off it.
   disks. One FAT implementation (`fat.c`) is used for every drive.
 - **exFAT** (`exfat.c`), which most flash drives above 32 GB have. Reading and writing both
   work. Only what is different from FAT is in that file, so programs notice nothing.
+- **ext4, NTFS and Btrfs** can be read, but not changed. See [other-drives.md](other-drives.md).
 - **Portable mode:** files live on `ram:`, an 8 MB FAT16 drive in memory.
-- **Other drives:** every FAT or exFAT partition found at boot becomes `hd0:`, `hd1:`...
+- **Other drives:** every partition found at boot that Folf-OS can read becomes `hd0:`, `hd1:`...
   Copy a file off with `cp notes.txt hd0:` or `mv notes.txt hd0:`.
 - **Disk drivers:** IDE (ATA) disks on the two standard channels (`ata.c`), SATA disks
   (`ahci.c`) and NVMe disks (`nvme.c`). Up to 8 disks are used.
@@ -51,7 +52,7 @@ be moved off it.
   systems, other letters are shown as `?`.
 - Capital letters are kept, but they don't make another name: `Notes.txt` and
   `notes.txt` are the same file.
-- Disks must have 512-byte sectors, or say that they do. FAT12, NTFS and ext4 are
+- Disks must have 512-byte sectors, or say that they do. FAT12 is
   not supported.
 - Files of 4 GB or more can be on an exFAT drive, and be renamed or deleted. They can't be
   opened or copied.

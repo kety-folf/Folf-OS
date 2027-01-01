@@ -1,4 +1,4 @@
-#include "picture.h"
+#include "inflate.h"
 
 // Unpacks "deflate" data, like in PNG and zip files. It is made of blocks with
 // letters, and with pieces that were there before: "go 20 back and copy 7". How
@@ -228,7 +228,7 @@ static bool copy_packed(struct Input* input, const struct Codes* letters, const 
     }
 }
 
-bool inflate(const uint8_t* data, size_t size, uint8_t* to, size_t to_size) {
+bool inflate_part(const uint8_t* data, size_t size, uint8_t* to, size_t to_size, size_t* unpacked) {
     static struct Codes letters;
     static struct Codes distances;
     struct Input input = { .data = data, .size = size, .position = 2 };
@@ -257,5 +257,12 @@ bool inflate(const uint8_t* data, size_t size, uint8_t* to, size_t to_size) {
             return false;
         }
     }
-    return done == to_size;
+    *unpacked = done;
+    return true;
+}
+
+bool inflate(const uint8_t* data, size_t size, uint8_t* to, size_t to_size) {
+    size_t done;
+
+    return inflate_part(data, size, to, to_size, &done) && done == to_size;
 }

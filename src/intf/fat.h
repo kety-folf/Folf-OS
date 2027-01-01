@@ -21,15 +21,21 @@ enum FatResult {
     FAT_DEVICE_ERROR,
     FAT_NOT_ALLOWED, // only from permissions.c
     FAT_TOO_BIG, // for what someone wants to do with it
+    FAT_CANT_READ, // encrypted, or packed in a way that we don't know
 };
 
 // Where a file or folder is. The lower half is its first cluster, or 0 if it has none. On
 // exFAT, the upper half can say how many clusters are next to each other from there.
-// Otherwise it is 0, and the table on the drive says which one is next.
+// Otherwise it is 0, and the table on the drive says which one is next. Other file systems have
+// their own numbers here (see other_files.h).
 typedef uint64_t FatPlace;
+
+struct OtherKind;
 
 struct FatVolume {
     struct BlockDevice* device;
+    const struct OtherKind* other; // not NULL for ext4, NTFS and Btrfs, which are only read
+    void* other_data;
     bool is_fat32;
     bool is_exfat;
     uint32_t sectors_per_cluster;
@@ -50,8 +56,10 @@ struct FatVolume {
     uint8_t fat_cache[SECTOR_SIZE];
     uint8_t folder_cache[SECTOR_SIZE];
 
+    uint64_t start; // not FAT16 and FAT32
+    uint64_t num_sectors; // only for the other ones
+
     // exFAT only: which clusters are used, and the last sector of that
-    uint64_t start;
     uint64_t bitmap_start;
     uint64_t bitmap_sector;
     bool is_percent_unknown;
@@ -68,6 +76,7 @@ struct FatEntry {
     uint64_t written; // exFAT only: what comes after this counts as zeros. For a folder, its size.
     FatPlace cluster;
     uint32_t changed; // the date, see file_date.h
+    uint64_t number; // the one that it has on ext4, NTFS and Btrfs, and 0 on others
 
     // where the entry itself is stored
     FatPlace folder;

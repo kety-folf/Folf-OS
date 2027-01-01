@@ -56,6 +56,7 @@ int64_t linux_problem(enum FatResult result) {
         case FAT_IS_A_FOLDER: return LINUX_IS_A_FOLDER;
         case FAT_NOT_EMPTY: return LINUX_NOT_EMPTY;
         case FAT_READ_ONLY:
+        case FAT_CANT_READ:
         case FAT_NOT_ALLOWED: return LINUX_NO_PERMISSION;
         case FAT_TOO_BIG: return LINUX_FILE_TOO_BIG;
         case FAT_BAD_NAME: return LINUX_BAD_VALUE;
@@ -153,6 +154,9 @@ int64_t linux_find_path(int folder, uint64_t path, struct Location* location) {
 // ---- Information ----
 
 static uint64_t get_number(const struct FatEntry* entry) {
+    if (entry->number != 0) {
+        return entry->number + 1; // the root folder has 1
+    }
     // a folder can be found in several ways, but always has the same cluster
     return entry->is_folder ? (uint64_t) (uint32_t) entry->cluster + 1 : 1ull << 56 | (uint64_t) (uint32_t) entry->folder << 24 | entry->last_index;
 }

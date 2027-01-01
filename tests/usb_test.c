@@ -312,6 +312,7 @@ void tasks_start(struct Task* task, void (*run)()) { (void) task; (void) run; }
 void tasks_rest_for(uint32_t ms) { (void) ms; }
 void crash(const char* reason) { printf("crash: %s\n", reason); exit(1); }
 static int pieces = 0;
+uint64_t clock_ms() { return 0; }
 void* memory_alloc(size_t size) { pieces++; return calloc(1, size); }
 void memory_free(void* memory) { pieces -= memory != NULL; free(memory); }
 void* pages_alloc(uint64_t count) { return calloc(count, PAGE_SIZE); }

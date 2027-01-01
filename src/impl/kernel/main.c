@@ -39,7 +39,8 @@ static bool has_disk_id(struct FatVolume* volume, const struct BootFile* id) {
     uint8_t data[SECTOR_SIZE];
     uint32_t length;
 
-    if (fat_find(volume, DISK_ID_PATH, &entry) != FAT_OK || entry.is_folder || entry.size != DISK_ID_SIZE) {
+    // Folf-OS is never on a drive that it can't write to
+    if (volume->other != NULL || fat_find(volume, DISK_ID_PATH, &entry) != FAT_OK || entry.is_folder || entry.size != DISK_ID_SIZE) {
         return false;
     }
 

@@ -8,8 +8,8 @@ struct Drive {
     struct FatVolume volume;
 };
 
-// Make an empty memory drive and find every FAT or exFAT partition on the disks. Can be called
-// again after a disk was changed.
+// Make an empty memory drive and find every partition on the disks that we can read. Can be
+// called again after a disk was changed.
 void drives_init();
 
 // For disks that come and go. What was on one stays in memory, because something may still

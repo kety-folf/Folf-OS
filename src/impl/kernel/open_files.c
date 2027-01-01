@@ -56,7 +56,7 @@ const char* problem_text(int64_t problem) {
     if (problem <= PROBLEM_NET && problem >= PROBLEM_NET - NET_WAITING) {
         return net_error(PROBLEM_NET - problem);
     }
-    return problem <= 0 && problem >= -FAT_TOO_BIG ? fat_error(-problem) : "unknown problem";
+    return problem <= 0 && problem >= -FAT_CANT_READ ? fat_error(-problem) : "unknown problem";
 }
 
 int64_t problem_from_stream(int64_t result) {

@@ -124,10 +124,14 @@ build-x86_64: $(kernel_object_files) $(x86_64_object_files) $(program_files) $(p
 # Test the file system, network and memory code on this computer, without booting
 TEST_CC := gcc -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover -I src/intf
 
+# ext4, NTFS and Btrfs
+other_file_systems := $(patsubst %, src/impl/kernel/%.c, other_files ext4 ntfs btrfs unpack unpack_zlib unpack_zstd file_date date)
+
 .PHONY: test
 test:
 	mkdir -p build/tests && \
 	$(TEST_CC) -O1 tests/exfat_test.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c -o build/tests/exfat_test && \
+	$(TEST_CC) -O1 tests/other_test.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/other_test && \
 	$(TEST_CC) tests/fat_test.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c -o build/tests/fat_test && \
 	$(TEST_CC) tests/net_test.c src/impl/kernel/net.c src/impl/kernel/udp.c src/impl/kernel/connections.c src/impl/kernel/tcp.c src/impl/kernel/http.c src/impl/kernel/tls.c src/impl/kernel/cipher.c src/impl/kernel/x25519.c src/impl/kernel/number25519.c src/impl/kernel/sha256.c src/impl/kernel/dhcp.c src/impl/kernel/dns.c src/impl/kernel/names.c -o build/tests/net_test && \
 	$(TEST_CC) -O1 tests/connection_test.c src/impl/kernel/connections.c src/impl/kernel/udp.c -o build/tests/connection_test && \
@@ -145,8 +149,8 @@ test:
 	$(TEST_CC) -O1 tests/pipe_test.c src/impl/kernel/streams.c src/impl/kernel/sockets.c src/impl/kernel/connections.c src/impl/kernel/udp.c src/impl/kernel/net_user.c src/impl/kernel/net.c src/impl/kernel/command_line.c src/impl/kernel/shared_files.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c -o build/tests/pipe_test && \
 	$(TEST_CC) -O1 tests/screen_test.c src/impl/kernel/linux_screen.c -o build/tests/screen_test && \
 	$(TEST_CC) -O1 tests/partition_test.c src/impl/kernel/partitions.c src/impl/kernel/disk_info.c -o build/tests/partition_test && \
-	$(TEST_CC) -O1 tests/usb_test.c src/impl/kernel/usb_disk.c src/impl/kernel/usb_input.c src/impl/kernel/usb_keys.c src/impl/kernel/drives.c src/impl/kernel/disk_cache.c src/impl/kernel/disk_info.c src/impl/kernel/partitions.c src/impl/kernel/ram_disk.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c -o build/tests/usb_test && \
-	$(TEST_CC) -O1 -DUSB_2 tests/usb_test.c src/impl/kernel/usb_controller.c src/impl/x86_64/ehci.c src/impl/kernel/usb_disk.c src/impl/kernel/usb_input.c src/impl/kernel/usb_keys.c src/impl/kernel/drives.c src/impl/kernel/disk_cache.c src/impl/kernel/disk_info.c src/impl/kernel/partitions.c src/impl/kernel/ram_disk.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c -o build/tests/usb_2_test && \
+	$(TEST_CC) -O1 tests/usb_test.c src/impl/kernel/usb_disk.c src/impl/kernel/usb_input.c src/impl/kernel/usb_keys.c src/impl/kernel/drives.c src/impl/kernel/disk_cache.c src/impl/kernel/disk_info.c src/impl/kernel/partitions.c src/impl/kernel/ram_disk.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/usb_test && \
+	$(TEST_CC) -O1 -DUSB_2 tests/usb_test.c src/impl/kernel/usb_controller.c src/impl/x86_64/ehci.c src/impl/kernel/usb_disk.c src/impl/kernel/usb_input.c src/impl/kernel/usb_keys.c src/impl/kernel/drives.c src/impl/kernel/disk_cache.c src/impl/kernel/disk_info.c src/impl/kernel/partitions.c src/impl/kernel/ram_disk.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/usb_2_test && \
 	$(TEST_CC) -O1 tests/cache_test.c src/impl/kernel/disk_cache.c -o build/tests/cache_test && \
 	$(TEST_CC) tests/memory_test.c src/impl/kernel/pages.c src/impl/kernel/memory.c -o build/tests/memory_test && \
 	$(TEST_CC) -O1 tests/uefi_test.c src/uefi/memory_map.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c src/impl/kernel/boot_state.c src/impl/kernel/screen_size_file.c -o build/tests/uefi_test && \
@@ -155,6 +159,7 @@ test:
 	$(TEST_CC) -DPASSWORD_ROUNDS=100 tests/accounts_test.c src/impl/kernel/account_call.c src/impl/kernel/accounts.c src/impl/kernel/permissions.c src/impl/kernel/sha256.c src/impl/kernel/location.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c -o build/tests/accounts_test && \
 	build/tests/fat_test && \
 	build/tests/exfat_test && \
+	build/tests/other_test && \
 	build/tests/net_test && \
 	build/tests/connection_test && \
 	build/tests/crypto_test && \

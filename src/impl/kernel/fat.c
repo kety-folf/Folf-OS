@@ -1,6 +1,7 @@
 #include "fat.h"
 #include "exfat.h"
 #include "fat_parts.h"
+#include "other_files.h"
 #include "string.h"
 
 #include <stddef.h>
@@ -31,9 +32,40 @@ const char* fat_error(enum FatResult result) {
         case FAT_DEVICE_ERROR: return "drive error";
         case FAT_NOT_ALLOWED: return "you don't have permission";
         case FAT_TOO_BIG: return "the file is too big for this";
+        case FAT_CANT_READ: return "encrypted, or packed in an unknown way";
     }
 
     return "unknown error";
+}
+
+// ---- Drives with other file systems ----
+
+static bool is_only_read(const struct FatVolume* volume) {
+    return volume->other != NULL;
+}
+
+// Capital letters matter there, so names can differ only in those. The one with exactly the
+// right letters wins, or else the first.
+static enum FatResult find_in_other(struct FatVolume* volume, FatPlace folder, const char* name, struct FatEntry* entry) {
+    struct FatEntry next;
+    uint32_t index = 0;
+    bool is_found = false;
+    enum FatResult result;
+
+    while ((result = volume->other->next_entry(volume, folder, &index, name, &next)) == FAT_OK) {
+        if (!same_name(next.name, name)) {
+            continue;
+        }
+        bool is_exact = strcmp(next.name, name) == 0;
+        if (is_exact || !is_found) {
+            *entry = next;
+            is_found = true;
+        }
+        if (is_exact) {
+            break;
+        }
+    }
+    return is_found ? FAT_OK : result;
 }
 
 // ---- Clusters and the file allocation table ----
@@ -53,6 +85,9 @@ static uint32_t cluster_size(struct FatVolume* volume) {
 }
 
 static bool write_data(struct FatVolume* volume, uint64_t sector, const void* data) {
+    if (is_only_read(volume)) {
+        return false; // nobody should get here
+    }
     // the sector may have belonged to a folder before
     if (volume->folder_sector == sector) {
         volume->folder_sector = NO_SECTOR;
@@ -160,6 +195,9 @@ static bool make_chain(struct FatVolume* volume, FatPlace* place) {
 }
 
 enum FatResult fat_count_free(struct FatVolume* volume, uint32_t* start, uint32_t count, uint32_t* num_free) {
+    if (is_only_read(volume)) {
+        return volume->other->count_free(volume, start, count, num_free);
+    }
     for (; count > 0 && fat_is_cluster(volume, *start); count--) {
         FatPlace next = 0;
         bool is_used = false;
@@ -389,6 +427,9 @@ static void read_long_name_piece(const uint8_t* data, char* name) {
 }
 
 enum FatResult fat_next_entry(struct FatVolume* volume, FatPlace folder, uint32_t* index, struct FatEntry* entry) {
+    if (is_only_read(volume)) {
+        return volume->other->next_entry(volume, folder, index, NULL, entry);
+    }
     if (volume->is_exfat) {
         return exfat_next_entry(volume, folder, index, entry);
     }
@@ -474,6 +515,9 @@ static enum FatResult find_in_folder(struct FatVolume* volume, FatPlace folder, 
     uint32_t index = 0;
     enum FatResult result;
 
+    if (is_only_read(volume)) {
+        return find_in_other(volume, folder, name, entry);
+    }
     while ((result = fat_next_entry(volume, folder, &index, entry)) == FAT_OK) {
         if (same_name(entry->name, name) || (!volume->is_exfat && same_name(entry->short_name, name))) {
             return FAT_OK;
@@ -686,6 +730,9 @@ static const char* last_part(const char* path) {
 }
 
 bool fat_is_same(const struct FatEntry* a, const struct FatEntry* b) {
+    if (a->number != 0 || b->number != 0) {
+        return a->number == b->number;
+    }
     return first_of(a->folder) == first_of(b->folder) && a->last_index == b->last_index;
 }
 
@@ -743,6 +790,9 @@ static enum FatResult prepare_create(struct FatVolume* volume, const char* path,
 }
 
 enum FatResult fat_can_create(struct FatVolume* volume, const char* path) {
+    if (is_only_read(volume)) {
+        return FAT_READ_ONLY;
+    }
     struct NewName name;
 
     return prepare_create(volume, path, NULL, &name);
@@ -971,6 +1021,9 @@ static enum FatResult add_entry(struct FatVolume* volume, struct NewName* name, 
 }
 
 enum FatResult fat_make_folder(struct FatVolume* volume, const char* path) {
+    if (is_only_read(volume)) {
+        return FAT_READ_ONLY;
+    }
     struct NewName name;
     enum FatResult result = prepare_create(volume, path, NULL, &name);
 
@@ -1008,6 +1061,9 @@ enum FatResult fat_make_folder(struct FatVolume* volume, const char* path) {
 }
 
 enum FatResult fat_remove(struct FatVolume* volume, const struct FatEntry* entry) {
+    if (is_only_read(volume)) {
+        return FAT_READ_ONLY;
+    }
     if (entry->is_read_only) {
         return FAT_READ_ONLY;
     }
@@ -1036,6 +1092,9 @@ enum FatResult fat_remove(struct FatVolume* volume, const struct FatEntry* entry
 }
 
 enum FatResult fat_remove_name(struct FatVolume* volume, const struct FatEntry* entry) {
+    if (is_only_read(volume)) {
+        return FAT_READ_ONLY;
+    }
     if (volume->is_exfat) {
         enum FatResult result = exfat_remove_entry(volume, entry);
         return result == FAT_OK ? flush(volume) : result;
@@ -1074,6 +1133,9 @@ static void set_place(uint8_t* data, FatPlace place, uint32_t size) {
 
 // Change some things to what is in entry.
 static enum FatResult update_entry(struct FatVolume* volume, const struct FatEntry* entry, int changes) {
+    if (is_only_read(volume)) {
+        return FAT_READ_ONLY;
+    }
     uint8_t* data;
 
     if (volume->is_exfat) {
@@ -1119,6 +1181,9 @@ enum FatResult fat_set_date(struct FatVolume* volume, const struct FatEntry* ent
 // ---- Files ----
 
 enum FatResult fat_rewrite_sector(struct FatVolume* volume, const struct FatEntry* entry, const uint8_t data[SECTOR_SIZE]) {
+    if (is_only_read(volume)) {
+        return FAT_READ_ONLY;
+    }
     if (entry->is_folder || entry->size != SECTOR_SIZE || entry->written != SECTOR_SIZE || !fat_is_cluster(volume, entry->cluster)) {
         return FAT_DAMAGED;
     }
@@ -1153,6 +1218,15 @@ enum FatResult fat_read(struct FatFile* file, uint8_t data[SECTOR_SIZE], uint32_
         return FAT_OK;
     }
 
+    if (is_only_read(volume)) {
+        enum FatResult result = volume->other->read(volume, file->first_cluster, file->position / SECTOR_SIZE, 1, data);
+        if (result == FAT_OK) {
+            *length = left < SECTOR_SIZE ? left : SECTOR_SIZE;
+            file->position += *length;
+        }
+        return result;
+    }
+
     uint32_t offset = file->position % cluster_size(volume);
     if (file->position > 0 && offset == 0 && !fat_get_next(volume, file->cluster, &file->cluster)) {
         return FAT_DEVICE_ERROR;
@@ -1178,6 +1252,9 @@ void fat_create(struct FatVolume* volume, struct FatFile* file) {
 }
 
 enum FatResult fat_write(struct FatFile* file, const uint8_t data[SECTOR_SIZE], uint32_t length) {
+    if (is_only_read(file->volume)) {
+        return FAT_READ_ONLY;
+    }
     struct FatVolume* volume = file->volume;
     uint32_t offset = file->size % cluster_size(volume);
 
@@ -1215,6 +1292,9 @@ enum FatResult fat_write(struct FatFile* file, const uint8_t data[SECTOR_SIZE], 
 }
 
 enum FatResult fat_finish(struct FatFile* file, const char* path) {
+    if (is_only_read(file->volume)) {
+        return FAT_READ_ONLY;
+    }
     struct NewName name;
     enum FatResult result = prepare_create(file->volume, path, NULL, &name);
 
@@ -1232,12 +1312,18 @@ enum FatResult fat_finish(struct FatFile* file, const char* path) {
 }
 
 void fat_cancel(struct FatFile* file) {
+    if (is_only_read(file->volume)) {
+        return; // nothing was written
+    }
     free_chain(file->volume, file->first_cluster);
     flush(file->volume);
     file->first_cluster = 0;
 }
 
 enum FatResult fat_write_whole(struct FatVolume* volume, const char* path, const uint8_t* data, uint32_t size) {
+    if (is_only_read(volume)) {
+        return FAT_READ_ONLY;
+    }
     struct FatFile file;
     enum FatResult result = FAT_OK;
 
@@ -1319,6 +1405,10 @@ static uint64_t chain_sector(struct FatChain* chain, uint32_t sector) {
 
 enum FatResult fat_chain_read(struct FatChain* chain, uint32_t sector, uint8_t data[SECTOR_SIZE]) {
     struct BlockDevice* device = chain->volume->device;
+
+    if (is_only_read(chain->volume)) {
+        return chain->volume->other->read(chain->volume, chain->first_cluster, sector, 1, data);
+    }
     enum FatResult result = move_to(chain, sector, false);
 
     if (result != FAT_OK) {
@@ -1334,6 +1424,9 @@ enum FatResult fat_chain_read(struct FatChain* chain, uint32_t sector, uint8_t d
 enum FatResult fat_chain_read_many(struct FatChain* chain, uint32_t sector, uint32_t count, uint8_t* data) {
     struct BlockDevice* device = chain->volume->device;
 
+    if (is_only_read(chain->volume)) {
+        return chain->volume->other->read(chain->volume, chain->first_cluster, sector, count, data);
+    }
     while (count > 0) {
         enum FatResult result = move_to(chain, sector, false);
         if (result != FAT_OK) {
@@ -1383,6 +1476,9 @@ static enum FatResult write_one(struct FatChain* chain, uint32_t sector, const u
 }
 
 enum FatResult fat_chain_write(struct FatChain* chain, uint32_t sector, const uint8_t data[SECTOR_SIZE]) {
+    if (is_only_read(chain->volume)) {
+        return FAT_READ_ONLY;
+    }
     // there can't be a gap, so write the zeros that were only promised
     while (chain->written < (uint64_t) sector * SECTOR_SIZE) {
         uint8_t before[SECTOR_SIZE];
@@ -1401,10 +1497,16 @@ enum FatResult fat_chain_write(struct FatChain* chain, uint32_t sector, const ui
 }
 
 enum FatResult fat_chain_reserve(struct FatChain* chain, uint32_t sector) {
+    if (is_only_read(chain->volume)) {
+        return FAT_READ_ONLY;
+    }
     return move_to(chain, sector, true);
 }
 
 enum FatResult fat_chain_cut(struct FatChain* chain, uint32_t num_sectors) {
+    if (is_only_read(chain->volume)) {
+        return FAT_READ_ONLY;
+    }
     struct FatVolume* volume = chain->volume;
     FatPlace rest = chain->first_cluster;
 
@@ -1445,6 +1547,9 @@ enum FatResult fat_chain_cut(struct FatChain* chain, uint32_t num_sectors) {
 }
 
 enum FatResult fat_save_file(struct FatVolume* volume, struct FatEntry* entry, FatPlace cluster, uint64_t size) {
+    if (is_only_read(volume)) {
+        return FAT_READ_ONLY;
+    }
     struct FatEntry changed = *entry;
     enum FatResult result = flush(volume); // the data first, as in fat_finish
 
@@ -1462,6 +1567,9 @@ enum FatResult fat_save_file(struct FatVolume* volume, struct FatEntry* entry, F
 }
 
 enum FatResult fat_rename(struct FatVolume* volume, struct FatEntry* entry, const char* path, const struct FatEntry* replaced) {
+    if (is_only_read(volume)) {
+        return FAT_READ_ONLY;
+    }
     struct FatEntry renamed = replaced != NULL ? *replaced : *entry;
     enum FatResult result;
 

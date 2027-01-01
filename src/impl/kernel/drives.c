@@ -4,6 +4,7 @@
 #include "disk_cache.h"
 #include "memory.h"
 #include "nvme.h"
+#include "other_files.h"
 #include "partitions.h"
 #include "ram_disk.h"
 #include "string.h"
@@ -50,14 +51,16 @@ static struct Drive* new_drive(const struct BlockDevice* device) {
     return drive;
 }
 
-static bool add_drive(struct BlockDevice* device, uint64_t start, uint64_t num_sectors) {
+typedef bool (*Mount)(struct FatVolume* volume, struct BlockDevice* device, uint64_t start, uint64_t num_sectors);
+
+static bool add_drive(struct BlockDevice* device, uint64_t start, uint64_t num_sectors, Mount mount) {
     static uint32_t next_id = 0;
     struct Drive* drive = new_drive(device);
 
     if (drive == NULL) {
         return false;
     }
-    if (!fat_mount(&drive->volume, device, start, num_sectors)) {
+    if (!mount(&drive->volume, device, start, num_sectors)) {
         if (!is_own(device)) {
             memory_free(drive);
         }
@@ -77,14 +80,24 @@ static bool add_drive(struct BlockDevice* device, uint64_t start, uint64_t num_s
 }
 
 static void add_partition(struct BlockDevice* disk, uint64_t start, uint64_t num_sectors) {
-    add_drive(disk, start, num_sectors);
+    if (!add_drive(disk, start, num_sectors, fat_mount)) {
+        add_drive(disk, start, num_sectors, other_mount);
+    }
 }
 
 // Add everything on a disk that we can read.
 static void add_drives(struct BlockDevice* disk) {
     // some disks have no partitions, just one file system
-    if (!add_drive(disk, 0, disk->num_sectors)) {
-        partitions_find(disk, add_partition);
+    if (add_drive(disk, 0, disk->num_sectors, fat_mount)) {
+        return;
+    }
+    int before = num_drives;
+    partitions_find(disk, add_partition);
+
+    // Making partitions can leave an older file system in the space before them, so first look
+    // for those.
+    if (num_drives == before) {
+        add_drive(disk, 0, disk->num_sectors, other_mount);
     }
 }
 
@@ -106,6 +119,9 @@ void drives_init() {
     static bool is_first = true;
 
     // nothing uses them now
+    for (int i = 0; i < num_drives; i++) {
+        other_unmount(&drives[i]->volume);
+    }
     for (int i = num_own_drives; i < num_drives; i++) {
         memory_free(drives[i]);
     }
@@ -113,7 +129,7 @@ void drives_init() {
     num_drives = 0;
     ram_disk_init(&ram_disk);
     fat_format(&ram_disk, 0, ram_disk.num_sectors);
-    add_drive(&ram_disk, 0, ram_disk.num_sectors);
+    add_drive(&ram_disk, 0, ram_disk.num_sectors, fat_mount);
 
     if (is_first) {
         find_disks();

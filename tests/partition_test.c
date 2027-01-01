@@ -76,7 +76,10 @@ int main() {
     old_entry(0, 0x0C, 63, 1000);
     old_entry(1, 0x83, 1063, 1000); // Linux
     old_entry(3, 0xEF, 3000, 500);
-    CHECK(find() == 2 && found[0][0] == 63 && found[0][1] == 1000 && found[1][0] == 3000 && found[1][1] == 500);
+    CHECK(find() == 3 && found[0][0] == 63 && found[0][1] == 1000 && found[1][0] == 1063 && found[1][1] == 1000);
+    CHECK(found[2][0] == 3000 && found[2][1] == 500);
+    contents[0][446 + 16 + 4] = 0x82; // swap space of Linux
+    CHECK(find() == 2);
     contents[0][510] = 0;
     CHECK(find() == 0);
 
@@ -93,19 +96,20 @@ int main() {
         new_entry(2, 7, size, normal, 500, NUM_SECTORS);
         new_entry(2, 8, size, normal, 0, 5);
         new_entry(2, 127, size, normal, 1000, NUM_SECTORS - 1);
-        CHECK(find() == 3 && found[0][0] == 200 && found[0][1] == 100 && found[1][0] == 400 && found[1][1] == 1);
-        CHECK(found[2][0] == 1000 && found[2][1] == NUM_SECTORS - 1000);
+        CHECK(find() == 4 && found[0][0] == 200 && found[0][1] == 100 && found[1][0] == 300 && found[1][1] == 100);
+        CHECK(found[2][0] == 400 && found[2][1] == 1);
+        CHECK(found[3][0] == 1000 && found[3][1] == NUM_SECTORS - 1000);
     }
 
     // a damaged one, with a copy at the end
     new_table(NUM_SECTORS - 1, 2, 6, 512);
     broken_sector = 1;
-    CHECK(find() == 2);
+    CHECK(find() == 3);
     broken_sector = UINT64_MAX;
     contents[1][0] = 'X';
-    CHECK(find() == 2);
+    CHECK(find() == 3);
     broken_sector = 7; // halfway through the list
-    CHECK(find() == 1);
+    CHECK(find() == 2);
     broken_sector = UINT64_MAX;
     uint32_t wrong_sizes[] = { 0, 1, 64, 129, 384, 1024, UINT32_MAX };
     for (int i = 0; i < 7; i++) {
