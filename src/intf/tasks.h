@@ -44,11 +44,16 @@ struct Task {
     uint64_t rest_end;
     int processor; // where it runs, or ran last
 
+    uint32_t id; // never used again, unlike its number
+    uint64_t started; // ms
+    uint64_t work; // how long it ran, also its threads (see cpu_cycles)
+
     struct Console* console; // where it prints
     bool wants_all_keys; // also arrows and such, when it reads what is typed
     bool wants_control_keys; // Ctrl and a letter, except C and Z
     bool wants_stop_keys; // also C and Z, which then do nothing else
     bool wants_clicks; // of the mouse
+    bool wants_right_clicks;
     bool hides_cursor;
     uint32_t screen_size; // of what it showed last, or 0 (see app_screen.c)
     struct Location folder;
@@ -155,6 +160,10 @@ bool tasks_is_same_group(const struct Task* a, const struct Task* b);
 // The program that was started first, if programs started each other.
 const struct Task* tasks_first(const struct Task* task);
 int tasks_count_free();
+
+// How long a processor had nothing to do, and how fast the clock for that is.
+uint64_t tasks_resting_cycles(int processor);
+uint64_t tasks_cycles_per_ms();
 
 // Should the current task stop waiting, because it must end or got a signal?
 bool tasks_is_interrupted();

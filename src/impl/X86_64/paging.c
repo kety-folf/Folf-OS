@@ -20,6 +20,7 @@
 #define CACHE_LIST 0x277
 #define CACHE_LIST_WITH_SCREEN 0x0007040600070106ull // 01 is "write combining"
 #define PAGE_CACHE_1 (1 << 3)
+#define PAGE_NO_CACHE (1 << 3 | 1 << 4)
 #define ADDRESS_MASK 0x000FFFFFFFFFF000
 
 // main.asm uses 2 MB pages. To change a single 4 KB page, its large page is
@@ -95,7 +96,8 @@ void paging_init_processor() {
     }
 }
 
-bool paging_speed_up_screen(uint64_t address, uint64_t size) {
+// Use large pages for something that isn't normal memory.
+static bool add_pages(uint64_t address, uint64_t size, uint64_t flags) {
     for (uint64_t start = address / LARGE_PAGE_SIZE * LARGE_PAGE_SIZE; start < address + size; start += LARGE_PAGE_SIZE) {
         uint64_t* page = get_large_page(start);
 
@@ -103,11 +105,19 @@ bool paging_speed_up_screen(uint64_t address, uint64_t size) {
             return false;
         }
         if (*page == 0 || (*page & PAGE_LARGE)) {
-            *page = start | PAGE_PRESENT | PAGE_WRITABLE | PAGE_LARGE | PAGE_CACHE_1;
+            *page = start | PAGE_PRESENT | PAGE_WRITABLE | PAGE_LARGE | flags;
         }
     }
     reload_pages();
     return true;
+}
+
+bool paging_speed_up_screen(uint64_t address, uint64_t size) {
+    return add_pages(address, size, PAGE_CACHE_1);
+}
+
+bool paging_add_device(uint64_t address, uint64_t size) {
+    return add_pages(address, size, PAGE_NO_CACHE);
 }
 
 // Use one large page for memory. False if that isn't possible.

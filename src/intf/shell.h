@@ -10,7 +10,7 @@ void shell_run(struct Drive* start);
 
 // The same in a window of the desktop, until it closes. Starts with a program,
 // unless the name is empty.
-void shell_run_window(const char* program);
+void shell_run_window(const char* program, const char* file);
 
 // Sign out, restart or shut down, once there are no windows any more.
 void shell_leave(enum DesktopEnd end);

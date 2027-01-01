@@ -14,6 +14,8 @@
 #define APP_MAX_COLUMNS 160
 #define APP_MAX_ROWS 64
 
+#define MAX_WAIT (24 * 60 * 60 * 1000) // a day
+
 static uint32_t get_size() {
     const struct Console* console = console_current();
     int columns = console->columns < APP_MAX_COLUMNS ? console->columns : APP_MAX_COLUMNS;
@@ -64,7 +66,7 @@ int64_t app_screen_show(uint64_t address, uint64_t size, int64_t cursor) {
     return size;
 }
 
-int64_t app_screen_read_key() {
+static int64_t read_key(uint64_t end) {
     struct Task* task = tasks_current();
     bool was_hidden = false;
 
@@ -80,14 +82,37 @@ int64_t app_screen_read_key() {
         } else if (keyboard_has_typed()) {
             return (uint8_t) keyboard_read_char();
         }
+        if (timer_ms() >= end) {
+            return 0;
+        }
         timer_rest();
     }
     return KEY_STOP;
 }
 
+int64_t app_screen_read_key() {
+    return read_key(UINT64_MAX);
+}
+
+int64_t app_screen_read_key_within(uint64_t ms) {
+    return read_key(timer_ms() + (ms < MAX_WAIT ? ms : MAX_WAIT));
+}
+
 int64_t app_screen_click() {
     tasks_current()->wants_clicks = true;
     return console_current()->click;
+}
+
+int64_t app_screen_ask_for(uint64_t what) {
+    struct Task* task = tasks_current();
+
+    if (what & ~(uint64_t) (ASK_RIGHT_CLICKS | ASK_CONTROL_KEYS)) {
+        return PROBLEM_BAD_CALL;
+    }
+    task->wants_right_clicks = what & ASK_RIGHT_CLICKS;
+    task->wants_control_keys = what & ASK_CONTROL_KEYS;
+    task->wants_stop_keys = what & ASK_CONTROL_KEYS;
+    return 0;
 }
 
 int64_t app_screen_show_pixels(uint64_t address, uint64_t place, uint64_t size) {

@@ -804,6 +804,7 @@ static void run_line(char* text) {
 
     // what is written can have any sign in it
     memcpy(copy, text, LINE_SIZE);
+    copy[LINE_SIZE - 1] = '\0'; // the line of a new window can be longer
     if (command_line_next_word(&rest, &name) && same_name(name, "write")) {
         run_command(find_command(name), rest);
         return;
@@ -902,16 +903,25 @@ void shell_run(struct Drive* start) {
     run_lines();
 }
 
-void shell_run_window(const char* program) {
-    char line[LINE_SIZE];
+// In quotes, because there may be spaces in the name
+static size_t add_word(char* line, size_t length, const char* word) {
+    line[length++] = '"';
+    memcpy(line + length, word, strlen(word));
+    length += strlen(word);
+    memcpy(line + length, "\" ", 3);
+    return length + 2;
+}
+
+void shell_run_window(const char* program, const char* file) {
+    char line[2 * PATH_SIZE + 8] = ""; // each can be as long as a path
 
     go_home(permissions_is_portable() ? drives_get(0) : permissions_installed_drive());
-    size_t length = strlen(program);
-    if (length > 0 && length + 3 <= LINE_SIZE) {
-        // in quotes, because there may be spaces in the name
-        line[0] = '"';
-        memcpy(line + 1, program, length);
-        memcpy(line + 1 + length, "\"", 2);
+    if (program[0] != '\0') {
+        size_t length = add_word(line, 0, program);
+
+        if (file[0] != '\0') {
+            add_word(line, length, file);
+        }
         run_line(line);
     } else {
         print_str("Type help for a list of commands.\n\n");

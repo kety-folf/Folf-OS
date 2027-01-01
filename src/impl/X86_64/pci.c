@@ -9,7 +9,7 @@
 #define PCI_CLASS 0x08
 #define PCI_HEADER 0x0C
 #define PCI_BAR0 0x10
-#define PCI_BAR1 0x14
+#define NUM_BARS 6
 
 #define COMMAND_MEMORY (1 << 1)
 #define COMMAND_BUS_MASTER (1 << 2)
@@ -52,26 +52,26 @@ bool pci_next(uint32_t* position, struct PciDevice* device) {
         device->device = id >> 16;
         device->class_code = class_info >> 24;
         device->subclass = (class_info >> 16) & 0xFF;
+        device->interface = (class_info >> 8) & 0xFF;
         return true;
     }
 
     return false;
 }
 
-uint64_t pci_memory_address(const struct PciDevice* device) {
-    uint32_t bar = pci_read(device, PCI_BAR0);
+uint64_t pci_memory_address(const struct PciDevice* device, int number) {
+    uint32_t bar = pci_read(device, PCI_BAR0 + number * 4);
 
     if (bar & 1) {
         return 0; // uses ports instead of memory
     }
 
-    // we can only reach the first 4 GB
+    uint64_t address = bar & 0xFFFFFFF0;
     bool is_64_bit = ((bar >> 1) & 3) == 2;
-    if (is_64_bit && pci_read(device, PCI_BAR1) != 0) {
-        return 0;
+    if (is_64_bit && number + 1 < NUM_BARS) {
+        address |= (uint64_t) pci_read(device, PCI_BAR0 + number * 4 + 4) << 32;
     }
-
-    return bar & 0xFFFFFFF0;
+    return address;
 }
 
 void pci_enable(const struct PciDevice* device) {

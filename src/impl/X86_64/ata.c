@@ -1,6 +1,6 @@
 #include "ata.h"
+#include "disk_info.h"
 #include "port.h"
-#include "string.h"
 
 #include <stddef.h>
 
@@ -189,33 +189,15 @@ static bool identify(uint32_t id, struct BlockDevice* disk) {
     }
     port_read_words(port + ATA_DATA, info, SECTOR_SIZE / 2);
 
-    bool has_lba = info[49] & (1 << 9);
-    bool has_large_sectors = (info[106] & 0xC000) == 0x4000 && (info[106] & (1 << 12));
-    if (!has_lba || has_large_sectors) {
+    if (!disk_info_read(info, disk)) {
         return false;
     }
-
-    memset(disk, 0, sizeof(*disk));
     disk->id = id;
     disk->read = ata_read;
     disk->read_many = ata_read_many;
     disk->write = ata_write;
     disk->flush = ata_flush;
-    disk->num_sectors = info[60] | (uint32_t) info[61] << 16;
-    if ((info[83] & 0xC400) == 0x4400) {
-        disk->num_sectors = info[100] | (uint64_t) info[101] << 16 | (uint64_t) info[102] << 32 | (uint64_t) info[103] << 48;
-    }
-
-    // each pair of letters in the name is swapped, with spaces at the end
-    for (int i = 0; i < 20; i++) {
-        disk->name[i * 2] = info[27 + i] >> 8;
-        disk->name[i * 2 + 1] = info[27 + i] & 0xFF;
-    }
-    for (int i = 39; i >= 0 && (disk->name[i] == ' ' || disk->name[i] == '\0'); i--) {
-        disk->name[i] = '\0';
-    }
-
-    return disk->num_sectors > 0;
+    return true;
 }
 
 int ata_find_disks(struct BlockDevice disks[ATA_MAX_DISKS]) {

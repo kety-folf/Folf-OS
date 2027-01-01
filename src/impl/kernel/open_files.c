@@ -49,6 +49,7 @@ const char* problem_text(int64_t problem) {
         case PROBLEM_NOBODY: return "no program has that name";
         case PROBLEM_NOT_CONNECTED: return "it is not connected";
         case PROBLEM_ACCOUNT: return "the accounts didn't change";
+        case PROBLEM_OTHER_PLACE: return "it has to be copied to get there";
         case PROBLEM_WEB: return "couldn't get it from the web";
     }
 

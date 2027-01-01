@@ -1,7 +1,9 @@
 #include "account_call.h"
 #include "app_screen.h"
 #include "background.h"
+#include "computer_call.h"
 #include "cpu_state.h"
+#include "desktop.h"
 #include "folder_call.h"
 #include "game.h"
 #include "open_files.h"
@@ -69,6 +71,18 @@ enum SystemCall {
     CALL_SCREEN_CHOOSE = 45,
     CALL_ACCOUNTS = 46,
     CALL_ACCOUNT_CHANGE = 47,
+    CALL_FOLDER_READ = 48,
+    CALL_FOLDER_MAKE = 49,
+    CALL_REMOVE = 50,
+    CALL_RENAME = 51,
+    CALL_DRIVE = 52,
+    CALL_OPEN_WINDOW = 53,
+    CALL_ASK_FOR = 54,
+    CALL_COMPUTER = 55,
+    CALL_PROGRAMS = 56,
+    CALL_END_PROGRAM = 57,
+    CALL_KEY_WITHIN = 58,
+    CALL_DRIVE_FREE = 59,
 };
 
 // Let others run after this much work
@@ -99,6 +113,17 @@ static int64_t call_with_path(int64_t (*function)(const char*), uint64_t address
     char path[PATH_SIZE];
 
     return user_memory_copy_text(address, path, sizeof(path)) ? function(path) : PROBLEM_BAD_ADDRESS;
+}
+
+static int64_t call_open_window(uint64_t program_address, uint64_t file_address) {
+    char program[PATH_SIZE];
+    char file[PATH_SIZE];
+
+    if (!user_memory_copy_text(program_address, program, sizeof(program))
+        || !user_memory_copy_text(file_address, file, sizeof(file))) {
+        return PROBLEM_BAD_ADDRESS;
+    }
+    return desktop_open_window(program, file) ? 0 : PROBLEM_NO_DESKTOP;
 }
 
 static int64_t call_read(uint64_t file, uint64_t address, uint64_t size) {
@@ -258,6 +283,30 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return account_call_list(a, b);
         case CALL_ACCOUNT_CHANGE:
             return account_call_change(a, b);
+        case CALL_FOLDER_READ:
+            return folder_call_read(a, b, c);
+        case CALL_FOLDER_MAKE:
+            return folder_call_make(a);
+        case CALL_REMOVE:
+            return folder_call_remove(a);
+        case CALL_RENAME:
+            return folder_call_rename(a, b);
+        case CALL_DRIVE:
+            return folder_call_drive(a, b);
+        case CALL_OPEN_WINDOW:
+            return call_open_window(a, b);
+        case CALL_ASK_FOR:
+            return app_screen_ask_for(a);
+        case CALL_COMPUTER:
+            return computer_call_details(a, b);
+        case CALL_PROGRAMS:
+            return computer_call_programs(a, b, c);
+        case CALL_END_PROGRAM:
+            return computer_call_end(a, b);
+        case CALL_KEY_WITHIN:
+            return app_screen_read_key_within(a);
+        case CALL_DRIVE_FREE:
+            return folder_call_free(a);
         default:
             return PROBLEM_BAD_CALL;
     }

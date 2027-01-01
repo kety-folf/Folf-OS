@@ -14,10 +14,14 @@ be moved off it.
 - **Portable mode:** files live on `ram:`, an 8 MB FAT16 drive in memory.
 - **Other drives:** every FAT partition found at boot becomes `hd0:`, `hd1:`...
   Copy a file off with `cp notes.txt hd0:` or `mv notes.txt hd0:`.
-- **Disk driver:** IDE (ATA) disks on the two standard channels.
+- **Disk drivers:** IDE (ATA) disks on the two standard channels (`ata.c`), SATA disks
+  (`ahci.c`) and NVMe disks (`nvme.c`). Up to 8 disks are used.
+- **Partitions** (`partitions.c`): both kinds of partition table, MBR and GPT. If the GPT at
+  the start of a disk is damaged, its copy at the end is used.
 - **Disk cache** (`disk_cache.c`): keeps up to 32 MB of what was read or written in
   memory, so that it is fast the next time. Everything you save still goes to the disk
   at once.
+- **File explorer:** see [files.md](files.md).
 - **Commands:** `help ls cat write rm mkdir cd cp mv drives clear reboot`.
 - **Installer:** lists disks with sizes, warns that the whole disk is erased,
   and only continues after `ERASE` is typed. Copies Folf-OS, GRUB and
@@ -34,7 +38,10 @@ be moved off it.
 
 ## Limits
 
-- No USB, SATA (AHCI) or NVMe drivers, so those drives are not detected.
+- No USB drivers, so those drives are not detected.
+- SATA disks must be in AHCI mode. If the BIOS is set to RAID, Intel RST or Optane, they
+  aren't found, and NVMe disks may be hidden too. Windows may need a change before it
+  starts again in AHCI mode, so look that up first if it is on the same PC.
 - Names can have up to 255 characters, and a whole path too. They can't have
   `" * : < > ? \ |`, or end with a dot or space, because other systems refuse
   that on FAT drives.
@@ -42,8 +49,9 @@ be moved off it.
   systems, other letters are shown as `?`.
 - Capital letters are kept, but they don't make another name: `Notes.txt` and
   `notes.txt` are the same file.
-- Disks must use an MBR partition table (or none), with 512-byte sectors.
-  FAT12, exFAT, NTFS and GPT are not supported.
+- Disks must have 512-byte sectors, or say that they do. FAT12, exFAT, NTFS and ext4 are
+  not supported.
+- The installer always makes an MBR partition table, so at most 2 TB of a disk is used.
 - A disk that was installed before version 1.7 only starts with a BIOS, or Legacy Boot
   (CSM) on newer PCs. For UEFI, install again (see [uefi.md](uefi.md)).
 - Installing always erases the disk. To move to a newer Folf-OS, use `update`

@@ -87,6 +87,10 @@ bool fat_format(struct BlockDevice* device, uint64_t start, uint32_t num_sectors
 // don't matter.
 enum FatResult fat_find(struct FatVolume* volume, const char* path, struct FatEntry* entry);
 
+// Count free clusters, which takes long on a big drive. So do it in parts: start is the
+// first cluster (2 to begin), and becomes the next one. It is 0 at the end.
+enum FatResult fat_count_free(struct FatVolume* volume, uint32_t* start, uint32_t count, uint32_t* num_free);
+
 // Read a folder one entry at a time. Start with *index = 0 and stop at
 // FAT_NOT_FOUND.
 enum FatResult fat_next_entry(struct FatVolume* volume, uint32_t folder, uint32_t* index, struct FatEntry* entry);

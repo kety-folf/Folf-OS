@@ -54,7 +54,7 @@ static int choose_disk() {
     int count = drives_disk_count();
 
     if (count == 0) {
-        print_str("No disks found. Only IDE disks are supported.\n");
+        print_str("No disks found. IDE, SATA (AHCI) and NVMe disks are supported.\n");
         return -1;
     }
 

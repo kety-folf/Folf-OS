@@ -1,11 +1,15 @@
 #include "desktop.h"
+#include "desktop_icons.h"
+#include "app_screen.h"
 #include "background.h"
+#include "built_in.h"
 #include "canvas.h"
 #include "console.h"
 #include "fat.h"
 #include "graphics.h"
 #include "gui.h"
 #include "keyboard.h"
+#include "location.h"
 #include "net.h"
 #include "permissions.h"
 #include "print.h"
@@ -79,7 +83,8 @@ struct Window {
     int height;
     struct Area normal; // the same when it is not maximized or on the full screen
     char title[TASK_NAME_SIZE];
-    char program[FAT_NAME_SIZE]; // what to start with, or empty
+    char program[PATH_SIZE]; // what to start with, or empty
+    char file[PATH_SIZE]; // what it gets, or empty
 
     // What was drawn: each cell, and CELL_CURSOR if the cursor is there.
     uint32_t cells[CONSOLE_MAX_ROWS][CONSOLE_MAX_COLUMNS];
@@ -102,6 +107,11 @@ static bool is_running = false;
 static volatile bool is_end_wanted;
 static volatile enum DesktopEnd wanted_end;
 
+// What a program wants to open
+static volatile bool is_window_wanted;
+static char wanted_program[PATH_SIZE];
+static char wanted_file[PATH_SIZE];
+
 static struct Window* dragged; // or NULL
 static int drag_x; // where in the window it is held
 static int drag_y;
@@ -113,6 +123,8 @@ static int old_mouse_x;
 static int old_mouse_y;
 static struct Window* clicked_title; // for double clicks
 static uint64_t clicked_time;
+static int clicked_icon; // on the background, or -1
+static uint64_t icon_time;
 static bool was_hint_shown; // how to leave the full screen
 static struct Window* pressed_window; // whose button is held down, or NULL
 static enum WindowPart pressed_part;
@@ -135,8 +147,8 @@ static uint64_t notice_end;
 
 #define MENU_WIDTH 232
 #define ITEM_HEIGHT 22
-#define MAX_ITEMS 24
-#define NUM_FIXED_ITEMS 8 // besides the programs
+#define MAX_ITEMS 26
+#define NUM_FIXED_ITEMS 11 // besides the programs
 
 enum Action {
     ACTION_OPEN,
@@ -450,6 +462,7 @@ static void draw_area(struct Area area) {
         if (overlaps(&version, &area)) {
             gui_draw_version();
         }
+        desktop_icons_draw(&area);
         first = 0;
     }
     for (int i = first; i < num_open; i++) {
@@ -495,12 +508,22 @@ static void copy_name(char* to, const char* from, size_t size) {
     to[length] = '\0';
 }
 
+// The name in a path
+static const char* last_name(const char* path) {
+    const char* name = path;
+
+    for (; *path != '\0'; path++) {
+        name = *path == '/' ? path + 1 : name;
+    }
+    return name;
+}
+
 static void update_title(struct Window* window) {
     const struct Task* task = window->console->foreground;
-    const char* title = task != window->task ? task->name : window->program[0] != '\0' ? window->program : "Command line";
+    const char* title = task != window->task ? task->name : window->program[0] != '\0' ? last_name(window->program) : "Command line";
     char shown[TASK_NAME_SIZE];
 
-    copy_name(shown, title, sizeof(shown));
+    copy_name(shown, built_in_title(title), sizeof(shown));
     if (strcmp(window->title, shown) != 0) {
         memcpy(window->title, shown, sizeof(shown));
         add_damage(title_area(window));
@@ -756,14 +779,15 @@ static int collect_ended() {
 static void run_window() {
     for (int i = 0; i < MAX_WINDOWS; i++) {
         if (windows[i].state != WINDOW_FREE && windows[i].task == tasks_current()) {
-            shell_run_window(windows[i].program);
+            shell_run_window(windows[i].program, windows[i].file);
             return;
         }
     }
 }
 
-static void open_window(const char* program) {
+static void open_window(const char* program, const char* file) {
     struct Window* window = windows;
+    const char* name = last_name(program);
 
     while (window < windows + MAX_WINDOWS && window->state != WINDOW_FREE) {
         window++;
@@ -795,7 +819,8 @@ static void open_window(const char* program) {
     window->height = window->normal.height;
     window->is_resized = true;
     copy_name(window->program, program, sizeof(window->program));
-    copy_name(window->title, program[0] != '\0' ? program : "Command line", sizeof(window->title));
+    copy_name(window->file, file, sizeof(window->file));
+    copy_name(window->title, name[0] != '\0' ? name : "Command line", sizeof(window->title));
 
     memcpy(task->name, "window", sizeof("window"));
     task->is_system = true;
@@ -812,6 +837,20 @@ static void open_window(const char* program) {
     add_damage(window_area(window));
     add_damage(bar_area());
     update_focus();
+}
+
+bool desktop_open_window(const char* program, const char* file) {
+    // only the desktop itself changes its windows
+    while (is_running && is_window_wanted && !tasks_current()->is_stop_wanted) {
+        timer_rest();
+    }
+    if (!is_running || tasks_current()->is_stop_wanted) {
+        return false;
+    }
+    copy_name(wanted_program, program, sizeof(wanted_program));
+    copy_name(wanted_file, file, sizeof(wanted_file));
+    is_window_wanted = true;
+    return true;
 }
 
 // ---- The menu ----
@@ -847,8 +886,11 @@ static void add_programs() {
 static void open_menu() {
     num_items = 0;
     add_item(ACTION_OPEN, "Command line", "");
+    add_item(ACTION_OPEN, NULL, "Files");
     add_item(ACTION_OPEN, NULL, "Pictures");
     add_item(ACTION_OPEN, NULL, "Settings");
+    add_item(ACTION_OPEN, "PC info", "pcinfo");
+    add_item(ACTION_OPEN, "Task manager", "taskmanager");
     add_programs();
     if (top_window() != NULL) {
         add_item(ACTION_FULL_SCREEN, top_window()->is_full_screen ? "Leave full screen" : "Full screen", "");
@@ -891,7 +933,7 @@ static void choose_item() {
 
     if (item->action == ACTION_OPEN) {
         close_menu();
-        open_window(item->program);
+        open_window(item->program, "");
         return;
     }
     if (item->action == ACTION_FULL_SCREEN) {
@@ -930,6 +972,11 @@ static void handle_key(int key) {
             open_menu();
             select_item(0);
         }
+    } else if (key == KEY_TASK_MANAGER) {
+        if (is_menu_open) {
+            close_menu();
+        }
+        open_window("taskmanager", "");
     } else if (key == KEY_NEXT_WINDOW && !is_menu_open && num_open > 0) {
         raise(order[0]); // so that pressing it again and again shows each one
     } else if (key == KEY_CLOSE_WINDOW && !is_menu_open && top_window() != NULL) {
@@ -1021,20 +1068,32 @@ static void press_bar() {
     }
 }
 
+static int distance(int a, int b) {
+    return a > b ? a - b : b - a;
+}
+
 // Tell the program in a window where it was clicked.
-static void press_text(struct Window* window) {
+static void press_text(struct Window* window, bool is_right) {
     struct Console* console = window->console;
     struct Area text = text_area(window);
     int column = (mouse_x - text.x) / FONT_WIDTH;
     int row = (mouse_y - text.y) / FONT_HEIGHT;
 
-    if (console->foreground->wants_clicks && is_inside(&text, mouse_x, mouse_y) && column < console->columns && row < console->rows) {
-        console->click = column | row << 16;
-        console->is_click_waiting = true;
+    if (!console->foreground->wants_clicks || (is_right && !console->foreground->wants_right_clicks)
+        || !is_inside(&text, mouse_x, mouse_y) || column >= console->columns || row >= console->rows) {
+        return;
     }
+
+    uint64_t now = timer_ms();
+    bool is_double = !is_right && !(console->click & (CLICK_RIGHT | CLICK_DOUBLE)) && now - console->click_time < DOUBLE_CLICK_TIME
+        && distance(console->click & 0xFFFF, column) <= 1 && (int) (console->click >> 16 & 0xFFFF) == row;
+    console->click = column | row << 16 | (is_right ? CLICK_RIGHT : 0) | (is_double ? CLICK_DOUBLE : 0);
+    console->click_time = now;
+    console->is_click_waiting = true;
 }
 
-static void press_window() {
+// With the right button, a click only matters to programs. False if there is no window.
+static bool press_window(bool is_right) {
     for (int i = num_open - 1; i >= 0; i--) {
         struct Window* window = order[i];
         enum WindowPart part = window->is_minimized ? PART_NONE : find_part(window, mouse_x, mouse_y);
@@ -1043,6 +1102,9 @@ static void press_window() {
             continue;
         }
         raise(window);
+        if (is_right && part != PART_TEXT) {
+            return true;
+        }
         if (part == PART_TITLE) {
             press_title(window);
         } else if (part == PART_EDGE) {
@@ -1052,17 +1114,47 @@ static void press_window() {
             old_mouse_x = mouse_x;
             old_mouse_y = mouse_y;
         } else if (part == PART_TEXT) {
-            press_text(window);
+            press_text(window, is_right);
         } else if (part == PART_MINIMIZE || part == PART_MAXIMIZE || part == PART_CLOSE) {
             pressed_window = window;
             pressed_part = part;
             add_damage(button_area(window, part));
         }
-        return;
+        return true;
+    }
+    return false;
+}
+
+static void mark_icon(int number) {
+    int old = desktop_icons_mark(number);
+
+    if (old >= 0) {
+        add_damage(desktop_icons_area(old));
+    }
+    if (number >= 0) {
+        add_damage(desktop_icons_area(number));
     }
 }
 
-static void press() {
+// The right button shows the folder with these files.
+static void press_background(bool is_right) {
+    int number = desktop_icons_find(mouse_x, mouse_y);
+    uint64_t now = timer_ms();
+    bool is_double = number >= 0 && number == clicked_icon && now - icon_time < DOUBLE_CLICK_TIME;
+
+    mark_icon(number);
+    clicked_icon = is_double || is_right ? -1 : number;
+    icon_time = now;
+    if (is_double || is_right) {
+        char program[PATH_SIZE];
+        char file[PATH_SIZE];
+
+        desktop_icons_open(is_right ? -1 : number, program, file);
+        open_window(program, file);
+    }
+}
+
+static void press(bool is_right) {
     struct Area bar = bar_area();
 
     if (is_menu_open) {
@@ -1073,9 +1165,14 @@ static void press() {
             close_menu();
         }
     } else if (is_bar_visible() && is_inside(&bar, mouse_x, mouse_y)) {
-        press_bar();
+        if (!is_right) {
+            press_bar();
+        }
+    } else if (press_window(is_right)) {
+        clicked_icon = -1;
+        mark_icon(-1);
     } else {
-        press_window();
+        press_background(is_right);
     }
 }
 
@@ -1100,10 +1197,6 @@ static void release() {
             minimize(window);
         }
     }
-}
-
-static int distance(int a, int b) {
-    return a > b ? a - b : b - a;
 }
 
 static void drag() {
@@ -1226,7 +1319,9 @@ static bool handle_mouse() {
         select_item(find_item(mouse_x, mouse_y));
     }
     if (change.was_clicked) {
-        press();
+        press(false);
+    } else if (change.was_right_clicked && dragged == NULL && resized == NULL && pressed_window == NULL) {
+        press(true);
     }
     if (!change.is_down) {
         release();
@@ -1345,6 +1440,14 @@ static void run() {
         collect_ended();
         collect_background();
         check_size();
+        if (is_window_wanted) {
+            open_window(wanted_program, wanted_file);
+            is_window_wanted = false;
+        }
+        if (desktop_icons_update()) {
+            clicked_icon = -1; // it may be another one now
+            add_damage((struct Area) { 0, 0, canvas_width(), canvas_height() });
+        }
         while ((key = keyboard_next_desktop_key()) != 0) {
             handle_key(key);
         }
@@ -1380,6 +1483,7 @@ static void start() {
     wanted_size = 0;
     size_before = 0;
     is_background_wanted = false;
+    is_window_wanted = false;
     background_start();
     is_running = true;
     is_end_wanted = false;
@@ -1392,6 +1496,8 @@ static void start() {
     dragged = NULL;
     resized = NULL;
     clicked_title = NULL;
+    clicked_icon = -1;
+    desktop_icons_start();
     was_hint_shown = false;
     pressed_window = NULL;
 }
@@ -1407,7 +1513,7 @@ const char* desktop_run(enum DesktopEnd* end) {
     tasks_set_urgent(tasks_current());
     add_damage((struct Area) { 0, 0, canvas_width(), canvas_height() });
     start_background();
-    open_window("");
+    open_window("", "");
     if (gui_has_mouse()) {
         canvas_move_pointer(mouse_x, mouse_y, POINTER_ARROW);
     } else {

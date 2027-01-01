@@ -65,8 +65,9 @@ struct Console {
     volatile bool is_background_wanted;
     struct Input input;
 
-    // The last click of the mouse: column | row << 16
-    uint32_t click;
+    // The last click of the mouse: column | row << 16, and CLICK_... from app_screen.h
+    uint64_t click;
+    uint64_t click_time;
     bool is_click_waiting;
 
     // A picture on top of the text, or NULL. It covers whole cells, and belongs to

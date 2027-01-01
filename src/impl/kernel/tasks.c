@@ -1,5 +1,6 @@
 #include "tasks.h"
 #include "console.h"
+#include "cpu_info.h"
 #include "gdt.h"
 #include "interrupts.h"
 #include "layout.h"
@@ -36,9 +37,12 @@ struct Processor {
     struct Task* current; // NULL until it is ready
     struct Task idle;
     int ticks_left;
+    uint64_t since; // when it was last written down what the current task did
     volatile bool is_waking; // it rests, but was told that there is something to do
 };
 static struct Processor processors[MAX_PROCESSORS];
+static uint64_t first_cycles;
+static uint64_t first_ms;
 static uint8_t first_idle_stack[2 * PAGE] __attribute__((aligned(16)));
 
 static struct Processor* this_processor() {
@@ -63,11 +67,37 @@ int tasks_number(const struct Task* task) {
 
 // ---- Switching ----
 
+// Write down how long the current task has run. The clocks of two processors can differ a
+// little, so never count backwards.
+static void count_work(struct Processor* processor) {
+    uint64_t now = cpu_cycles();
+
+    if (now > processor->since) {
+        tasks_program(processor->current)->work += now - processor->since;
+    }
+    processor->since = now;
+}
+
+uint64_t tasks_resting_cycles(int number) {
+    const struct Processor* processor = &processors[number];
+    uint64_t now = cpu_cycles();
+    bool is_resting = processor->current == &processor->idle && now > processor->since;
+
+    return processor->idle.work + (is_resting ? now - processor->since : 0);
+}
+
+uint64_t tasks_cycles_per_ms() {
+    uint64_t time = timer_ms() - first_ms;
+
+    return time > 0 ? (cpu_cycles() - first_cycles) / time : 0;
+}
+
 // Interrupts must be off, so that nothing sees a task that is half switched.
 static void switch_to(struct Task* next) {
     struct Processor* processor = this_processor();
     struct Task* old = processor->current;
 
+    count_work(processor);
     next->state = TASK_RUNNING;
     next->processor = processors_current();
     processor->ticks_left = TICKS_PER_TURN;
@@ -181,6 +211,7 @@ void tasks_run_idle() {
 
     processor->idle.state = TASK_RUNNING;
     processor->idle.stack_top = 0; // never used by programs
+    processor->since = cpu_cycles();
     processor->current = &processor->idle;
     interrupts_enable();
     idle();
@@ -250,6 +281,8 @@ void tasks_init() {
     kernel_lock();
     tasks[0].state = TASK_RUNNING;
     processors[0].current = &tasks[0];
+    processors[0].since = first_cycles = cpu_cycles();
+    first_ms = timer_ms();
 }
 
 // Does a program still belong to a group or job that is named after this number?
@@ -264,6 +297,8 @@ static bool is_number_used(int number) {
 }
 
 struct Task* tasks_new() {
+    static uint32_t last_id = 0;
+
     for (int i = 1; i < MAX_TASKS; i++) {
         struct Task* task = &tasks[i];
 
@@ -275,6 +310,7 @@ struct Task* tasks_new() {
             memset(task, 0, sizeof(*task));
             task->stack_bottom = bottom;
             task->stack_top = top;
+            task->id = ++last_id;
             return task;
         }
     }
@@ -293,6 +329,7 @@ void tasks_start(struct Task* task, void (*run)()) {
     task->run = run;
     task->folder = *location_current();
     task->console = console_current();
+    task->started = timer_ms();
     task->color = PRINT_COLOR_WHITE | PRINT_COLOR_BLACK << 4;
     task->state = TASK_READY;
 

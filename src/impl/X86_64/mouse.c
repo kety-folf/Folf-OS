@@ -32,6 +32,7 @@
 
 // What it sends: these, then how far it moved right, then up
 #define BUTTON_LEFT (1 << 0)
+#define BUTTON_RIGHT (1 << 1)
 #define ALWAYS_SET (1 << 3)
 #define X_IS_NEGATIVE (1 << 4)
 #define Y_IS_NEGATIVE (1 << 5)
@@ -50,6 +51,8 @@ static int moved_x = 0;
 static int moved_y = 0;
 static bool is_changed = false;
 static bool was_clicked = false;
+static bool was_right_clicked = false;
+static bool is_right_down = false; // only used by the interrupt handler
 static bool is_down = false;
 
 static bool send(uint16_t port, uint8_t value) {
@@ -140,7 +143,9 @@ bool mouse_start() {
     moved_y = 0;
     is_changed = false;
     was_clicked = false;
+    was_right_clicked = false;
     is_down = false;
+    is_right_down = false;
     is_on = set_up();
     end_answers();
 
@@ -198,6 +203,12 @@ void mouse_handle_byte(uint8_t byte) {
         __atomic_store_n(&was_clicked, true, __ATOMIC_SEQ_CST);
     }
     __atomic_store_n(&is_down, pressed, __ATOMIC_SEQ_CST);
+
+    bool is_right = packet[0] & BUTTON_RIGHT;
+    if (is_right && !is_right_down) {
+        __atomic_store_n(&was_right_clicked, true, __ATOMIC_SEQ_CST);
+    }
+    is_right_down = is_right;
     __atomic_store_n(&is_changed, true, __ATOMIC_SEQ_CST);
 }
 
@@ -209,6 +220,7 @@ bool mouse_take_change(struct MouseChange* change) {
     change->x = __atomic_exchange_n(&moved_x, 0, __ATOMIC_SEQ_CST);
     change->y = __atomic_exchange_n(&moved_y, 0, __ATOMIC_SEQ_CST);
     change->was_clicked = __atomic_exchange_n(&was_clicked, false, __ATOMIC_SEQ_CST);
+    change->was_right_clicked = __atomic_exchange_n(&was_right_clicked, false, __ATOMIC_SEQ_CST);
     change->is_down = __atomic_load_n(&is_down, __ATOMIC_SEQ_CST);
     return true;
 }

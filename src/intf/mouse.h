@@ -21,6 +21,7 @@ struct MouseChange {
     int x; // how far it moved since the last call
     int y; // down is positive
     bool was_clicked; // the left button went down since the last call
+    bool was_right_clicked;
     bool is_down;
 };
 

@@ -4,10 +4,14 @@
 #include "location.h"
 #include "open_files.h"
 #include "permissions.h"
+#include "shared_files.h"
 #include "string.h"
+#include "tasks.h"
 #include "user_memory.h"
 
 #include <stdbool.h>
+
+#define CLUSTERS_PER_TURN 8192
 
 static void fill(struct FolderItem* item, const char* name, uint32_t size, bool is_folder) {
     memset(item->name, 0, sizeof(item->name));
@@ -58,6 +62,179 @@ int64_t folder_call_next(uint64_t path_address, uint64_t item_address) {
     item->next = index;
     fill(item, entry.name, entry.size, entry.is_folder);
     return 1;
+}
+
+// Find what a program means. Nothing below is done with the top of a drive.
+static int64_t find(uint64_t address, struct Location* location, enum Access access) {
+    char path[PATH_SIZE];
+
+    if (!user_memory_copy_text(address, path, sizeof(path))) {
+        return PROBLEM_BAD_ADDRESS;
+    }
+    if (location_find(path, location) != NULL) {
+        return PROBLEM_BAD_PATH;
+    }
+    return -(int64_t) permissions_check(location, access);
+}
+
+static int64_t find_entry(const struct Location* location, struct FatEntry* entry) {
+    return -(int64_t) fat_find(&location->drive->volume, location->path, entry);
+}
+
+int64_t folder_call_read(uint64_t path_address, uint64_t next_address, uint64_t items_address) {
+    struct FolderDetails* items = (struct FolderDetails*) items_address;
+    uint32_t* next = (uint32_t*) next_address;
+    struct Location location;
+    struct FatEntry entry;
+    int count = 0;
+
+    if (!user_memory_check(next_address, sizeof(*next), true)
+        || !user_memory_check(items_address, FOLDER_AT_ONCE * sizeof(*items), true)) {
+        return PROBLEM_BAD_ADDRESS;
+    }
+    int64_t result = find(path_address, &location, ACCESS_READ);
+    if (result == 0) {
+        result = find_entry(&location, &entry);
+    }
+    if (result == 0 && !entry.is_folder) {
+        result = -FAT_NOT_A_FOLDER;
+    }
+    if (result != 0) {
+        return result;
+    }
+
+    uint32_t folder = entry.cluster;
+    uint32_t index = *next;
+    while (count < FOLDER_AT_ONCE) {
+        enum FatResult found = fat_next_entry(&location.drive->volume, folder, &index, &entry);
+
+        if (found == FAT_NOT_FOUND) {
+            break;
+        }
+        if (found != FAT_OK) {
+            return -(int64_t) found;
+        }
+        struct FolderDetails* item = &items[count++];
+        memset(item, 0, sizeof(*item)); // nothing of the kernel may be left in it
+        memcpy(item->name, entry.name, strlen(entry.name));
+        item->size = entry.size;
+        item->date = entry.changed;
+        item->is_folder = entry.is_folder;
+        item->is_read_only = entry.is_read_only;
+    }
+    *next = index;
+    return count;
+}
+
+int64_t folder_call_drive(uint64_t number, uint64_t address) {
+    struct DriveDetails* details = (struct DriveDetails*) address;
+    struct Location home;
+
+    if (!user_memory_check(address, sizeof(*details), true)) {
+        return PROBLEM_BAD_ADDRESS;
+    }
+    if (number >= (uint64_t) drives_count()) {
+        return 0;
+    }
+    const struct Drive* drive = drives_get(number);
+    const struct FatVolume* volume = &drive->volume;
+
+    folder_find_home(&home);
+    memset(details, 0, sizeof(*details));
+    memcpy(details->name, drive->name, strlen(drive->name));
+    memcpy(details->device, volume->device->name, strlen(volume->device->name));
+    details->megabytes = (uint64_t) volume->num_clusters * volume->sectors_per_cluster / (1024 * 1024 / SECTOR_SIZE);
+    details->is_yours = home.drive == drive;
+    return 1;
+}
+
+int64_t folder_call_free(uint64_t number) {
+    uint32_t cluster = 2;
+    uint32_t num_free = 0;
+
+    while (number < (uint64_t) drives_count() && !tasks_current()->is_stop_wanted) {
+        struct FatVolume* volume = &drives_get(number)->volume;
+        enum FatResult result = fat_count_free(volume, &cluster, CLUSTERS_PER_TURN, &num_free);
+
+        if (result != FAT_OK) {
+            return -(int64_t) result;
+        }
+        if (cluster == 0) {
+            return (int64_t) num_free * volume->sectors_per_cluster * SECTOR_SIZE;
+        }
+        tasks_yield();
+    }
+    return PROBLEM_BAD_PATH;
+}
+
+int64_t folder_call_make(uint64_t path_address) {
+    struct Location location;
+    int64_t result = find(path_address, &location, ACCESS_WRITE);
+
+    return result != 0 ? result : -(int64_t) fat_make_folder(&location.drive->volume, location.path);
+}
+
+int64_t folder_call_remove(uint64_t path_address) {
+    struct Location location;
+    struct FatEntry entry;
+    int64_t result = find(path_address, &location, ACCESS_WRITE);
+
+    if (result == 0) {
+        result = find_entry(&location, &entry);
+    }
+    if (result != 0) {
+        return result;
+    }
+    if (!entry.is_folder && open_files_is_used(&location, &entry)) {
+        return PROBLEM_IN_USE;
+    }
+    return -(int64_t) fat_remove(&location.drive->volume, &entry);
+}
+
+int64_t folder_call_rename(uint64_t from_address, uint64_t to_address) {
+    struct Location from, to, parent;
+    struct FatEntry entry, other;
+    int64_t result = find(from_address, &from, ACCESS_WRITE);
+
+    if (result == 0) {
+        result = find(to_address, &to, ACCESS_WRITE);
+    }
+    if (result == 0) {
+        result = find_entry(&from, &entry);
+    }
+    if (result != 0) {
+        return result;
+    }
+    if (strcmp(from.path, "/") == 0 || strcmp(to.path, "/") == 0) {
+        return PROBLEM_BAD_PATH;
+    }
+    if (from.drive != to.drive) {
+        return PROBLEM_OTHER_PLACE;
+    }
+
+    // only other capital letters is fine
+    result = find_entry(&to, &other);
+    if (result == 0 && (other.folder != entry.folder || other.last_index != entry.last_index)) {
+        return -FAT_EXISTS;
+    }
+    if (result != 0 && result != -FAT_NOT_FOUND) {
+        return result;
+    }
+
+    // a folder knows what it is in, so moving it takes more than another name
+    parent = to;
+    location_add(parent.path, "..", 2);
+    result = find_entry(&parent, &other);
+    if (result != 0) {
+        return result;
+    }
+    if (entry.is_folder && other.cluster != entry.folder) {
+        return PROBLEM_OTHER_PLACE;
+    }
+    if (!entry.is_folder && open_files_is_used(&from, &entry)) {
+        return PROBLEM_IN_USE;
+    }
+    return -(int64_t) shared_files_rename(from.drive, &entry, to.path, NULL);
 }
 
 void folder_find_home(struct Location* location) {
