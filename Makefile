@@ -67,7 +67,7 @@ build/programs/%: programs/packages/%.c $(program_library) build/lib/folf.o buil
 build/programs/%: programs/built_in/%.c $(program_library) build/lib/folf.o build/lib/more.a
 	$(build_program)
 
-build/x86_64/built_in_files.o: $(built_in_files)
+build/x86_64/built_in_files.o: $(built_in_files) src/data/certificates.pem
 
 # The loader for computers with UEFI. It also uses some files of the kernel.
 loader_source_files := $(wildcard src/uefi/*.c) $(patsubst %, src/impl/kernel/%.c, fat names string boot_state screen_size_file)
@@ -130,7 +130,8 @@ test:
 	$(TEST_CC) -O1 tests/desktop_test.c -o build/tests/desktop_test && \
 	$(TEST_CC) -O1 -I programs/lib tests/browser_test.c -o build/tests/browser_test && \
 	$(TEST_CC) -O1 -I programs/lib tests/picture_test.c programs/lib/png.c programs/lib/jpeg.c programs/lib/bmp.c programs/lib/inflate.c -o build/tests/picture_test && \
-	$(TEST_CC) -O1 tests/linux_test.c src/impl/kernel/linux_calls.c src/impl/kernel/linux_files.c src/impl/kernel/linux_folders.c src/impl/kernel/linux_wait.c src/impl/kernel/linux_watch.c src/impl/kernel/linux_sockets.c src/impl/kernel/sockets.c src/impl/kernel/connections.c src/impl/kernel/udp.c src/impl/kernel/net_user.c src/impl/kernel/net.c src/impl/kernel/streams.c src/impl/kernel/shared_files.c src/impl/kernel/location.c src/impl/kernel/fat.c src/impl/kernel/names.c src/impl/kernel/date.c -o build/tests/linux_test && \
+	$(TEST_CC) -O1 tests/linux_test.c src/impl/kernel/linux_calls.c src/impl/kernel/linux_files.c src/impl/kernel/linux_folders.c src/impl/kernel/linux_wait.c src/impl/kernel/linux_watch.c src/impl/kernel/linux_sockets.c src/impl/kernel/sockets.c src/impl/kernel/connections.c src/impl/kernel/udp.c src/impl/kernel/net_user.c src/impl/kernel/net.c src/impl/kernel/streams.c src/impl/kernel/shared_files.c src/impl/kernel/location.c src/impl/kernel/fat.c src/impl/kernel/names.c src/impl/kernel/date.c src/impl/kernel/file_date.c -o build/tests/linux_test && \
+	$(TEST_CC) -O1 tests/thread_test.c src/impl/kernel/linux_threads.c -o build/tests/thread_test && \
 	$(TEST_CC) -O1 tests/pipe_test.c src/impl/kernel/streams.c src/impl/kernel/sockets.c src/impl/kernel/connections.c src/impl/kernel/udp.c src/impl/kernel/net_user.c src/impl/kernel/net.c src/impl/kernel/command_line.c src/impl/kernel/shared_files.c src/impl/kernel/fat.c src/impl/kernel/names.c -o build/tests/pipe_test && \
 	$(TEST_CC) -O1 tests/screen_test.c src/impl/kernel/linux_screen.c -o build/tests/screen_test && \
 	$(TEST_CC) -O1 tests/cache_test.c src/impl/kernel/disk_cache.c -o build/tests/cache_test && \
@@ -150,6 +151,7 @@ test:
 	build/tests/browser_test && \
 	build/tests/picture_test && \
 	build/tests/linux_test && \
+	build/tests/thread_test && \
 	build/tests/pipe_test && \
 	build/tests/screen_test && \
 	build/tests/cache_test && \

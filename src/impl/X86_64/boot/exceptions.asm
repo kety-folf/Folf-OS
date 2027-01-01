@@ -58,8 +58,10 @@ exception_%1:
 
 save_and_crash:
 	save_registers
+	mov rbx, rsp
 	and rsp, -16
-	call crash_from_exception ; never comes back
+	call crash_from_exception ; only comes back if the program can try again
+	jmp back_to_program
 
 ; Programs come here with "int 0x80".
 system_call_entry:

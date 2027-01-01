@@ -427,6 +427,35 @@ struct Task* program_new_task(struct Task* parent) {
     return task;
 }
 
+struct Task* program_new_thread() {
+    struct Task* program = tasks_program(tasks_current());
+    struct Task* thread = !tasks_current()->is_stop_wanted && tasks_count_free() > KEEP_FREE_TASKS ? tasks_new() : NULL;
+
+    if (thread != NULL) {
+        thread->program = program;
+        thread->linux_program = program->linux_program;
+        thread->user_memory = user_memory_current();
+        memcpy(thread->name, program->name, TASK_NAME_SIZE);
+    }
+    return thread;
+}
+
+void program_start_thread(struct Task* thread, void (*run)()) {
+    thread->files = thread->program->files;
+    thread->program->num_threads++;
+    thread->program->had_threads = true;
+    tasks_start(thread, run);
+    thread->color = tasks_current()->color;
+    tasks_wake(thread);
+}
+
+// Wait until only the first thread is left.
+static void wait_for_threads(const struct Task* program) {
+    while (program->num_threads > 0) {
+        timer_rest();
+    }
+}
+
 struct Task* program_start(const struct ProgramPlan* plan, const char** problem) {
     struct Task* task = program_new_task(plan->parent);
     struct ProgramPlan normal = *plan;
@@ -471,12 +500,18 @@ enum ProgramResult program_replace(const struct ProgramPlan* plan, const char** 
             : strcmp(*problem, "not a program") == 0 ? PROGRAM_IS_NONE : PROGRAM_OTHER_PROBLEM;
     }
 
-    // From here on, nothing can go wrong.
+    // From here on, nothing can go wrong. Only the first thread can get here.
+    task->is_replacing = true;
+    tasks_stop_threads(task);
+    wait_for_threads(task);
+    task->is_replacing = false;
     user_memory_destroy();
     user_memory_switch(new_memory);
     if (next->linux_program != NULL) {
         linux_program_take(next->linux_program, task->linux_program);
     } else {
+        task->signals_waiting = 0;
+        task->signals_for_any = 0;
         task->signals_blocked = 0; // our own programs know nothing about signals
         task->signals_ignored = 0;
     }
@@ -484,6 +519,7 @@ enum ProgramResult program_replace(const struct ProgramPlan* plan, const char** 
     linux_program_end(task);
 
     task->linux_program = next->linux_program;
+    task->linux_thread = next->linux_thread;
     task->input = next->input;
     task->output = next->output;
     task->start = next->start;
@@ -554,7 +590,7 @@ static struct Task* next_in_job(int job, struct Task* last) {
     for (int i = last == NULL ? 1 : tasks_number(last) + 1; i < MAX_TASKS; i++) {
         struct Task* task = tasks_get(i);
 
-        if (task->state != TASK_FREE && task->job == job && task->parent == NULL && task->console == console_current()) {
+        if (task->state != TASK_FREE && task->program == NULL && task->job == job && task->parent == NULL && task->console == console_current()) {
             return task;
         }
     }
@@ -573,7 +609,7 @@ static bool is_job_running(int job) {
 }
 
 static bool is_here(const struct Task* task) {
-    return !task->is_system && task->console == console_current();
+    return !task->is_system && task->program == NULL && task->console == console_current();
 }
 
 // Programs that nobody waits for, because whoever started them is gone.
@@ -642,7 +678,7 @@ void program_wait(struct Task* task) {
 
 bool program_take_foreground() {
     struct Task* old = tasks_foreground();
-    struct Task* task = tasks_current();
+    struct Task* task = tasks_program(tasks_current());
 
     if (!tasks_is_foreground()) {
         return false;
@@ -704,7 +740,7 @@ void program_stop_task(struct Task* task) {
     for (int i = 1; i < MAX_TASKS; i++) {
         struct Task* other = tasks_get(i);
 
-        if (other->state != TASK_FREE && other->state != TASK_ENDED && (tasks_is_same_group(other, task) || is_started_by(other, task))) {
+        if (other->state != TASK_FREE && other->state != TASK_ENDED && other->program == NULL && (tasks_is_same_group(other, task) || is_started_by(other, task))) {
             tasks_interrupt(other, SIGNAL_KILL);
         }
     }
@@ -735,7 +771,7 @@ void program_stop_all() {
 
 struct Task* program_next_child(const struct Task* parent, struct Task* last) {
     for (int i = last == NULL ? 1 : tasks_number(last) + 1; i < MAX_TASKS; i++) {
-        if (tasks_get(i)->state != TASK_FREE && tasks_get(i)->parent == parent) {
+        if (tasks_get(i)->state != TASK_FREE && tasks_get(i)->program == NULL && tasks_get(i)->parent == parent) {
             return tasks_get(i);
         }
     }
@@ -761,12 +797,42 @@ static void leave_children() {
 // ---- Ending ----
 
 __attribute__((noreturn))
-static void end(enum Ending ending) {
+static void end_thread() {
+    struct Task* task = tasks_current();
+
+    linux_thread_end(task);
+    // what it didn't get to, another one can do
+    __atomic_or_fetch(&task->program->signals_for_any, task->signals_waiting, __ATOMIC_SEQ_CST);
+    task->files = NULL; // those belong to the program
+    task->program->num_threads--;
+    tasks_end();
+}
+
+// Any thread can end the program, but the first one has to clean up. So the others tell
+// it how, and it waits until they are gone.
+__attribute__((noreturn))
+static void end(enum Ending ending, int exit_code) {
     interrupts_enable(); // this may come from an interrupt, and can take a while
 
-    tasks_current()->ending = ending;
+    struct Task* program = tasks_program(tasks_current());
+    bool is_first = program == tasks_current();
+    if (!program->is_ending && (is_first || !program->is_replacing)) {
+        program->is_ending = true;
+        program->ending = ending;
+        program->exit_code = exit_code;
+        tasks_stop_threads(program);
+        program->is_stop_wanted |= !is_first;
+    }
+    if (!is_first) {
+        end_thread();
+    }
+    wait_for_threads(program);
+    if (program->ending == ENDED) {
+        program->is_stop_wanted = false; // or saving and closing would hurry
+    }
+
     // a program that ended by itself gets to keep what it was writing
-    open_files_end(ending == ENDED);
+    open_files_end(program->ending == ENDED);
     linux_program_end(tasks_current());
     game_end();
     app_screen_end();
@@ -788,16 +854,32 @@ static void end(enum Ending ending) {
 }
 
 void program_exit(int code) {
-    tasks_current()->exit_code = code;
-    end(ENDED);
+    end(ENDED, code);
+}
+
+void program_exit_thread(int code) {
+    struct Task* task = tasks_current();
+
+    interrupts_enable();
+    if (task->program != NULL) {
+        end_thread();
+    }
+    task->signals_blocked = UINT64_MAX; // so the other threads get them
+    while (task->num_threads > 0 && !task->is_stop_wanted) {
+        timer_rest();
+    }
+    if (task->is_stop_wanted) {
+        program_stop();
+    }
+    program_exit(code);
 }
 
 void program_stop() {
-    end(STOPPED);
+    end(STOPPED, 0);
 }
 
 void program_crashed() {
-    end(CRASHED);
+    end(CRASHED, 0);
 }
 
 uint64_t program_grow(uint64_t size) {

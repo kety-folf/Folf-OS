@@ -114,8 +114,13 @@ bool linux_open_first(struct LinuxProgram* program, const struct Task* task);
 void linux_close_all(struct LinuxProgram* program);
 void linux_close_on_start(struct LinuxProgram* program);
 
-// For the calls in linux_folders.c. NULL if it isn't open.
+// Find an open file. NULL if it isn't open. Other threads can close it while this call
+// waits, but it stays until linux_release_files(), at the end of the call.
 struct LinuxFile* linux_get_file(uint64_t number);
+void linux_release_files(struct LinuxThread* thread);
+
+// The same, but only until this call waits. For calls that ask again after that.
+struct LinuxFile* linux_look_at_file(uint64_t number);
 
 // ---- linux_sockets.c ----
 
@@ -155,6 +160,9 @@ int64_t linux_check_access(int folder, uint64_t path, int access);
 int64_t linux_set_access(int folder, uint64_t path, uint32_t mode);
 int64_t linux_set_open_access(uint64_t number, uint32_t mode);
 int64_t linux_read_link(int folder, uint64_t path);
+
+// Change the date of a file, or of an open one if there is no path. times can be 0 for now.
+int64_t linux_set_times(int folder, uint64_t path, uint64_t times);
 
 int64_t linux_list_folder(uint64_t number, uint64_t address, uint64_t size);
 int64_t linux_make_folder(int folder, uint64_t path);
@@ -211,9 +219,16 @@ int64_t linux_wait_time(uint64_t address, uint64_t count, uint64_t time_address)
 // urgent. In the older call, the time is in millionths and is replaced by what is left.
 int64_t linux_select(int count, const uint64_t sets[3], uint64_t time_address, bool is_old);
 
+// ---- linux_threads.c ----
+
+int64_t linux_start_thread(uint64_t flags, uint64_t stack, uint64_t parent_number, uint64_t own_number, uint64_t pointer);
+__attribute__((noreturn)) void linux_exit_thread(int code);
+int64_t linux_set_number_address(uint64_t address); // returns the number of the thread
+int64_t linux_get_processors(int64_t number, uint64_t size, uint64_t address);
+
 // Wait while a number in memory has this value, until another thread says that it
-// changed. There are no threads yet, so that never happens.
-int64_t linux_wait_number(uint64_t address, int command, uint32_t value, uint64_t time_address);
+// changed. Or be that other thread. time is an address, or how many to move.
+int64_t linux_use_number(uint64_t address, int command, uint32_t value, uint64_t time, uint64_t other_address, uint32_t last);
 
 // ---- linux_signals.c ----
 
@@ -236,6 +251,9 @@ int64_t linux_get_timer(int which, uint64_t address);
 // To a program, or a group if it is below 0, or its own group if it is 0.
 int64_t linux_send_signal(int64_t number, uint64_t signal);
 
+// To one thread. Its program must be this one, unless that is -1.
+int64_t linux_send_thread_signal(int64_t program_number, int64_t number, uint64_t signal);
+
 // If a signal is waiting, make the program run its function for it. call is the one that
 // it just did, or -1 if it was calculating. The program may end here.
 void linux_run_signals(struct CpuState* state, int64_t call);
@@ -243,7 +261,8 @@ int64_t linux_end_signal(struct CpuState* state);
 
 // ---- linux_start.c ----
 
-int64_t linux_fork(uint64_t flags, uint64_t stack, uint64_t parent_number, uint64_t child_number);
+int64_t linux_fork(uint64_t flags, uint64_t stack, uint64_t parent_number, uint64_t child_number, uint64_t pointer);
+void linux_run_copy(); // where a new task starts, with the registers from start_state
 int64_t linux_replace(uint64_t path, uint64_t arguments, uint64_t settings);
 int64_t linux_wait_child(int64_t which, uint64_t address, int options, uint64_t usage);
 
@@ -255,6 +274,9 @@ int64_t linux_set_foreground(int32_t group);
 // ---- linux_info.c ----
 
 int64_t linux_get_time(int clock, uint64_t address);
+// How many ms to wait, from a length of time, or until a time of a clock. Returns what is
+// wrong, or 0.
+int64_t linux_read_timeout(int clock, bool is_until, uint64_t address, uint64_t* wait);
 int64_t linux_get_clock_step(int clock, uint64_t address);
 int64_t linux_get_time_of_day(uint64_t address);
 int64_t linux_get_seconds(uint64_t address);

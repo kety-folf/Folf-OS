@@ -158,8 +158,9 @@ const char* linux_program_init(struct Task* task, const struct LinuxImage* image
         return "not enough memory";
     }
     task->linux_program = program;
+    task->linux_thread = memory_alloc(sizeof(*task->linux_thread));
     program->input = memory_alloc(sizeof(*program->input));
-    if (program->input == NULL || !linux_open_first(program, task)) {
+    if (task->linux_thread == NULL || program->input == NULL || !linux_open_first(program, task)) {
         return "not enough memory";
     }
     program->input->users = 1;
@@ -172,14 +173,18 @@ const char* linux_program_init(struct Task* task, const struct LinuxImage* image
 }
 
 bool linux_program_copy(struct Task* child, const struct Task* parent) {
+    const struct Task* whole = tasks_program(parent);
     struct LinuxProgram* program = memory_alloc(sizeof(*program));
 
-    if (program == NULL || !open_files_init(child)) {
+    child->linux_thread = memory_alloc(sizeof(*child->linux_thread));
+    if (program == NULL || child->linux_thread == NULL || !open_files_init(child)) {
         memory_free(program);
+        memory_free(child->linux_thread);
         return false;
     }
 
     *program = *parent->linux_program;
+    program->is_memory_changing = false;
     for (int i = 0; i < LINUX_FILES; i++) {
         if (program->numbers[i] != NULL) {
             program->numbers[i]->users++;
@@ -188,13 +193,13 @@ bool linux_program_copy(struct Task* child, const struct Task* parent) {
     program->input->users++;
     program->start_time = timer_ms();
     child->linux_program = program;
-    child->heap_end = parent->heap_end;
+    child->heap_end = whole->heap_end;
     child->thread_pointer = parent->thread_pointer;
     child->wants_control_keys = true;
-    child->wants_all_keys = parent->wants_all_keys;
+    child->wants_all_keys = whole->wants_all_keys;
     child->signals_blocked = parent->signals_blocked;
-    child->signals_caught = parent->signals_caught;
-    child->signals_ignored = parent->signals_ignored;
+    child->signals_caught = whole->signals_caught;
+    child->signals_ignored = whole->signals_ignored;
     return true;
 }
 
@@ -219,7 +224,16 @@ void linux_program_take(struct LinuxProgram* to, struct LinuxProgram* from) {
     }
 }
 
+void linux_thread_end(struct Task* task) {
+    if (task->linux_thread != NULL) {
+        linux_release_files(task->linux_thread);
+        memory_free(task->linux_thread);
+        task->linux_thread = NULL;
+    }
+}
+
 void linux_program_end(struct Task* task) {
+    linux_thread_end(task);
     if (task->linux_program != NULL) {
         linux_close_all(task->linux_program);
         release_input(task->linux_program);

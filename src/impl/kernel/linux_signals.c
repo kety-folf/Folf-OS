@@ -52,10 +52,18 @@ static struct LinuxProgram* program() {
     return tasks_current()->linux_program;
 }
 
+static struct LinuxThread* thread() {
+    return tasks_current()->linux_thread;
+}
+
+static struct Task* whole_program() {
+    return tasks_program(tasks_current());
+}
+
 // ---- Settings ----
 
 int64_t linux_set_signal(uint64_t signal, uint64_t address, uint64_t old, uint64_t size) {
-    struct Task* task = tasks_current();
+    struct Task* task = whole_program();
     struct LinuxAction action;
 
     if (signal < 1 || signal > NUM_SIGNALS || size != 8 || (address != 0 && (SIGNAL_BIT(signal) & NEVER_BLOCKED))) {
@@ -80,7 +88,12 @@ int64_t linux_set_signal(uint64_t signal, uint64_t address, uint64_t old, uint64
         __atomic_and_fetch(&task->signals_ignored, ~bit, __ATOMIC_SEQ_CST);
         if (action.function == ACTION_IGNORE) {
             __atomic_or_fetch(&task->signals_ignored, bit, __ATOMIC_SEQ_CST);
-            __atomic_and_fetch(&task->signals_waiting, ~bit, __ATOMIC_SEQ_CST);
+            __atomic_and_fetch(&task->signals_for_any, ~bit, __ATOMIC_SEQ_CST);
+            for (int i = 1; i < MAX_TASKS; i++) {
+                if (tasks_get(i)->state != TASK_FREE && tasks_program(tasks_get(i)) == task) {
+                    __atomic_and_fetch(&tasks_get(i)->signals_waiting, ~bit, __ATOMIC_SEQ_CST);
+                }
+            }
         } else if (action.function != ACTION_NORMAL) {
             __atomic_or_fetch(&task->signals_caught, bit, __ATOMIC_SEQ_CST);
         }
@@ -124,8 +137,8 @@ int64_t linux_wait_signal(uint64_t address, uint64_t size) {
     }
 
     // the old ones come back after the function
-    program()->has_old_blocked = true;
-    program()->old_blocked = task->signals_blocked;
+    thread()->has_old_blocked = true;
+    thread()->old_blocked = task->signals_blocked;
     task->signals_blocked = signals & ~NEVER_BLOCKED;
     while (!tasks_is_interrupted()) {
         timer_rest();
@@ -147,17 +160,17 @@ int64_t linux_block_for_call(uint64_t address, uint64_t size) {
         return LINUX_BAD_ADDRESS;
     }
     memcpy(&signals, (const void*) address, size);
-    program()->has_old_blocked = true;
-    program()->old_blocked = task->signals_blocked;
+    thread()->has_old_blocked = true;
+    thread()->old_blocked = task->signals_blocked;
     task->signals_blocked = signals & ~NEVER_BLOCKED;
     return 0;
 }
 
 int64_t linux_unblock_after_call(int64_t result) {
     // if a signal ended it, the old ones come back after its function
-    if (program()->has_old_blocked && result != LINUX_INTERRUPTED) {
-        program()->has_old_blocked = false;
-        tasks_current()->signals_blocked = program()->old_blocked;
+    if (thread()->has_old_blocked && result != LINUX_INTERRUPTED) {
+        thread()->has_old_blocked = false;
+        tasks_current()->signals_blocked = thread()->old_blocked;
     }
     return result;
 }
@@ -170,7 +183,7 @@ struct Timer { // in seconds and millionths
 };
 
 static uint64_t get_alarm_left() {
-    const struct Task* task = tasks_current();
+    const struct Task* task = whole_program();
 
     // never 0 if there is one
     return task->alarm_at == 0 ? 0 : task->alarm_at > timer_ms() ? task->alarm_at - timer_ms() : 1;
@@ -179,14 +192,14 @@ static uint64_t get_alarm_left() {
 int64_t linux_set_alarm(uint32_t seconds) {
     uint64_t left = get_alarm_left();
 
-    tasks_current()->alarm_at = seconds != 0 ? timer_ms() + seconds * 1000ull : 0;
-    tasks_current()->alarm_every = 0;
+    whole_program()->alarm_at = seconds != 0 ? timer_ms() + seconds * 1000ull : 0;
+    whole_program()->alarm_every = 0;
     return (left + 999) / 1000;
 }
 
 int64_t linux_get_timer(int which, uint64_t address) {
     uint64_t left = get_alarm_left();
-    uint64_t every = tasks_current()->alarm_every;
+    uint64_t every = whole_program()->alarm_every;
     struct Timer timer = { { every / 1000, every % 1000 * 1000 }, { left / 1000, left % 1000 * 1000 } };
 
     if (which != 0) {
@@ -222,8 +235,8 @@ int64_t linux_set_timer(int which, uint64_t address, uint64_t old) {
     }
     int64_t result = old != 0 ? linux_get_timer(which, old) : 0;
     if (result == 0) {
-        tasks_current()->alarm_at = left != 0 ? timer_ms() + left : 0;
-        tasks_current()->alarm_every = every;
+        whole_program()->alarm_at = left != 0 ? timer_ms() + left : 0;
+        whole_program()->alarm_every = every;
     }
     return result;
 }
@@ -233,7 +246,10 @@ int64_t linux_set_timer(int which, uint64_t address, uint64_t old) {
 // The program gave up.
 __attribute__((noreturn))
 static void give_up(int signal) {
-    tasks_current()->signal = signal;
+    if (whole_program()->is_ending) {
+        program_stop(); // another thread was first
+    }
+    whole_program()->signal = signal;
     if (!(SIGNAL_BIT(signal) & PROBLEM_SIGNALS)) {
         program_stop();
     }
@@ -253,16 +269,26 @@ static void give_up(int signal) {
 }
 
 static bool is_target(const struct Task* other, int64_t number) {
-    const struct Task* task = tasks_current();
+    const struct Task* task = whole_program();
 
-    if (other->state == TASK_FREE || other->is_system || other->console != task->console) {
+    if (other->state == TASK_FREE || other->program != NULL || other->is_system || other->console != task->console) {
         return false; // programs of other windows are none of its business
     }
     return number > 0 ? tasks_number(other) == number : other->group == (number == 0 ? task->group : -number);
 }
 
+// It sent one to itself. This may not return.
+static void check_own_signal(int signal) {
+    if (tasks_current()->is_stop_wanted && whole_program()->signal == signal) {
+        give_up(signal);
+    }
+    if (signal == SIGNAL_WAIT_FOR_KEYS) {
+        timer_rest(); // a program that isn't in the foreground tries this again and again
+    }
+}
+
 int64_t linux_send_signal(int64_t number, uint64_t signal) {
-    struct Task* task = tasks_current();
+    struct Task* task = whole_program();
     bool is_found = false;
 
     if (signal > NUM_SIGNALS) {
@@ -289,11 +315,25 @@ int64_t linux_send_signal(int64_t number, uint64_t signal) {
     // itself comes last, because this may not return
     if (signal != 0 && is_target(task, number)) {
         tasks_interrupt(task, signal);
-        if (task->is_stop_wanted && task->signal == (int) signal) {
-            give_up(signal);
-        }
-        if (signal == SIGNAL_WAIT_FOR_KEYS) {
-            timer_rest(); // a program that isn't in the foreground tries this again and again
+        check_own_signal(signal);
+    }
+    return 0;
+}
+
+int64_t linux_send_thread_signal(int64_t program_number, int64_t number, uint64_t signal) {
+    struct Task* other = number > 0 && number < MAX_TASKS ? tasks_get(number) : NULL;
+
+    if (signal > NUM_SIGNALS || number <= 0) {
+        return LINUX_BAD_VALUE;
+    }
+    if (other == NULL || other->state == TASK_FREE || other->is_system || other->console != tasks_current()->console
+        || (program_number > 0 && tasks_number(tasks_program(other)) != program_number)) {
+        return LINUX_NO_PROGRAM;
+    }
+    if (signal != 0 && other->state != TASK_ENDED) {
+        tasks_interrupt_thread(other, signal);
+        if (other == tasks_current()) {
+            check_own_signal(signal);
         }
     }
     return 0;
@@ -347,23 +387,24 @@ static bool is_repeated(int64_t call) {
 
 void linux_run_signals(struct CpuState* state, int64_t call) {
     struct Task* task = tasks_current();
-    uint64_t signals = task->signals_waiting & ~task->signals_blocked;
-    uint64_t old_blocked = program()->has_old_blocked ? program()->old_blocked : task->signals_blocked;
+    struct Task* whole = whole_program();
+    uint64_t signals = (task->signals_waiting | whole->signals_for_any) & ~task->signals_blocked;
+    uint64_t old_blocked = thread()->has_old_blocked ? thread()->old_blocked : task->signals_blocked;
 
     if (signals == 0) {
         return;
     }
-    program()->has_old_blocked = false;
+    thread()->has_old_blocked = false;
 
     // one at a time: the others come as soon as the program runs again
     int signal = __builtin_ctzll(signals) + 1;
     uint64_t bit = SIGNAL_BIT(signal);
     struct LinuxAction* action = &program()->actions[signal - 1];
-    __atomic_and_fetch(&task->signals_waiting, ~bit, __ATOMIC_SEQ_CST);
+    __atomic_and_fetch(task->signals_waiting & bit ? &task->signals_waiting : &whole->signals_for_any, ~bit, __ATOMIC_SEQ_CST);
 
-    if (!(task->signals_caught & bit)) {
+    if (!(whole->signals_caught & bit)) {
         task->signals_blocked = old_blocked;
-        if (!((task->signals_ignored | HARMLESS_SIGNALS) & bit)) {
+        if (!((whole->signals_ignored | HARMLESS_SIGNALS) & bit)) {
             give_up(signal);
         }
         return;
@@ -380,7 +421,7 @@ void linux_run_signals(struct CpuState* state, int64_t call) {
     task->signals_blocked = (old_blocked | action->blocked | (action->flags & FLAG_NOT_BLOCKED ? 0 : bit)) & ~NEVER_BLOCKED;
     if (action->flags & FLAG_ONCE) {
         action->function = ACTION_NORMAL;
-        __atomic_and_fetch(&task->signals_caught, ~bit, __ATOMIC_SEQ_CST);
+        __atomic_and_fetch(&whole->signals_caught, ~bit, __ATOMIC_SEQ_CST);
     }
 }
 

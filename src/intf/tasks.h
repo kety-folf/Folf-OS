@@ -16,12 +16,13 @@
 // switches where it calls tasks_yield or timer_rest. So kernel code never has
 // to worry about another task changing something halfway.
 
-#define MAX_TASKS 48
+#define MAX_TASKS 96
 #define TASK_NAME_SIZE 24
 
 struct OpenFile; // see open_files.c
 struct Game; // see game.c
 struct LinuxProgram; // see linux_program.h
+struct LinuxThread;
 struct Console; // see console.h
 struct Stream; // see streams.h
 
@@ -57,6 +58,15 @@ struct Task {
 
     bool is_system; // the command line of a window, not a program
 
+    // A program can have several threads: tasks that run at the same time in the same
+    // memory. The first one stands for the whole program. It has everything that belongs
+    // to the program, is the only one that others see, and stays until the rest is gone.
+    struct Task* program; // the first one, or NULL if this is the first one
+    int num_threads; // besides the first one
+    bool had_threads;
+    bool is_ending; // how it ends can't change any more
+    bool is_replacing; // it becomes another program, so only the other threads end
+
     // Programs that belong together, such as those joined with "|". Ctrl+C stops all
     // of them, and each can read what is typed. 0 for a command line.
     int group;
@@ -73,8 +83,9 @@ struct Task {
 
     // Signals, with a bit for each. Only Linux programs can choose what they do; they
     // stop all others. The keyboard interrupt uses these too.
-    volatile uint64_t signals_waiting;
+    volatile uint64_t signals_waiting; // for this thread
     volatile uint64_t signals_blocked;
+    volatile uint64_t signals_for_any; // the rest only counts for the whole program
     volatile uint64_t signals_caught;
     volatile uint64_t signals_ignored;
     volatile int signal; // the one that ended it
@@ -95,6 +106,7 @@ struct Task {
     struct OpenFile* files;
     struct Game* game; // NULL if it isn't one
     struct LinuxProgram* linux_program; // NULL if it isn't a Linux program
+    struct LinuxThread* linux_thread;
 };
 
 // Call after paging_protect_kernel().
@@ -104,12 +116,17 @@ struct Task* tasks_current();
 struct Task* tasks_get(int number);
 int tasks_number(const struct Task* task);
 
+// The first thread of a program, which has everything that belongs to all of them.
+static inline struct Task* tasks_program(const struct Task* task) {
+    return task->program != NULL ? task->program : (struct Task*) task;
+}
+
 // Get an unused task, or NULL. It starts at tasks_start, in the same folder and
 // on the same console.
 struct Task* tasks_new();
 void tasks_start(struct Task* task, void (*run)());
 
-// End the current task. It must be freed by another one.
+// End the current task. It must be freed by another one, unless it is a thread.
 __attribute__((noreturn)) void tasks_end();
 void tasks_free(struct Task* task);
 
@@ -119,6 +136,9 @@ void tasks_rest();
 
 // Called on each processor for every tick of its timer.
 void tasks_tick(struct CpuState* state);
+
+// End the rest of a task early.
+void tasks_wake(struct Task* task);
 
 // For processors after the first: run programs forever.
 __attribute__((noreturn)) void tasks_run_idle();
@@ -154,6 +174,8 @@ bool tasks_is_interrupted();
 // those that would only make it pause.
 #define HARMLESS_SIGNALS (SIGNAL_BIT(17) | SIGNAL_BIT(18) | SIGNAL_BIT(19) | SIGNAL_BIT(20) | SIGNAL_BIT(21) | SIGNAL_BIT(22) | SIGNAL_BIT(23) | SIGNAL_BIT(28))
 void tasks_interrupt(struct Task* task, int signal);
+void tasks_interrupt_thread(struct Task* task, int signal); // only this one may catch it
+void tasks_stop_threads(struct Task* program); // all except the first one
 void tasks_interrupt_group(const struct Task* task, int signal);
 
 // This one runs as soon as it can, before all others. NULL for none.

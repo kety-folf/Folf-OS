@@ -52,6 +52,7 @@ struct FatEntry {
     bool is_read_only;
     uint32_t size;
     uint32_t cluster;
+    uint32_t changed; // the date, see file_date.h
 
     // where the entry itself is stored
     uint32_t folder;
@@ -69,6 +70,10 @@ struct FatFile {
 };
 
 const char* fat_error(enum FatResult result);
+
+// Where the dates of files come from. Before this is called, they are 1 January 1980.
+void fat_use_clock(uint32_t (*get_date)());
+uint32_t fat_date_now();
 
 // Use the FAT file system that starts at a sector. False if there isn't one.
 bool fat_mount(struct FatVolume* volume, struct BlockDevice* device, uint64_t start, uint64_t num_sectors);
@@ -109,6 +114,9 @@ enum FatResult fat_remove(struct FatVolume* volume, const struct FatEntry* entry
 // Protect a file from being deleted, or stop that.
 enum FatResult fat_set_read_only(struct FatVolume* volume, const struct FatEntry* entry, bool is_read_only);
 
+// Change the date of a file or folder.
+enum FatResult fat_set_date(struct FatVolume* volume, const struct FatEntry* entry, uint32_t date);
+
 // Replace everything in a file of exactly one sector, in one step.
 enum FatResult fat_rewrite_sector(struct FatVolume* volume, const struct FatEntry* entry, const uint8_t data[SECTOR_SIZE]);
 
@@ -132,7 +140,8 @@ enum FatResult fat_chain_reserve(struct FatChain* chain, uint32_t sector);
 // Free what comes after this many sectors.
 enum FatResult fat_chain_cut(struct FatChain* chain, uint32_t num_sectors);
 
-// Change the size and first cluster that belong to a name.
+// Change the size and first cluster that belong to a name. The date becomes the one in
+// entry.
 enum FatResult fat_save_file(struct FatVolume* volume, struct FatEntry* entry, uint32_t cluster, uint32_t size);
 
 // Remove only the name. The clusters stay in use until fat_chain_cut.

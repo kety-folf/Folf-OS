@@ -106,7 +106,7 @@ change the numbers of existing ones, or older programs will stop working.
 
 ## Limits
 
-- Up to 47 programs run at a time (see [multitasking.md](multitasking.md)).
+- Up to 95 programs run at a time (see [multitasking.md](multitasking.md)).
 - A program can have 8 files and ends of pipes open, and can't list or make folders.
 - A program file can be up to 16 MB, and its stack is 256 KB.
 - `read_line` shows what it reads, also when that comes from a file or program. Use

@@ -30,7 +30,7 @@ The top of the window says how the page arrived:
 | encrypted, site not checked | Nobody can just read along, but **it could be a fake site** |
 
 To check who a site really is, a browser needs a list of certificates to trust.
-Folf-OS doesn't have that yet. So don't believe anything important, and never use
+Folf-OS has one for [Linux programs](linux.md), but the browser can't use it yet. So don't believe anything important, and never use
 it for secrets. It has no way to type a password anyway.
 
 ## Limits

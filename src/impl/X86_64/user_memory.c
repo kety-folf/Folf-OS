@@ -9,6 +9,7 @@
 #define PAGE_WRITABLE (1ull << 1)
 #define PAGE_USER (1ull << 2)
 #define PAGE_KEPT_FREE (1ull << 9) // the CPU ignores this; there is no page
+#define PAGE_LEAVING (1ull << 10) // ignored too: taken away, but not freed yet
 #define PAGE_NO_RUN (1ull << 63)
 #define ADDRESS_MASK 0x000FFFFFFFFFF000ull
 
@@ -21,10 +22,25 @@
 static bool has_no_run = false;
 
 // Make the CPU forget pages it remembered.
-void user_memory_changed() {
+static void forget_pages() {
     uint64_t cr3;
     __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
     __asm__ volatile ("mov %0, %%cr3" : : "r"(cr3) : "memory");
+}
+
+void user_memory_changed() {
+    uint64_t memory = user_memory_current() & ADDRESS_MASK;
+    uint32_t others = 0;
+
+    forget_pages();
+    for (int i = 0; i < processors_count(); i++) {
+        if (i != processors_current() && memory != 0 && (processors_page_table_of(i)[USER_SLOT] & ADDRESS_MASK) == memory) {
+            others |= 1u << i;
+        }
+    }
+    if (others != 0) {
+        processors_forget_pages(others);
+    }
 }
 
 void user_memory_init_processor() {
@@ -60,7 +76,7 @@ void user_memory_destroy() {
     uint64_t entry = processors_page_table()[USER_SLOT];
 
     processors_page_table()[USER_SLOT] = 0;
-    user_memory_changed();
+    forget_pages();
     if (entry & PAGE_PRESENT) {
         free_table(entry, 3);
     }
@@ -109,10 +125,14 @@ uint64_t user_memory_switch(uint64_t memory) {
 
     if (memory != old) {
         processors_page_table()[USER_SLOT] = memory;
-        user_memory_changed();
+        forget_pages();
     }
 
     return old;
+}
+
+uint64_t user_memory_current() {
+    return processors_page_table()[USER_SLOT];
 }
 
 // Find the entry for a page. Missing tables are made if asked, otherwise the
@@ -217,7 +237,10 @@ uint64_t user_memory_find_free(uint64_t start, uint64_t end, uint64_t size) {
     return found < end && size <= end - found ? found : 0;
 }
 
-void user_memory_remove(uint64_t start, uint64_t end) {
+// Take pages away, or free those that were taken away. True if there were any.
+static bool remove_pages(uint64_t start, uint64_t end, bool is_freeing) {
+    bool is_any = false;
+
     for (uint64_t address = start; address < end;) {
         uint64_t* entry = find_page(address, false);
 
@@ -225,14 +248,25 @@ void user_memory_remove(uint64_t start, uint64_t end) {
             address = (address / TABLE_PAGES + 1) * TABLE_PAGES;
             continue;
         }
-        if (*entry & PAGE_PRESENT) {
+        if (is_freeing && (*entry & PAGE_LEAVING)) {
             pages_free((void*) (*entry & ADDRESS_MASK), 1);
+            *entry = 0;
+        } else if (!is_freeing) {
+            is_any |= *entry & PAGE_PRESENT;
+            *entry = *entry & PAGE_PRESENT ? (*entry & ADDRESS_MASK) | PAGE_LEAVING : 0;
         }
-        *entry = 0;
         address += PAGE_SIZE;
     }
 
-    user_memory_changed();
+    return is_any;
+}
+
+void user_memory_remove(uint64_t start, uint64_t end) {
+    // another processor may still use the pages until it has forgotten them
+    if (remove_pages(start, end, false)) {
+        user_memory_changed();
+        remove_pages(start, end, true);
+    }
 }
 
 bool user_memory_check(uint64_t address, uint64_t size, bool can_write) {
@@ -251,6 +285,26 @@ bool user_memory_check(uint64_t address, uint64_t size, bool can_write) {
         }
     }
 
+    return true;
+}
+
+bool user_memory_is_fine(uint64_t address, uint64_t error_code) {
+    uint64_t* entry = is_user_address(address) ? find_page(address, false) : NULL;
+    bool is_writing = error_code & 2;
+    bool is_running = error_code & 16;
+
+    return entry != NULL && (*entry & PAGE_PRESENT) && (*entry & PAGE_USER) && !(error_code & 8)
+        && (!is_writing || (*entry & PAGE_WRITABLE)) && (!is_running || !(*entry & PAGE_NO_RUN));
+}
+
+bool user_memory_replace_lost(uint64_t address) {
+    struct Task* task = tasks_current();
+
+    if (task == NULL || !tasks_program(task)->had_threads || !is_user_address(address)
+        || user_memory_add_page(address / PAGE_SIZE * PAGE_SIZE, true, false) == NULL) {
+        return false;
+    }
+    forget_pages();
     return true;
 }
 

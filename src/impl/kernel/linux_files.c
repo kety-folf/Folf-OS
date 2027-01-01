@@ -1,4 +1,5 @@
 #include "linux_calls.h"
+#include "built_in.h"
 #include "memory.h"
 #include "net.h"
 #include "open_files.h"
@@ -29,8 +30,27 @@ static struct LinuxProgram* program() {
     return tasks_current()->linux_program;
 }
 
-struct LinuxFile* linux_get_file(uint64_t number) {
+struct LinuxFile* linux_look_at_file(uint64_t number) {
     return number < LINUX_FILES ? program()->numbers[number] : NULL;
+}
+
+struct LinuxFile* linux_get_file(uint64_t number) {
+    struct LinuxFile* file = linux_look_at_file(number);
+
+    if (file == NULL || tasks_program(tasks_current())->num_threads == 0) {
+        return file; // nobody else can close it
+    }
+    struct LinuxFile** used = tasks_current()->linux_thread->used;
+    for (int i = 0; i < LINUX_USED_FILES; i++) {
+        if (used[i] == NULL) {
+            used[i] = file;
+            file->users++;
+        }
+        if (used[i] == file) {
+            return file;
+        }
+    }
+    return NULL; // no call uses that many
 }
 
 bool linux_can_read(const struct LinuxFile* file) {
@@ -164,14 +184,28 @@ static void write_address(uint32_t address, char* text) {
     *text = '\0';
 }
 
-// Linux programs look in two files to find other computers by name. If the user hasn't
-// made those, they get what Folf-OS knows itself.
-static bool make_text(const char* name, char text[LINUX_TEXT_SIZE]) {
+// Where programs look for the certificates to trust. Each Linux has its own place.
+static bool is_certificate_list(const char* name) {
+    return strcmp(name, "/etc/ssl/certs/ca-certificates.crt") == 0 || strcmp(name, "/usr/lib/ssl/cert.pem") == 0
+        || strcmp(name, "/etc/ssl/cert.pem") == 0 || strcmp(name, "/etc/pki/tls/certs/ca-bundle.crt") == 0;
+}
+
+// Linux programs look in two files to find other computers by name, and in another one for
+// certificates. If the user hasn't made those, they get what Folf-OS has itself.
+static bool make_text(const char* name, struct LinuxFile* file) {
     static const char hosts[] = "127.0.0.1 localhost\n";
     static const char server[] = "nameserver ";
+    char* text = file->text;
+
+    file->data = (const uint8_t*) text;
+    if (is_certificate_list(name)) {
+        file->data = built_in_certificates(&file->size);
+        return true;
+    }
 
     if (strcmp(name, "/etc/hosts") == 0) {
         memcpy(text, hosts, sizeof(hosts));
+        file->size = sizeof(hosts) - 1;
         return true;
     }
     if (strcmp(name, "/etc/resolv.conf") != 0) {
@@ -183,16 +217,29 @@ static bool make_text(const char* name, char text[LINUX_TEXT_SIZE]) {
     }
     memcpy(text, server, sizeof(server));
     write_address(net_settings.name_server, text + sizeof(server) - 1);
+    file->size = strlen(text);
     return true;
+}
+
+static int64_t release(struct LinuxFile* file) {
+    if (--file->users > 0) {
+        return 0;
+    }
+    linux_forget_watched(file);
+    if (file->kind == LINUX_WATCH) {
+        linux_close_watch(file->watch);
+    }
+    enum FatResult result = stream_release(file->stream);
+    memory_free(file);
+    return linux_problem(result);
 }
 
 int64_t linux_open(int folder, uint64_t path, int flags) {
     struct Location location;
-    char start[17];
-    int number = find_number(0);
+    char start[48]; // enough for all special names
 
-    if (number < 0) {
-        return number;
+    if (find_number(0) < 0) {
+        return LINUX_TOO_MANY_FILES;
     }
 
     enum LinuxFileKind device = user_memory_copy_text(path, start, sizeof(start)) ? find_device(start) : LINUX_NOTHING;
@@ -205,7 +252,7 @@ int64_t linux_open(int folder, uint64_t path, int flags) {
         if (result == 0) {
             result = open_location(file, &location);
         }
-        if (result == LINUX_NOT_FOUND && !linux_can_write(file) && user_memory_copy_text(path, start, sizeof(start)) && make_text(start, file->text)) {
+        if (result == LINUX_NOT_FOUND && !linux_can_write(file) && user_memory_copy_text(path, start, sizeof(start)) && make_text(start, file)) {
             file->kind = LINUX_TEXT;
             result = 0;
         }
@@ -215,6 +262,12 @@ int64_t linux_open(int folder, uint64_t path, int flags) {
         }
     }
 
+    // another thread may have taken the one that was free
+    int number = find_number(0);
+    if (number < 0) {
+        release(file);
+        return number;
+    }
     set_number(number, file);
     return number;
 }
@@ -232,19 +285,6 @@ int64_t linux_add_watch(struct LinuxWatch* watch, int flags) {
     file->watch = watch;
     set_number(number, file);
     return number;
-}
-
-static int64_t release(struct LinuxFile* file) {
-    if (--file->users > 0) {
-        return 0;
-    }
-    linux_forget_watched(file);
-    if (file->kind == LINUX_WATCH) {
-        linux_close_watch(file->watch);
-    }
-    enum FatResult result = stream_release(file->stream);
-    memory_free(file);
-    return linux_problem(result);
 }
 
 int64_t linux_make_pipe(uint64_t address, int flags) {
@@ -327,13 +367,24 @@ bool linux_open_first(struct LinuxProgram* new_program, const struct Task* task)
 }
 
 int64_t linux_close(uint64_t number) {
-    struct LinuxFile* file = linux_get_file(number);
+    struct LinuxFile* file = linux_look_at_file(number);
 
     if (file == NULL) {
         return LINUX_BAD_FILE;
     }
     program()->numbers[number] = NULL;
     return release(file);
+}
+
+void linux_release_files(struct LinuxThread* thread) {
+    for (int i = 0; i < LINUX_USED_FILES; i++) {
+        struct LinuxFile* file = thread->used[i];
+
+        if (file != NULL) {
+            thread->used[i] = NULL;
+            release(file);
+        }
+    }
 }
 
 void linux_close_all(struct LinuxProgram* ending) {
@@ -380,12 +431,13 @@ int64_t linux_set_number(uint64_t number, uint64_t wanted, bool close_on_start) 
         return LINUX_BAD_FILE;
     }
 
+    struct LinuxFile* old = program()->numbers[wanted];
     file->users++;
-    if (program()->numbers[wanted] != NULL) {
-        release(program()->numbers[wanted]);
-    }
     program()->numbers[wanted] = file;
     program()->close_on_start[wanted] = close_on_start;
+    if (old != NULL) {
+        release(old);
+    }
     return wanted;
 }
 
@@ -476,11 +528,11 @@ static int64_t write_file(struct LinuxFile* file, uint64_t position, const uint8
 }
 
 static int64_t read_text(const struct LinuxFile* file, uint64_t position, uint8_t* data, uint64_t size) {
-    uint64_t length = strlen(file->text);
+    uint64_t length = file->size;
     uint64_t left = position < length ? length - position : 0;
 
     size = size < left ? size : left;
-    memcpy(data, file->text + length - left, size);
+    memcpy(data, file->data + length - left, size);
     return size;
 }
 
@@ -689,7 +741,7 @@ int64_t linux_seek(uint64_t number, int64_t offset, int from) {
     switch (from) {
         case 0: start = 0; break;
         case 1: start = *position; break;
-        case 2: start = file->kind == LINUX_FILE ? shared_file_size(file->file) : file->kind == LINUX_TEXT ? strlen(file->text) : 0; break;
+        case 2: start = file->kind == LINUX_FILE ? shared_file_size(file->file) : file->kind == LINUX_TEXT ? file->size : 0; break;
         default: return LINUX_BAD_VALUE;
     }
 

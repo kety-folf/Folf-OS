@@ -89,9 +89,13 @@ Linux programs can use the network, also as a server, and talk to each other on 
 computer. Programs from older Linux systems need two more libraries for names like `example.com`:
 `libnss_dns.so.2` and `libresolv.so.2`.
 
-Programs such as `wget` check who a server is with a list of certificates. That list
-can't be added yet, so they only accept https if you turn the check off, and then
-somebody could pretend to be the server.
+Programs such as `wget` check who a server is with a list of certificates. Folf-OS has
+the list of Mozilla, and programs find it where they expect it, for example at
+`/etc/ssl/certs/ca-certificates.crt`. It is a part of the kernel file, so `update` can
+bring a newer one. To trust others, make a file there yourself: then programs get that
+one instead. The list is in [src/data](../src/data/certificates.pem), with its license.
+
+The clock of the PC must be right, because certificates are only valid for some time.
 
 ## Programs that were tried
 
@@ -100,12 +104,14 @@ somebody could pretend to be the server.
 | `cat`, `date`, `grep`, `head`, `ls`, `mawk`, `sed`, `seq`, `sort` and `wc` from Debian 13 | Work, as they come with Debian |
 | The shells `dash` and `bash` 5 from Debian 13 | Work, with pipes, functions, `trap`, background programs and Ctrl+C. A test script gives the same results as on Linux. Only `dash` was also tried by typing commands. |
 | `vim.tiny`, `nano`, `less`, `whiptail`, `watch`, `tput`, `stty` from Debian 13 | Work |
-| `wget` and `openssl` from Debian 13 | Work, with http and https (see above about certificates) |
+| `wget` and `openssl` from Debian 13 | Work, with http and https. They refuse servers with a wrong or old certificate. |
+| `make` and `touch` from Debian 13 | Work: `make` only makes what is older than its sources |
 | `top` from Debian 13 | Doesn't work: it needs `/proc`. Use `tasks`. |
 | Perl 5.40 from Debian 13 | Works, with its modules for the network |
 | C++ with the standard library | Works: text, files, collections and exceptions, also between libraries |
 | Lua 5.4.9 | Works, with files and when you type commands. The same test gives the same results as on Linux. |
-| Rust, standard library | Works: collections, files, time, input and panics. Threads give an error that the program can handle. |
+| Rust, standard library | Works: collections, files, time, input, panics and threads |
+| C with `pthread` | Works: locks, conditions, semaphores, signals and ending threads. The same test gives the same results as on Linux. |
 
 Lua is made from the files in its `src` folder with:
 
@@ -131,6 +137,7 @@ rustc -O --target x86_64-unknown-linux-musl hello.rs
 | Files | Everything usual, also changing a part, adding to the end, renaming and folders |
 | Memory | `malloc`, `mmap` and `mprotect` |
 | Libraries | Shared libraries, also when a program loads one later with `dlopen` |
+| Threads | Everything that `pthread` and Rust usually need |
 | Programs | Starting others (`fork`, `exec`, `wait`), pipes, groups of programs |
 | Signals | Sending them, and functions that are called when one comes |
 | Waiting | `poll`, `select`, `epoll`, and timers such as `alarm` |
@@ -143,7 +150,6 @@ windows work as usual. Ctrl+D ends what you type, as on Linux.
 ## What doesn't work yet
 
 - Programs with a fixed address, such as Python from Debian
-- Threads
 - `eventfd`, `timerfd`, `signalfd` and `inotify`. Some programs need them together with
   `epoll`.
 - Its own stack for signals. They use the normal one.
@@ -152,7 +158,8 @@ windows work as usual. Ctrl+D ends what you type, as on Linux.
 - Anything with its own windows
 - IPv6, and giving an open file to another program through a connection
 - Terminals made by a program, which `tmux`, `screen` and `ssh` servers need
-- Dates of files: they are all 1 January 1980.
+- Starting another program in place of this one (`exec`) from a thread that isn't the
+  first. From the first one it works.
 - Most letters that aren't in Western Europe: they are shown as `?`.
 
 A program that asks for something else gets the answer that Linux gives when it
@@ -171,13 +178,14 @@ Other differences:
   folder, see [accounts.md](accounts.md).
 - There is no `/proc`.
 - `fork` copies all memory of the program, so it is slow for a program that uses a
-  lot. A program can only start others while more than 8 places are free (see
+  lot. A program can only start others while more than 8 places are free, and a thread needs a place too (see
   [multitasking.md](multitasking.md)).
 - A program can have 128 files open, and the stack is 1 MB.
 - A list of `epoll` can be in another one, but not deeper.
 - Moving a folder into another one isn't possible, but renaming is. `mv` programs
   copy it instead.
 - `/` is the top of the drive you are on. `hd1:/notes.txt` also works.
+- Files only have the date of their last change, in steps of two seconds.
 - The clock of the PC is taken as it is, without a time zone.
 
 ## How it works
@@ -216,11 +224,12 @@ updated when the last one closes it, or with `fsync`.
 | `kernel/linux_wait.c` | Waiting until something can be read |
 | `kernel/linux_watch.c` | The same with lists that are kept (`epoll`) |
 | `kernel/linux_start.c` | `fork`, `exec` and waiting for other programs |
+| `kernel/linux_threads.c` | Threads, and waiting until a number in memory changes (`futex`) |
 | `kernel/linux_signals.c` | Signals |
 | `kernel/linux_info.c` | Time and other information |
 | `kernel/streams.c` | Pipes |
 | `kernel/shared_files.c` | Files that change in place |
-| `X86_64/clock.c`, `kernel/date.c` | The date and time |
+| `X86_64/clock.c`, `kernel/date.c`, `kernel/file_date.c` | The date and time |
 
 `make test` does the same random things with files, pipes and connections on Folf-OS and on the real Linux,
 and compares every answer.

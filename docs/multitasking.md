@@ -14,8 +14,8 @@
 | `count < notes.txt` | Let a program read a file instead of the keyboard |
 | `time primes 100000` | Show how long a program takes |
 
-Up to 47 programs can run at once, but each window of the
-[desktop](desktop.md) counts as one. The last 8 places are only for what you start
+Up to 95 programs can run at once, but each window of the
+[desktop](desktop.md) counts as one, and so does every extra thread of a program. The last 8 places are only for what you start
 yourself, so a program that keeps starting others can't lock you out. `tasks` only shows those of its own window.
 
 Only the one in the foreground gets what you type; others wait if they need the
@@ -70,6 +70,19 @@ or lists without locks, but it must follow two rules:
 | `kernel/program_call.c` | What programs can ask about other programs |
 | `kernel/input.c` | Keeps your half-typed command below what programs print |
 
+## Threads
+
+A program with threads does several things at once in the same memory. Linux programs
+can have them, see [linux.md](linux.md). Our own programs have no call for it yet.
+
+Each thread is a task, so threads take turns like programs do, and can run on several
+processors. The first one stands for the whole program: it has the open files, the
+folder and the number that `tasks` shows, and stays until all others have ended.
+
+When one thread gives memory back, another processor may still remember where it was.
+So `processors_forget_pages()` interrupts those that run the same program, and waits
+until they have forgotten it. Only then somebody else gets the memory.
+
 ## Several processors
 
 Folf-OS uses up to 16 processors. A core that can run two threads counts as two,
@@ -106,8 +119,7 @@ Four copies of `primes 2000000` at once, in VMware:
 
 ## Limits
 
-- One program uses one processor at a time, so a single program doesn't get
-  faster.
+- A program without threads uses one processor at a time, so it doesn't get faster.
 - Programs that mostly use files or the screen gain little, because they wait for
   the kernel lock.
 - Ctrl+Z doesn't pause a program: it goes on in the background.

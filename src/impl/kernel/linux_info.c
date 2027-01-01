@@ -98,7 +98,7 @@ int64_t linux_get_times(uint64_t address) {
 }
 
 // The time can be how long to wait, or with a flag, when to stop.
-int64_t linux_sleep(int clock, int flags, uint64_t address, uint64_t rest) {
+int64_t linux_read_timeout(int clock, bool is_until, uint64_t address, uint64_t* wait) {
     struct Time time;
     uint64_t now;
 
@@ -111,9 +111,19 @@ int64_t linux_sleep(int clock, int flags, uint64_t address, uint64_t rest) {
     }
 
     uint64_t seconds = (uint64_t) time.seconds < UINT32_MAX ? (uint64_t) time.seconds : UINT32_MAX;
-    uint64_t wait = seconds * 1000 + (time.rest + 999999) / 1000000;
-    if (flags & 1) {
-        wait = wait > now ? wait - now : 0;
+    *wait = seconds * 1000 + (time.rest + 999999) / 1000000;
+    if (is_until) {
+        *wait = *wait > now ? *wait - now : 0;
+    }
+    return 0;
+}
+
+int64_t linux_sleep(int clock, int flags, uint64_t address, uint64_t rest) {
+    uint64_t wait;
+    int64_t problem = linux_read_timeout(clock, flags & 1, address, &wait);
+
+    if (problem != 0) {
+        return problem;
     }
 
     uint64_t start = timer_ms();

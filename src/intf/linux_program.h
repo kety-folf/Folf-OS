@@ -18,6 +18,7 @@
 #define LINUX_LINE_SIZE 256
 #define LINUX_TEXT_SIZE 64
 #define LINUX_SIGNALS 64
+#define LINUX_USED_FILES 4
 
 // What an open file number stands for. Several numbers can share one, also in
 // different programs: a copy of a program has the same open files.
@@ -33,7 +34,7 @@ enum LinuxFileKind {
     LINUX_RANDOM,
     LINUX_PIPE,
     LINUX_SOCKET,
-    LINUX_TEXT, // a short file that isn't on the disk
+    LINUX_TEXT, // a file that can only be read and isn't on the disk
     LINUX_WATCH, // a list of files to wait for, see linux_watch.c
 };
 
@@ -46,6 +47,8 @@ struct LinuxFile {
     struct SharedFile* file; // the one in the stream
     struct Location folder;
     char text[LINUX_TEXT_SIZE];
+    const uint8_t* data; // the text, which can also be somewhere else
+    uint32_t size;
     struct LinuxWatch* watch;
 };
 
@@ -85,11 +88,24 @@ struct LinuxProgram {
     uint64_t memory_end; // of what brk gave
     uint64_t start_time;
 
+    bool is_memory_changing; // only one thread at a time can do that
     struct LinuxAction actions[LINUX_SIGNALS];
+};
+
+// What each thread has for itself
+struct LinuxThread {
     bool has_old_blocked; // see linux_wait_signal
     uint64_t old_blocked;
     struct CpuState* state; // its registers, during a call
-    struct CpuState start_state; // for a copy of another program
+    struct CpuState start_state; // for a new thread, or a copy of a program
+
+    uint64_t number_address; // becomes 0 when the thread ends, for those that wait for it
+    uint64_t waits_for; // the address of a number, or 0 (see linux_threads.c)
+    uint32_t wait_bits;
+    uint64_t wait_turn;
+
+    // Files that it is using in this call, so that other threads can't close them
+    struct LinuxFile* used[LINUX_USED_FILES];
 };
 
 // A program that is in memory already
@@ -118,3 +134,6 @@ bool linux_find_system(const char* path, struct Location* location);
 
 // Close its files. Does nothing for other programs.
 void linux_program_end(struct Task* task);
+
+// A thread ends, but not its program.
+void linux_thread_end(struct Task* task);

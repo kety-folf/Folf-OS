@@ -110,6 +110,7 @@ enum LinuxCall {
     CALL_time = 201,
     CALL_epoll_create = 213,
     CALL_futex = 202,
+    CALL_sched_getaffinity = 204,
     CALL_getdents64 = 217,
     CALL_set_tid_address = 218,
     CALL_fadvise64 = 221,
@@ -181,8 +182,8 @@ static int64_t wait_watch(const uint64_t values[6], bool is_exact) {
     return problem != 0 ? problem : linux_unblock_after_call(linux_wait_watch(values[0], values[1], values[2], wait));
 }
 
-static int64_t get_number() {
-    return tasks_number(tasks_current());
+static struct Task* get_program() {
+    return tasks_program(tasks_current());
 }
 
 int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
@@ -256,8 +257,7 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_chmod: return linux_set_access(HERE, a, b);
         case CALL_fchmodat: return linux_set_access(a, b, c);
         case CALL_fchmod: return linux_set_open_access(a, b);
-        case CALL_utimensat: // files have no times
-            return b != 0 ? linux_check_access(a, b, 2) : linux_get_file(a) != NULL ? 0 : LINUX_BAD_FILE;
+        case CALL_utimensat: return linux_set_times(a, b, c);
         case CALL_fadvise64: // only advice
             return linux_get_file(a) != NULL ? 0 : LINUX_BAD_FILE;
         case CALL_getdents64: return linux_list_folder(a, b, c);
@@ -301,12 +301,12 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_setfsgid: return linux_get_user();
 
         // the program itself
-        case CALL_exit:
+        case CALL_exit: linux_exit_thread(a & 0xFF);
         case CALL_exit_group: program_exit(a & 0xFF);
-        case CALL_getpid:
-        case CALL_gettid:
-        case CALL_set_tid_address: return get_number();
-        case CALL_getppid: return tasks_current()->parent != NULL ? tasks_number(tasks_current()->parent) : 0;
+        case CALL_getpid: return tasks_number(get_program());
+        case CALL_gettid: return tasks_number(tasks_current());
+        case CALL_set_tid_address: return linux_set_number_address(a);
+        case CALL_getppid: return get_program()->parent != NULL ? tasks_number(get_program()->parent) : 0;
         case CALL_arch_prctl: return linux_set_thread(a, b);
         case CALL_rt_sigaction: return linux_set_signal(a, b, c, d);
         case CALL_rt_sigprocmask: return linux_block_signals(a, b, c, d);
@@ -315,21 +315,21 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_alarm: return linux_set_alarm(a);
         case CALL_setitimer: return linux_set_timer(a, b, c);
         case CALL_getitimer: return linux_get_timer(a, b);
-        case CALL_rt_sigreturn: return linux_end_signal(tasks_current()->linux_program->state);
-        case CALL_kill:
-        case CALL_tkill: return linux_send_signal((int) a, b);
-        case CALL_tgkill: return linux_send_signal((int) b, c);
+        case CALL_rt_sigreturn: return linux_end_signal(tasks_current()->linux_thread->state);
+        case CALL_kill: return linux_send_signal((int) a, b);
+        case CALL_tkill: return linux_send_thread_signal(-1, (int) a, b);
+        case CALL_tgkill: return (int) a > 0 ? linux_send_thread_signal((int) a, (int) b, c) : LINUX_BAD_VALUE;
         case CALL_umask: return NEW_FILE_LIMITS; // files have no permissions of their own
 
         // other programs
         case CALL_fork:
-        case CALL_vfork: return linux_fork(0, 0, 0, 0);
-        case CALL_clone: return linux_fork(a, b, c, d);
+        case CALL_vfork: return linux_fork(0, 0, 0, 0, 0);
+        case CALL_clone: return linux_fork(a, b, c, d, e);
         case CALL_execve: return linux_replace(a, b, c);
         case CALL_wait4: return linux_wait_child((int) a, b, c, d);
         case CALL_getpgrp: return linux_get_group(0);
         case CALL_getpgid: return linux_get_group((int) a);
-        case CALL_getsid: return tasks_number(tasks_first(tasks_current()));
+        case CALL_getsid: return tasks_number(tasks_first(get_program()));
         case CALL_setpgid: return linux_set_group((int) a, (int) b);
         case CALL_setsid: return linux_leave_group();
 
@@ -339,8 +339,9 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
             tasks_yield();
             return 0;
 
-        // these only matter with threads, which don't work yet
-        case CALL_futex: return linux_wait_number(a, b, c, d);
+        case CALL_sched_getaffinity: return linux_get_processors((int) a, b, c);
+        case CALL_futex: return linux_use_number(a, b, c, d, e, f);
+
         case CALL_sigaltstack: // functions for signals always use the normal stack
         case CALL_set_robust_list: return 0;
 
@@ -358,8 +359,9 @@ void linux_call(struct CpuState* state) {
     int64_t call = state->rax;
 
     if (program != NULL) {
-        program->state = state;
+        tasks_current()->linux_thread->state = state;
         state->rax = linux_run_call(call, values);
+        linux_release_files(tasks_current()->linux_thread);
     } else {
         state->rax = LINUX_UNKNOWN_CALL;
     }

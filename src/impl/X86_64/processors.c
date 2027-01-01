@@ -32,6 +32,7 @@
 #define SEND_RESET 0x4500
 #define SEND_START 0x4600 // plus the page to start at
 #define SEND_STOP_ALL 0xC4400 // an NMI to all others, which can't be ignored
+#define SEND_INTERRUPT 0x4000 // plus its number
 #define SEND_BUSY (1 << 12)
 
 #define APIC_BASE_REGISTER 0x1B
@@ -52,6 +53,8 @@
 #define MOUSE_IRQ 12
 
 #define TIMER_VECTOR 0x40
+#define FORGET_VECTOR 0x41
+#define WAKE_VECTOR 0x42
 #define FALSE_VECTOR 0xFF
 
 #define START 0x8000 // the same as in start_processor.asm
@@ -66,6 +69,8 @@ extern uint8_t start_processor_function[];
 
 static uint64_t* page_tables[MAX_PROCESSORS] = { page_table_l4 };
 static uint64_t spare_stacks[MAX_PROCESSORS];
+static uint8_t ids[MAX_PROCESSORS]; // for sending them something
+static volatile int num_forgetting = 0; // that were asked and haven't done it yet
 static volatile int count = 1; // the last one that started adds itself
 static uint32_t timer_speed; // APIC timer steps for each millisecond
 
@@ -79,6 +84,10 @@ int processors_current() {
 
 uint64_t* processors_page_table() {
     return page_tables[processors_current()];
+}
+
+uint64_t* processors_page_table_of(int number) {
+    return page_tables[number];
 }
 
 // ---- The lock ----
@@ -120,6 +129,23 @@ static void ignore(struct InterruptFrame* frame) {
     (void) frame;
 }
 
+__attribute__((interrupt))
+static void look_again(struct InterruptFrame* frame) {
+    (void) frame;
+    APIC[APIC_END] = 0;
+}
+
+__attribute__((interrupt))
+static void forget_pages(struct InterruptFrame* frame) {
+    uint64_t cr3;
+
+    (void) frame;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+    __asm__ volatile ("mov %0, %%cr3" : : "r"(cr3) : "memory");
+    __atomic_sub_fetch(&num_forgetting, 1, __ATOMIC_SEQ_CST);
+    APIC[APIC_END] = 0;
+}
+
 static bool has_apic() {
     uint32_t a = 1, b, c, d;
     __asm__ volatile ("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
@@ -136,6 +162,25 @@ static void send(uint8_t id, uint32_t message) {
     APIC[APIC_SEND_TO] = (uint32_t) id << 24;
     APIC[APIC_SEND] = message;
     while (APIC[APIC_SEND] & SEND_BUSY) {
+        __asm__ volatile ("pause");
+    }
+}
+
+void processors_wake(int number) {
+    if (number != processors_current()) {
+        send(ids[number], SEND_INTERRUPT | WAKE_VECTOR);
+    }
+}
+
+// Waiting here is safe: a processor that waits for the lock still gets interrupts.
+void processors_forget_pages(uint32_t numbers) {
+    for (int i = 0; i < count; i++) {
+        if (numbers >> i & 1) {
+            __atomic_add_fetch(&num_forgetting, 1, __ATOMIC_SEQ_CST);
+            send(ids[i], SEND_INTERRUPT | FORGET_VECTOR);
+        }
+    }
+    while (num_forgetting > 0) {
         __asm__ volatile ("pause");
     }
 }
@@ -261,6 +306,7 @@ static bool start_one(uint8_t id) {
     // Everything of the kernel is shared, but each has its own program.
     memcpy(table, page_table_l4, PAGE_SIZE);
     page_tables[number] = table;
+    ids[number] = id;
     spare_stacks[number] = (uint64_t) spare + SPARE_STACK_PAGES * PAGE_SIZE;
     set_value(start_processor_table, (uint64_t) table);
     set_value(start_processor_stack, (uint64_t) stack + STACK_PAGES * PAGE_SIZE);
@@ -291,6 +337,8 @@ void processors_start() {
 
     interrupts_set_processor_handler(TIMER_VECTOR, processor_timer_entry);
     interrupts_set_processor_handler(FALSE_VECTOR, ignore);
+    interrupts_set_processor_handler(FORGET_VECTOR, forget_pages);
+    interrupts_set_processor_handler(WAKE_VECTOR, look_again);
     APIC[APIC_LINE0] = 0x700; // keep getting interrupts from the PIC for now
     APIC[APIC_LINE1] = 0x400;
     APIC[APIC_ENABLE] = 0x100 | FALSE_VECTOR;
@@ -306,6 +354,7 @@ void processors_start() {
     memcpy((void*) START, start_processor, start_processor_end - start_processor);
 
     uint8_t own_id = APIC[APIC_ID] >> 24;
+    ids[0] = own_id;
     for (int i = 0; i < machine.num_processors; i++) {
         // If one doesn't start, stop here: it could still wake up later, and
         // use what is meant for the next one.

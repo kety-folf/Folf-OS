@@ -13,35 +13,41 @@
 // Linux programs start others in two steps: "fork" makes a copy of the program, and
 // the copy then becomes another program with "execve".
 
-// What clone can share. We can only make a whole copy.
+// What clone can share. This is only for whole copies; for threads see linux_threads.c.
 #define SHARE_MEMORY 0x100
 #define SHARE_UNTIL_START 0x4000 // the first program would wait for the copy
 #define SAME_PROGRAM 0x10000 // a thread
+#define SET_POINTER 0x80000
 #define SET_PARENT_NUMBER 0x100000
+#define CLEAR_CHILD_NUMBER 0x200000 // when it ends
 #define SET_CHILD_NUMBER 0x1000000
 
 #define TEXTS_SIZE (128 * 1024) // for all arguments and settings together
 #define MAX_TEXTS 4096
+#define HIGHEST_ADDRESS 0x7FFFFFFFF000
 
 // ---- Making a copy ----
 
-static void run_copy() {
-    struct CpuState state = tasks_current()->linux_program->start_state;
+void linux_run_copy() {
+    struct CpuState state = tasks_current()->linux_thread->start_state;
 
     kernel_unlock();
     user_continue(&state);
 }
 
-int64_t linux_fork(uint64_t flags, uint64_t stack, uint64_t parent_number, uint64_t child_number) {
+int64_t linux_fork(uint64_t flags, uint64_t stack, uint64_t parent_number, uint64_t child_number, uint64_t pointer) {
     struct Task* task = tasks_current();
 
-    if ((flags & SAME_PROGRAM) || ((flags & SHARE_MEMORY) && !(flags & SHARE_UNTIL_START))) {
-        return LINUX_UNKNOWN_CALL; // there are no threads
+    if (flags & SAME_PROGRAM) {
+        return linux_start_thread(flags, stack, parent_number, child_number, pointer);
+    }
+    if ((flags & SHARE_MEMORY) && !(flags & SHARE_UNTIL_START)) {
+        return LINUX_UNKNOWN_CALL; // another program can't use the same memory
     }
 
     // this can take a while, so the new task must not be chosen before it
     uint64_t memory = user_memory_copy();
-    struct Task* child = memory != 0 ? program_new_task(task) : NULL;
+    struct Task* child = memory != 0 ? program_new_task(tasks_program(task)) : NULL;
     if (child == NULL || !linux_program_copy(child, task)) {
         if (child != NULL) {
             tasks_free(child);
@@ -53,12 +59,16 @@ int64_t linux_fork(uint64_t flags, uint64_t stack, uint64_t parent_number, uint6
     }
 
     int32_t number = tasks_number(child);
-    struct LinuxProgram* program = child->linux_program;
-    program->start_state = *task->linux_program->state;
-    program->start_state.rax = 0; // that is how it knows that it is the copy
+    struct LinuxThread* thread = child->linux_thread;
+    thread->start_state = *task->linux_thread->state;
+    thread->start_state.rax = 0; // that is how it knows that it is the copy
     if (stack != 0) {
-        program->start_state.rsp = stack;
+        thread->start_state.rsp = stack;
     }
+    if ((flags & SET_POINTER) && pointer < HIGHEST_ADDRESS) {
+        child->thread_pointer = pointer;
+    }
+    thread->number_address = flags & CLEAR_CHILD_NUMBER ? child_number : 0;
 
     if ((flags & SET_PARENT_NUMBER) && user_memory_check(parent_number, sizeof(number), true)) {
         memcpy((void*) parent_number, &number, sizeof(number));
@@ -72,7 +82,7 @@ int64_t linux_fork(uint64_t flags, uint64_t stack, uint64_t parent_number, uint6
     }
 
     child->user_memory = memory;
-    tasks_start(child, run_copy);
+    tasks_start(child, linux_run_copy);
     child->color = task->color;
     __asm__ volatile ("fxsave %0" : "=m"(child->float_registers));
     return number;
@@ -187,6 +197,10 @@ static int64_t replace(uint64_t path, uint64_t arguments, uint64_t settings, str
 }
 
 int64_t linux_replace(uint64_t path, uint64_t arguments, uint64_t settings) {
+    if (tasks_current()->program != NULL) {
+        return LINUX_NOT_SUPPORTED; // others know the program by the number of its first thread
+    }
+
     struct Texts texts = { .data = memory_alloc(TEXTS_SIZE), .list = memory_alloc(MAX_TEXTS * sizeof(char*)) };
     int64_t result = texts.data != NULL && texts.list != NULL ? replace(path, arguments, settings, &texts) : LINUX_NO_MEMORY;
 
@@ -203,10 +217,12 @@ int64_t linux_replace(uint64_t path, uint64_t arguments, uint64_t settings) {
 #define WAIT_NOT 1 // only look
 
 static bool is_wanted(const struct Task* child, int64_t which) {
-    return which == -1 || (which > 0 ? tasks_number(child) == which : child->group == (which == 0 ? tasks_current()->group : -which));
+    return which == -1 || (which > 0 ? tasks_number(child) == which : child->group == (which == 0 ? tasks_program(tasks_current())->group : -which));
 }
 
 int64_t linux_wait_child(int64_t which, uint64_t address, int options, uint64_t usage) {
+    const struct Task* program = tasks_program(tasks_current());
+
     if ((address != 0 && !user_memory_check(address, sizeof(int32_t), true))) {
         return LINUX_BAD_ADDRESS;
     }
@@ -214,7 +230,7 @@ int64_t linux_wait_child(int64_t which, uint64_t address, int options, uint64_t 
     while (true) {
         bool is_any = false;
 
-        for (struct Task* child = program_next_child(tasks_current(), NULL); child != NULL; child = program_next_child(tasks_current(), child)) {
+        for (struct Task* child = program_next_child(program, NULL); child != NULL; child = program_next_child(program, child)) {
             if (!is_wanted(child, which)) {
                 continue;
             }
@@ -254,9 +270,9 @@ int64_t linux_wait_child(int64_t which, uint64_t address, int options, uint64_t 
 // ---- Groups ----
 
 static struct Task* find_program(int64_t number) {
-    struct Task* task = number == 0 ? tasks_current() : number > 0 && number < MAX_TASKS ? tasks_get(number) : NULL;
+    struct Task* task = number == 0 ? tasks_program(tasks_current()) : number > 0 && number < MAX_TASKS ? tasks_get(number) : NULL;
 
-    return task != NULL && task->state != TASK_FREE && !task->is_system && task->console == tasks_current()->console ? task : NULL;
+    return task != NULL && task->state != TASK_FREE && task->program == NULL && !task->is_system && task->console == tasks_current()->console ? task : NULL;
 }
 
 int64_t linux_get_group(int64_t number) {
@@ -277,8 +293,9 @@ static bool is_group(int64_t group) {
 
 int64_t linux_set_group(int64_t number, int64_t group) {
     struct Task* task = find_program(number);
+    const struct Task* program = tasks_program(tasks_current());
 
-    if (task == NULL || (task != tasks_current() && task->parent != tasks_current())) {
+    if (task == NULL || (task != program && task->parent != program)) {
         return LINUX_NO_PROGRAM;
     }
     if (group == 0) {
@@ -295,7 +312,7 @@ int64_t linux_set_group(int64_t number, int64_t group) {
 }
 
 int64_t linux_leave_group() {
-    struct Task* task = tasks_current();
+    struct Task* task = tasks_program(tasks_current());
 
     if (task->group == tasks_number(task)) {
         return LINUX_NOT_PERMITTED; // as on Linux, if it is the first one
@@ -309,7 +326,7 @@ int64_t linux_set_foreground(int32_t group) {
 
     // A program in the background can't take the keys from the command line, or from
     // another program that the user started.
-    if (old->is_system || tasks_first(old) != tasks_first(tasks_current())) {
+    if (old->is_system || tasks_first(old) != tasks_first(tasks_program(tasks_current()))) {
         return LINUX_NOT_PERMITTED;
     }
     if (old->group == group) {
@@ -318,7 +335,7 @@ int64_t linux_set_foreground(int32_t group) {
     for (int i = 1; i < MAX_TASKS; i++) {
         struct Task* task = find_program(i);
 
-        if (task != NULL && task->group == group && task->state != TASK_ENDED && tasks_first(task) == tasks_first(tasks_current())) {
+        if (task != NULL && task->group == group && task->state != TASK_ENDED && tasks_first(task) == tasks_first(tasks_program(tasks_current()))) {
             tasks_set_foreground(task);
             return 0;
         }
