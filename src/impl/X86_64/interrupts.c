@@ -132,6 +132,26 @@ void interrupts_end_irq(uint8_t irq) {
     port_write(PIC1_COMMAND, PIC_END_OF_INTERRUPT);
 }
 
+static uint8_t held_irqs[2];
+
+static void set_priority(uint64_t priority) {
+    __asm__ volatile ("mov %0, %%cr8" : : "r"(priority));
+}
+
+void interrupts_hold() {
+    held_irqs[0] = port_read(PIC1_DATA);
+    held_irqs[1] = port_read(PIC2_DATA);
+    port_write(PIC1_DATA, 0xFF);
+    port_write(PIC2_DATA, 0xFF);
+    set_priority(15); // the same for a local APIC: nothing is important enough
+}
+
+void interrupts_release() {
+    set_priority(0);
+    port_write(PIC1_DATA, held_irqs[0]);
+    port_write(PIC2_DATA, held_irqs[1]);
+}
+
 bool interrupts_disable() {
     uint64_t flags;
     __asm__ volatile ("pushfq; pop %0; cli" : "=r"(flags) : : "memory");

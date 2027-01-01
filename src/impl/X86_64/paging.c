@@ -9,6 +9,12 @@
 #define PAGE_PRESENT (1 << 0)
 #define PAGE_WRITABLE (1 << 1)
 #define PAGE_LARGE (1 << 7)
+
+// How memory is cached is a number from 0 to 7, and this list says what each
+// means. We change number 1, which is for the screen.
+#define CACHE_LIST 0x277
+#define CACHE_LIST_WITH_SCREEN 0x0007040600070106ull // 01 is "write combining"
+#define PAGE_CACHE_1 (1 << 3)
 #define ADDRESS_MASK 0x000FFFFFFFFFF000
 
 // main.asm uses 2 MB pages. To change a single 4 KB page, its large page is
@@ -53,6 +59,21 @@ void paging_init_processor() {
     uint64_t cr0;
     __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
     __asm__ volatile ("mov %0, %%cr0" : : "r"(cr0 | 1 << 16));
+
+    uint32_t a = 1, b, c, d;
+    __asm__ volatile ("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
+    if (d & (1 << 16)) {
+        __asm__ volatile ("wrmsr" : : "c"(CACHE_LIST), "a"((uint32_t) CACHE_LIST_WITH_SCREEN), "d"((uint32_t) (CACHE_LIST_WITH_SCREEN >> 32)));
+    }
+}
+
+void paging_speed_up_screen(uint64_t address, uint64_t size) {
+    for (uint64_t page = address / LARGE_PAGE_SIZE; page <= (address + size - 1) / LARGE_PAGE_SIZE; page++) {
+        if (page_table_l2[page] & PAGE_LARGE) {
+            page_table_l2[page] = page * LARGE_PAGE_SIZE | PAGE_PRESENT | PAGE_WRITABLE | PAGE_LARGE | PAGE_CACHE_1;
+        }
+    }
+    reload_pages();
 }
 
 void paging_protect_kernel() {

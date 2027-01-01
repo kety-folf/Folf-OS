@@ -10,7 +10,9 @@ struct Char {
     uint8_t color;
 };
 
-struct Char* buffer = (struct Char*) 0xb8000;
+#define TEXT_SCREEN ((struct Char*) 0xb8000)
+
+struct Char* buffer = TEXT_SCREEN;
 size_t col = 0;
 size_t row = 0;
 static uint8_t first_color = PRINT_COLOR_WHITE | PRINT_COLOR_BLACK << 4;
@@ -35,10 +37,31 @@ void clear_row(size_t row) {
 static void update_cursor() {
     size_t position = col + NUM_COLS * row;
 
+    if (buffer != TEXT_SCREEN) {
+        return; // whoever shows it also shows the cursor
+    }
     port_write(0x3D4, 0x0F);
     port_write(0x3D5, position & 0xFF);
     port_write(0x3D4, 0x0E);
     port_write(0x3D5, (position >> 8) & 0xFF);
+}
+
+void print_move(uint16_t* memory) {
+    struct Char* old = buffer;
+
+    buffer = memory != NULL ? (struct Char*) memory : TEXT_SCREEN;
+    for (size_t i = 0; i < NUM_COLS * NUM_ROWS; i++) {
+        buffer[i] = old[i];
+    }
+    update_cursor();
+}
+
+const uint16_t* print_get_cells() {
+    return (const uint16_t*) buffer;
+}
+
+int print_get_cursor() {
+    return col + NUM_COLS * row;
 }
 
 void print_clear() {

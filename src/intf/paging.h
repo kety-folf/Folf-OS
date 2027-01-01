@@ -8,5 +8,8 @@
 void paging_protect_kernel();
 void paging_init_processor(); // for the others: respect that
 
+// Let the CPU collect several pixels before sending them to the video card.
+void paging_speed_up_screen(uint64_t address, uint64_t size);
+
 // Make one more page of the kernel unusable.
 void paging_forbid_page(uint64_t address);

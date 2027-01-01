@@ -49,6 +49,7 @@
 
 #define TIMER_IRQ 0
 #define KEYBOARD_IRQ 1
+#define MOUSE_IRQ 12
 
 #define TIMER_VECTOR 0x40
 #define FALSE_VECTOR 0xFF
@@ -170,7 +171,7 @@ static void write_line(volatile uint32_t* io_apic, const struct AcpiMachine* mac
     io_apic[IO_APIC_VALUE] = value;
 }
 
-// Let the I/O APIC send the clock and keyboard to this processor. The network
+// Let the I/O APIC send the clock, keyboard and mouse to this processor. The network
 // card and disks don't use interrupts. False if that isn't possible.
 static bool use_io_apic(const struct AcpiMachine* machine) {
     volatile uint32_t* io_apic = (volatile uint32_t*) (uint64_t) machine->io_apic;
@@ -191,6 +192,9 @@ static bool use_io_apic(const struct AcpiMachine* machine) {
     APIC[APIC_LINE0] = 1 << 16; // off: this is where the PIC is connected
     write_line(io_apic, machine, TIMER_IRQ, own_id);
     write_line(io_apic, machine, KEYBOARD_IRQ, own_id);
+    if (machine->irqs[MOUSE_IRQ].line <= last_line) {
+        write_line(io_apic, machine, MOUSE_IRQ, own_id);
+    }
     keyboard_forget(); // a key pressed during the change could block the rest
     interrupts_enable();
     return true;

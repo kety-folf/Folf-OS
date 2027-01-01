@@ -78,6 +78,7 @@ test:
 	$(TEST_CC) -O1 tests/tls_test.c src/impl/kernel/cipher.c src/impl/kernel/x25519.c src/impl/kernel/number25519.c src/impl/kernel/sha256.c -o build/tests/tls_test && \
 	$(TEST_CC) -O1 tests/package_test.c src/impl/kernel/signature.c src/impl/kernel/number25519.c src/impl/kernel/sha512.c -o build/tests/package_test && \
 	$(TEST_CC) -O1 tests/update_test.c src/impl/kernel/fat.c src/impl/kernel/names.c src/impl/kernel/new_file.c -o build/tests/update_test && \
+	$(TEST_CC) -O1 tests/desktop_test.c -o build/tests/desktop_test && \
 	$(TEST_CC) tests/memory_test.c src/impl/kernel/pages.c src/impl/kernel/memory.c -o build/tests/memory_test && \
 	$(TEST_CC) tests/elf_test.c src/impl/kernel/elf.c -o build/tests/elf_test && \
 	$(TEST_CC) -DPASSWORD_ROUNDS=100 tests/accounts_test.c src/impl/kernel/accounts.c src/impl/kernel/permissions.c src/impl/kernel/sha256.c src/impl/kernel/location.c src/impl/kernel/fat.c src/impl/kernel/names.c -o build/tests/accounts_test && \
@@ -87,6 +88,7 @@ test:
 	build/tests/tls_test && \
 	build/tests/package_test && \
 	build/tests/update_test && \
+	build/tests/desktop_test && \
 	build/tests/memory_test && \
 	build/tests/elf_test && \
 	build/tests/accounts_test

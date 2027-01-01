@@ -1,0 +1,186 @@
+// Tests for drawing and for the mouse. Runs on the build machine: make test
+#include "../src/impl/kernel/canvas.c"
+
+// pretend to be the controller of the mouse
+#define port_read real_port_read
+#define port_write real_port_write
+#include "port.h"
+#undef port_read
+#undef port_write
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int answers[20], num_answers, config = 0x61, next_is, mouse_exists = 1, commands[20], num_commands;
+static uint64_t now = 1000;
+
+static void answer(int value, int from_mouse) { answers[num_answers++] = value | (from_mouse ? 0x2000 : 0); }
+
+static uint8_t port_read(uint16_t port) {
+    if (port == 0x64) return num_answers > 0 ? 1 | answers[0] >> 8 : 0;
+    int value = num_answers > 0 ? answers[0] : 0;
+    if (num_answers > 0) memmove(answers, answers + 1, --num_answers * sizeof(int));
+    return value;
+}
+
+static void port_write(uint16_t port, uint8_t value) {
+    if (port == 0x64) {
+        if (value == 0xAD) config |= 0x10;
+        if (value == 0xAE) config &= ~0x10;
+        if (value == 0x20) answer(config, 0);
+        next_is = value;
+    } else if (next_is == 0x60) {
+        config = value;
+    } else if (next_is == 0xD4 && mouse_exists) {
+        commands[num_commands++] = value;
+        answer(0xFA, 1);
+    }
+}
+
+#include "../src/impl/x86_64/mouse.c"
+
+bool interrupts_disable() { return false; }
+void interrupts_enable() {}
+uint64_t timer_ms() { return now; }
+
+#define CHECK(condition) do { \
+    if (!(condition)) { \
+        printf("FAILED %s:%d: %s\n", __FILE__, __LINE__, #condition); \
+        exit(1); \
+    } \
+} while (0)
+
+void* pages_alloc(uint64_t count) { return calloc(count, PAGE_SIZE); }
+void pages_free(void* start, uint64_t count) { (void) count; free(start); }
+
+// ---- Drawing ----
+
+#define WIDTH 97
+#define HEIGHT 61
+#define ROW 103
+static uint32_t* memory;
+static uint32_t wanted[HEIGHT][WIDTH];
+
+// The screen must be the picture, with the pointer on top, and nothing outside.
+static void check_screen() {
+    for (int y = 0; y < HEIGHT; y++) {
+        for (int x = 0; x < ROW; x++) {
+            uint32_t color = x < WIDTH ? wanted[y][x] : 0xDEADBEEF;
+            int px = x - pointer_x, py = y - pointer_y;
+            if (x < WIDTH && has_pointer && px >= 0 && px < POINTER_WIDTH && py >= 0 && py < POINTER_HEIGHT && pointer[py][px] != ' ')
+                color = pointer[py][px] == 'X' ? 0 : 0xFFFFFF;
+            CHECK(memory[y * ROW + x] == color);
+        }
+    }
+}
+
+static int pick(int size) { return rand() % (size + 60) - 30; }
+
+static void test_canvas() {
+    static uint8_t font[256][FONT_HEIGHT];
+    memory = malloc(ROW * HEIGHT * 4); // exactly, so that the sanitizer sees anything outside
+    for (int i = 0; i < ROW * HEIGHT; i++) memory[i] = 0xDEADBEEF;
+    for (int i = 0; i < 256 * FONT_HEIGHT; i++) font[i / FONT_HEIGHT][i % FONT_HEIGHT] = rand();
+    struct Graphics graphics = { memory, WIDTH, HEIGHT, ROW };
+    CHECK(canvas_start(&graphics));
+    canvas_show(0, 0, WIDTH, HEIGHT);
+    check_screen();
+
+    for (int round = 0; round < 20000; round++) {
+        int x = pick(WIDTH), y = pick(HEIGHT), width = pick(WIDTH), height = pick(HEIGHT);
+        uint32_t color = rand() & 0xFFFFFF;
+        switch (rand() % 5) {
+            case 0:
+                canvas_fill(x, y, width, height, color);
+                for (int i = 0; i < HEIGHT; i++) for (int j = 0; j < WIDTH; j++)
+                    if (j >= x && j < x + width && i >= y && i < y + height) wanted[i][j] = color;
+                canvas_show(x, y, width, height);
+                break;
+            case 1: {
+                char text[] = { rand() % 255 + 1, rand() % 255 + 1, 0 };
+                canvas_text(x, y, text, font, color, 7);
+                for (int c = 0; c < 2; c++) {
+                    int left = x + 8 * c;
+                    if (left < 0 || y < 0 || left + 8 > WIDTH || y + 16 > HEIGHT) continue;
+                    for (int i = 0; i < 16; i++) for (int j = 0; j < 8; j++)
+                        wanted[y + i][left + j] = font[(uint8_t) text[c]][i] >> (7 - j) & 1 ? color : 7;
+                }
+                canvas_show(x, y, 16, 16);
+                break;
+            }
+            case 2: canvas_hide_pointer(); break;
+            default: canvas_move_pointer(rand() % WIDTH, rand() % HEIGHT);
+        }
+        if (round % 10 == 0) check_screen();
+    }
+    canvas_end();
+    free(memory);
+
+    graphics.width = MAX_ROW + 1;
+    CHECK(!canvas_start(&graphics));
+}
+
+// ---- The mouse ----
+
+static void send_packet(int x, int y, int buttons) {
+    mouse_handle_byte(8 | buttons | (x < 0 ? 16 : 0) | (y < 0 ? 32 : 0));
+    mouse_handle_byte(x);
+    mouse_handle_byte(y);
+}
+
+static void test_mouse() {
+    struct MouseChange change;
+
+    mouse_exists = 0;
+    CHECK(!mouse_start() && !(config & 0x10));
+    send_packet(1, 1, 0);
+    CHECK(!mouse_take_change(&change));
+
+    mouse_exists = 1;
+    answer(0x1C, 0); // a key that was just pressed
+    answer(8, 1); // and a movement
+    num_commands = 0;
+    config = 0x61;
+    CHECK(mouse_start() && config == 0x43 && num_commands == 2 && commands[0] == 0xF6 && commands[1] == 0xF4 && num_answers == 0);
+    CHECK(!mouse_take_change(&change));
+
+    // everything that fits in a packet, and several before anyone looks
+    for (int x = -256; x < 256; x += 5) for (int y = -256; y < 256; y += 7) {
+        send_packet(x, y, 0);
+        CHECK(mouse_take_change(&change) && change.x == x && change.y == -y && !change.was_clicked && !change.is_down);
+    }
+    send_packet(5, 5, 0); send_packet(-7, 1, 0);
+    CHECK(mouse_take_change(&change) && change.x == -2 && change.y == -6 && !mouse_take_change(&change));
+
+    // a click that is over before anyone looks
+    send_packet(0, 0, 1); send_packet(0, 0, 0);
+    CHECK(mouse_take_change(&change) && change.was_clicked && !change.is_down);
+    send_packet(0, 0, 1);
+    CHECK(mouse_take_change(&change) && change.was_clicked && change.is_down);
+    send_packet(1, 0, 1);
+    CHECK(mouse_take_change(&change) && !change.was_clicked && change.is_down);
+    send_packet(0, 0, 2); // the right button
+    CHECK(mouse_take_change(&change) && !change.was_clicked && !change.is_down);
+
+    // too far to fit: the numbers mean nothing
+    send_packet(100, 100, 0x40);
+    CHECK(mouse_take_change(&change) && change.x == 0 && change.y == 0);
+
+    // a lost byte only matters until the mouse rests
+    mouse_handle_byte(8); mouse_handle_byte(3);
+    now += 100;
+    send_packet(4, 0, 0);
+    CHECK(mouse_take_change(&change) && change.x == 4 && change.y == 0);
+
+    mouse_stop();
+    CHECK(commands[num_commands - 1] == 0xF5);
+    send_packet(1, 1, 0);
+    CHECK(!mouse_take_change(&change));
+}
+
+int main() {
+    test_canvas();
+    test_mouse();
+    printf("desktop: all tests passed\n");
+    return 0;
+}

@@ -55,5 +55,5 @@ where it is, so other programs can keep printing on it meanwhile.
 ## Limits
 
 - A tile has one color and a background, and things move by a whole character.
-- There is no mouse, and no music while a tone plays.
+- Games can't use the mouse yet, and there is no music while a tone plays.
 - Games need a Folf-OS with this screen. On an older one, Snake only says so.

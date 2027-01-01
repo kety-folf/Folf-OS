@@ -43,6 +43,8 @@ struct Task {
     uint8_t color;
     uint64_t user_memory; // while another task runs
 
+    bool is_system; // part of Folf-OS, not a program (see desktop.c)
+
     // the rest is for program.c
     char name[TASK_NAME_SIZE];
     volatile bool is_stop_wanted;

@@ -46,5 +46,10 @@ void interrupts_enable();
 // Stop them for a moment. Returns whether they were on.
 bool interrupts_disable();
 
+// Keep back everything from devices, even while interrupts are on, until
+// interrupts_release. Nothing may move to another processor meanwhile.
+void interrupts_hold();
+void interrupts_release();
+
 // Every IRQ handler must call this when it is done.
 void interrupts_end_irq(uint8_t irq);

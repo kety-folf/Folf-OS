@@ -1,6 +1,7 @@
 #include "keyboard.h"
 #include "interrupts.h"
 #include "keyboard_map.h"
+#include "mouse.h"
 #include "port.h"
 #include "tasks.h"
 #include "timer.h"
@@ -9,8 +10,11 @@
 #include <stddef.h>
 
 #define KEYBOARD_IRQ 1
+#define MOUSE_IRQ 12
 #define KEYBOARD_DATA 0x60
 #define KEYBOARD_STATUS 0x64
+#define STATUS_HAS_DATA (1 << 0)
+#define STATUS_FROM_MOUSE (1 << 5)
 
 #define KEY_RELEASED 0x80
 #define KEY_EXTENDED 0xE0
@@ -169,21 +173,46 @@ static void handle_scancode(uint8_t scancode) {
     }
 }
 
+// The keyboard and mouse share a controller, so either interrupt can find data
+// from the other one.
+static void read_controller() {
+    for (int i = 0; i < 16; i++) {
+        uint8_t status = port_read(KEYBOARD_STATUS);
+
+        if (!(status & STATUS_HAS_DATA)) {
+            return;
+        }
+        uint8_t data = port_read(KEYBOARD_DATA);
+        if (status & STATUS_FROM_MOUSE) {
+            mouse_handle_byte(data);
+        } else {
+            handle_scancode(data);
+        }
+    }
+}
+
 __attribute__((interrupt))
 static void keyboard_irq(struct InterruptFrame* frame) {
     (void) frame;
-
-    handle_scancode(port_read(KEYBOARD_DATA));
+    read_controller();
     interrupts_end_irq(KEYBOARD_IRQ);
+}
+
+__attribute__((interrupt))
+static void mouse_irq(struct InterruptFrame* frame) {
+    (void) frame;
+    read_controller();
+    interrupts_end_irq(MOUSE_IRQ);
 }
 
 void keyboard_init() {
     keyboard_forget(); // pressed during boot
     interrupts_set_irq_handler(KEYBOARD_IRQ, keyboard_irq);
+    interrupts_set_irq_handler(MOUSE_IRQ, mouse_irq);
 }
 
 void keyboard_forget() {
-    for (int i = 0; i < 16 && (port_read(KEYBOARD_STATUS) & 1); i++) {
+    for (int i = 0; i < 16 && (port_read(KEYBOARD_STATUS) & STATUS_HAS_DATA); i++) {
         port_read(KEYBOARD_DATA);
     }
 }

@@ -1,6 +1,7 @@
 #include "crash.h"
 #include "boot_info.h"
 #include "cpu_state.h"
+#include "desktop.h"
 #include "input.h"
 #include "interrupts.h"
 #include "layout.h"
@@ -130,14 +131,22 @@ static void start_screen(const char* reason) {
 __attribute__((noreturn))
 static void finish_screen() {
     print_str("\nPress any key to restart. ");
+    desktop_show_crash();
 
     // interrupts are off, so ask the keyboard directly
     while (port_read(0x64) & 1) {
         port_read(0x60);
     }
     while (1) {
-        if ((port_read(0x64) & 1) && !(port_read(0x60) & 0x80)) {
-            power_reboot();
+        uint8_t status = port_read(0x64);
+
+        if (status & 1) {
+            uint8_t data = port_read(0x60);
+            bool is_from_mouse = status & 0x20;
+
+            if (!is_from_mouse && !(data & 0x80)) {
+                power_reboot();
+            }
         }
     }
 }

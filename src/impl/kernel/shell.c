@@ -2,6 +2,7 @@
 #include "download_command.h"
 #include "drives.h"
 #include "debug_commands.h"
+#include "desktop.h"
 #include "input.h"
 #include "keyboard.h"
 #include "network_commands.h"
@@ -463,6 +464,7 @@ static const struct Command commands[] = {
     { "cd", "<folder>", "go to a folder or drive, like hd0:", 1, command_cd },
     { "cp", "<file> <to>", "copy a file to a folder or drive", 2, command_cp },
     { "mv", "<file> <to>", "move a file to a folder or drive", 2, command_mv },
+    { "desktop", "", "start the desktop, or go back to text", 0, command_desktop },
     { "tasks", "", "list running programs", 0, command_tasks },
     { "stop", "<number>", "stop a program", 1, command_stop },
     { "fg", "<number>", "bring a program to the foreground", 1, command_fg },

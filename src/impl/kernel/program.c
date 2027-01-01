@@ -301,7 +301,7 @@ void program_print_background(const struct Task* task) {
 
 bool program_has_ended() {
     for (int i = 1; i < MAX_TASKS; i++) {
-        if (tasks_get(i)->state == TASK_ENDED) {
+        if (tasks_get(i)->state == TASK_ENDED && !tasks_get(i)->is_system) {
             return true;
         }
     }
@@ -311,7 +311,9 @@ bool program_has_ended() {
 
 void program_report_ended() {
     for (int i = 1; i < MAX_TASKS; i++) {
-        if (tasks_get(i)->state == TASK_ENDED) {
+        if (tasks_get(i)->state == TASK_ENDED && tasks_get(i)->is_system) {
+            tasks_free(tasks_get(i));
+        } else if (tasks_get(i)->state == TASK_ENDED) {
             finish(tasks_get(i));
         }
     }
@@ -327,7 +329,7 @@ void program_stop_task(struct Task* task) {
 
 void program_stop_all() {
     for (int i = 1; i < MAX_TASKS; i++) {
-        if (tasks_get(i)->state != TASK_FREE) {
+        if (tasks_get(i)->state != TASK_FREE && !tasks_get(i)->is_system) {
             program_stop_task(tasks_get(i));
         }
     }

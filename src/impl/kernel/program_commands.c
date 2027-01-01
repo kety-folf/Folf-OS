@@ -9,7 +9,8 @@ static struct Task* find_task(const char* number) {
     // one or two digits
     for (int i = 0; i < 2 && number[i] >= '0' && number[i] <= '9'; i++) {
         value = value * 10 + (number[i] - '0');
-        if (number[i + 1] == '\0' && value >= 1 && value < MAX_TASKS && tasks_get(value)->state != TASK_FREE) {
+        if (number[i + 1] == '\0' && value >= 1 && value < MAX_TASKS && tasks_get(value)->state != TASK_FREE
+            && !tasks_get(value)->is_system) {
             return tasks_get(value);
         }
     }
@@ -26,7 +27,7 @@ void command_tasks(char* unused1, char* unused2) {
     int count = 0;
 
     for (int i = 1; i < MAX_TASKS; i++) {
-        if (tasks_get(i)->state != TASK_FREE) {
+        if (tasks_get(i)->state != TASK_FREE && !tasks_get(i)->is_system) {
             print_number(i);
             print_str("  ");
             print_str(tasks_get(i)->name);
