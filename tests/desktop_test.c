@@ -196,7 +196,13 @@ static void test_mouse() {
     send_packet(1, 0, 1);
     CHECK(mouse_take_change(&change) && !change.was_clicked && change.is_down);
     send_packet(0, 0, 2); // the right button
-    CHECK(mouse_take_change(&change) && !change.was_clicked && !change.is_down);
+    CHECK(mouse_take_change(&change) && !change.was_clicked && !change.is_down && change.was_right_clicked);
+    send_packet(1, 0, 2); // still down
+    CHECK(mouse_take_change(&change) && !change.was_right_clicked);
+    send_packet(0, 0, 0); send_packet(0, 0, 3); // both
+    CHECK(mouse_take_change(&change) && change.was_clicked && change.is_down && change.was_right_clicked);
+    send_packet(0, 0, 0);
+    CHECK(mouse_take_change(&change) && !change.was_clicked && !change.is_down && !change.was_right_clicked);
 
     // too far to fit: the numbers mean nothing
     send_packet(100, 100, 0x40);

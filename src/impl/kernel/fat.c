@@ -150,6 +150,22 @@ static bool set_next(struct FatVolume* volume, uint32_t cluster, uint32_t next) 
     return true;
 }
 
+enum FatResult fat_count_free(struct FatVolume* volume, uint32_t* start, uint32_t count, uint32_t* num_free) {
+    for (; count > 0 && is_cluster(volume, *start); count--) {
+        uint32_t next;
+
+        if (!get_next(volume, *start, &next)) {
+            return FAT_DEVICE_ERROR;
+        }
+        *num_free += next == 0;
+        (*start)++;
+    }
+    if (!is_cluster(volume, *start)) {
+        *start = 0;
+    }
+    return FAT_OK;
+}
+
 // FAT32 stores a count of free clusters. We don't keep it up to date, so mark
 // it as unknown and other systems will count again.
 static bool clear_free_count(struct FatVolume* volume) {

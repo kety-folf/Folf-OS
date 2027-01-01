@@ -29,6 +29,10 @@ void desktop_show_background();
 void desktop_try_size(uint32_t size);
 bool desktop_end_trial(bool is_good);
 
+// For a program: open a window with another program, which can get the path of a file or
+// folder. Both can be up to PATH_SIZE. False if there is no desktop.
+bool desktop_open_window(const char* program, const char* file);
+
 // For a command line in a window: leave the desktop.
 void desktop_end(enum DesktopEnd end);
 

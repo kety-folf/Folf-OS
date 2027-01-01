@@ -14,6 +14,7 @@ without any change.
 | To do this | With the mouse | With the keyboard |
 |---|---|---|
 | Open the menu | **Menu** in the corner | Ctrl+Esc, or the Windows key |
+| Open the [task manager](computer.md#task-manager) | In the menu | Ctrl+Shift+Esc |
 | Choose in the menu | Click | Arrow keys and Enter, or Esc to close it |
 | Go to another window | Click it, or its button on the bar | Alt+Tab or Ctrl+Tab |
 | Move a window | Drag its title | |
@@ -22,6 +23,7 @@ without any change.
 | Full screen, and back | **Full screen** in the menu | Alt+Enter |
 | Minimize a window | **_**, or its button on the bar | Alt+F9 |
 | Close a window | **X** | Alt+F4, or type `exit` |
+| Open a file on the background | Double-click it, see [files.md](files.md#on-the-desktop) | |
 
 A bigger window shows more lines and longer ones. The smallest is 40 x 12
 characters, and the biggest is the screen, up to 240 x 80 characters. Programs
@@ -35,7 +37,8 @@ set that one to your time zone. The version of Folf-OS is at the top of the back
 There can be 8 windows. Closing one also stops the programs in it, and those in
 its background. Only one window can use the network at a time.
 
-The menu has a command line, [Pictures and Settings](settings.md), every program in
+The menu has a command line, [Files](files.md), [Pictures and Settings](settings.md),
+[PC info and the task manager](computer.md), every program in
 `/programs`, and:
 
 | | |
@@ -89,6 +92,7 @@ If there is no such graphics mode, it says so and the text screen stays.
 | `kernel/console.c` | The text, keys and game of each window |
 | `kernel/canvas.c` | Draws boxes, letters, pictures and the pointer |
 | `kernel/background.c` | What is behind the windows |
+| `kernel/desktop_icons.c` | The files on the background |
 | `X86_64/graphics.c` | Finds and starts a graphics mode |
 | `kernel/screen_size.c`, `screen_size_file.c` | The size that someone chose |
 | `X86_64/bios.c`, `bios_call.asm` | Ask the BIOS something |
@@ -98,6 +102,6 @@ If there is no such graphics mode, it says so and the text screen stays.
 ## Limits
 
 - Programs can show text, one picture and a game made of characters in their window,
-  and see clicks. They can't open more windows, or see the mouse move.
+  see clicks, and open a window with another program. They can't see the mouse move.
 - The pointer stands still while Folf-OS is busy with a disk.
 - There is no driver for USB mice, so on many newer PCs there is no pointer.

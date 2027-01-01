@@ -39,6 +39,10 @@ uint64_t user_memory_switch(uint64_t memory);
 // The number of the memory in use, for another thread of the same program.
 uint64_t user_memory_current();
 
+// How many pages belong to one of these numbers?
+uint64_t user_memory_count(uint64_t memory);
+uint64_t user_memory_of_processor(int number); // what it uses now
+
 // Add one page, filled with zeros. If it exists already, it only gains the
 // permissions. Returns where the kernel can write to it, or NULL if there is
 // no memory left.

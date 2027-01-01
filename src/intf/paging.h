@@ -15,6 +15,10 @@ void paging_init_processor(); // for the others: respect that
 // Also makes it reachable if it is above 4 GB. False if that isn't possible.
 bool paging_speed_up_screen(uint64_t address, uint64_t size);
 
+// Make the controls of a device reachable, without remembering what was there. False if
+// that isn't possible.
+bool paging_add_device(uint64_t address, uint64_t size);
+
 // Make a part of memory above 3 GB reachable, and add it to pages.h. What is below
 // that is left out.
 void paging_add_memory(uint64_t start, uint64_t end);

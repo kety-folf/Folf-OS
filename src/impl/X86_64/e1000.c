@@ -1,4 +1,5 @@
 #include "e1000.h"
+#include "paging.h"
 #include "pci.h"
 #include "string.h"
 #include "timer.h"
@@ -6,6 +7,7 @@
 #include <stddef.h>
 
 #define VENDOR_INTEL 0x8086
+#define CARD_SIZE 0x20000
 
 // Controls, as offsets into the card's memory
 #define REG_CONTROL 0x0000
@@ -244,8 +246,8 @@ struct NetworkCard* e1000_find() {
             continue;
         }
 
-        base = pci_memory_address(&device);
-        if (base == 0) {
+        base = pci_memory_address(&device, 0);
+        if (base == 0 || !paging_add_device(base, CARD_SIZE)) {
             continue;
         }
 

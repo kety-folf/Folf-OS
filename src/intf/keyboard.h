@@ -37,6 +37,7 @@ void keyboard_forget_typed();
 #define KEY_FULL_SCREEN 137 // Alt+Enter
 #define KEY_MAXIMIZE 138 // Alt+F10
 #define KEY_MINIMIZE 139 // Alt+F9
+#define KEY_TASK_MANAGER 148 // Ctrl+Shift+Esc
 
 // ---- For programs that use their whole window (see app_screen.h) ----
 // They also get the arrows. Programs know these numbers, so they must not change.

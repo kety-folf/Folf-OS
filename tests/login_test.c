@@ -96,7 +96,7 @@ static void save_picture(int number) {
 
 static void move_to(int button, bool was_clicked, bool is_down) {
     CHECK(button < num_buttons);
-    next_change = (struct MouseChange) { buttons[button].area.x + 5 - mouse_x, buttons[button].area.y + 5 - mouse_y, was_clicked, is_down };
+    next_change = (struct MouseChange) { .x = buttons[button].area.x + 5 - mouse_x, .y = buttons[button].area.y + 5 - mouse_y, .was_clicked = was_clicked, .is_down = is_down };
     has_change = true;
 }
 
@@ -243,7 +243,7 @@ static void test_anything() {
         is_over = false;
         for (int i = 0; i < 100 && !is_over; i++) {
             if (rand() % 4 == 0) {
-                next_change = (struct MouseChange) { rand() % 900 - 450, rand() % 700 - 350, rand() % 2, rand() % 2 };
+                next_change = (struct MouseChange) { .x = rand() % 900 - 450, .y = rand() % 700 - 350, .was_clicked = rand() % 2, .is_down = rand() % 2 };
                 has_change = true;
                 handle_mouse(&account);
             } else {

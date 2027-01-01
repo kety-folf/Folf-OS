@@ -120,6 +120,26 @@ uint64_t user_memory_copy() {
     return entry & PAGE_PRESENT ? copy_table(entry, 3) : 0;
 }
 
+static uint64_t count_pages(uint64_t entry, int level) {
+    const uint64_t* table = (const uint64_t*) (entry & ADDRESS_MASK);
+    uint64_t count = 0;
+
+    for (int i = 0; i < TABLE_SIZE; i++) {
+        if (table[i] & PAGE_PRESENT) {
+            count += level == 1 ? 1 : count_pages(table[i], level - 1);
+        }
+    }
+    return count;
+}
+
+uint64_t user_memory_count(uint64_t memory) {
+    return memory & PAGE_PRESENT ? count_pages(memory, 3) : 0;
+}
+
+uint64_t user_memory_of_processor(int number) {
+    return processors_page_table_of(number)[USER_SLOT];
+}
+
 uint64_t user_memory_switch(uint64_t memory) {
     uint64_t old = processors_page_table()[USER_SLOT];
 

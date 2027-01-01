@@ -23,6 +23,7 @@
 #define PROBLEM_NOBODY -63
 #define PROBLEM_NOT_CONNECTED -64
 #define PROBLEM_ACCOUNT -65
+#define PROBLEM_OTHER_PLACE -66
 #define PROBLEM_NET -100 // minus what is wrong, from net.h
 
 const char* problem_text(int64_t problem);

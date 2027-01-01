@@ -4,6 +4,12 @@ global settings_start
 global settings_end
 global pictures_start
 global pictures_end
+global files_start
+global files_end
+global pcinfo_start
+global pcinfo_end
+global taskmanager_start
+global taskmanager_end
 global certificates_start
 global certificates_end
 
@@ -19,6 +25,21 @@ align 16
 pictures_start:
 	incbin "build/programs/pictures"
 pictures_end:
+
+align 16
+files_start:
+	incbin "build/programs/files"
+files_end:
+
+align 16
+pcinfo_start:
+	incbin "build/programs/pcinfo"
+pcinfo_end:
+
+align 16
+taskmanager_start:
+	incbin "build/programs/taskmanager"
+taskmanager_end:
 
 certificates_start:
 	incbin "src/data/certificates.pem"

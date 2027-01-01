@@ -19,8 +19,20 @@ int64_t app_screen_show(uint64_t address, uint64_t size, int64_t cursor);
 // app_screen_click says where.
 int64_t app_screen_read_key();
 
-// Ask for clicks from now on. Returns where the last one was: column | row << 16
+// The same, but 0 if there is none for this long.
+int64_t app_screen_read_key_within(uint64_t ms);
+
+// Ask for clicks from now on. Returns where the last one was: column | row << 16, and
+// what kind it was. Programs know these numbers, so they must not change.
+#define CLICK_RIGHT (1ull << 32) // only after asking for them
+#define CLICK_DOUBLE (1ull << 33) // the second one of a double click
 int64_t app_screen_click();
+
+// Ask for more than the normal keys and clicks, until the program ends. These numbers
+// must not change either.
+#define ASK_RIGHT_CLICKS 1
+#define ASK_CONTROL_KEYS 2 // Ctrl+A is 1, and so on. Ctrl+C no longer stops the program.
+int64_t app_screen_ask_for(uint64_t what);
 
 // Put pixels (0xRRGGBB) on top of a part of the text. Place is column | row << 16,
 // and size is columns | rows << 16, in cells of 8 x 16 pixels. Size 0 removes

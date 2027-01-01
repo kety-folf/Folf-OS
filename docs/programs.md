@@ -41,6 +41,13 @@ desktop of Folf-OS 1.2 or newer. [Settings](settings.md) shows how. The size of 
 whole screen is in [screen.h](../programs/lib/screen.h), for Folf-OS 1.7 or newer.
 The accounts are in [accounts.h](../programs/lib/accounts.h), for Folf-OS 1.8 or newer.
 
+To work with files and folders there is [files.h](../programs/lib/files.h): dates, names,
+new folders, drives, more kinds of clicks and keys, and opening other windows.
+[paint.h](../programs/lib/paint.h) draws a whole window in the style of the desktop. Both
+are for Folf-OS 2.0 or newer, and the [file explorer](files.md) shows how. So is
+[computer.h](../programs/lib/computer.h), about the computer and what runs on it.
+[words.h](../programs/lib/words.h) writes sizes and times for people.
+
 To start other programs, or to read what `|` and `<` give, there is
 [start.h](../programs/lib/start.h), for Folf-OS 1.4 or newer. What you `print` goes to
 the right place by itself.
@@ -107,7 +114,7 @@ change the numbers of existing ones, or older programs will stop working.
 ## Limits
 
 - Up to 95 programs run at a time (see [multitasking.md](multitasking.md)).
-- A program can have 8 files and ends of pipes open, and can't list or make folders.
+- A program can have 8 files and ends of pipes open.
 - A program file can be up to 16 MB, and its stack is 256 KB.
 - `read_line` shows what it reads, also when that comes from a file or program. Use
   `read_input` there.

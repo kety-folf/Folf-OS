@@ -17,6 +17,44 @@ struct FolderItem {
 // 0 at the end, or a problem.
 int64_t folder_call_next(uint64_t path_address, uint64_t item_address);
 
+// The same with more about each thing, and several at once, which is much faster. Programs
+// have these two as well (see programs/lib/files.h).
+#define FOLDER_AT_ONCE 16
+
+struct FolderDetails {
+    uint32_t size;
+    uint32_t date; // see file_date.h
+    uint32_t is_folder;
+    uint32_t is_read_only;
+    char name[256];
+};
+
+struct DriveDetails {
+    uint32_t megabytes;
+    uint32_t is_yours; // the files of this person belong here
+    char name[8];
+    char device[48]; // like "VMware Virtual SATA Hard Drive"
+};
+
+// Put up to FOLDER_AT_ONCE of them in items. next is a uint32_t: where to continue, and 0
+// to start. Returns how many there were, and 0 at the end.
+int64_t folder_call_read(uint64_t path_address, uint64_t next_address, uint64_t items_address);
+
+// 1, or 0 if there is no drive with this number.
+int64_t folder_call_drive(uint64_t number, uint64_t address);
+
+// How many bytes are free on a drive
+int64_t folder_call_free(uint64_t number);
+
+int64_t folder_call_make(uint64_t path_address);
+
+// Remove a file or an empty folder.
+int64_t folder_call_remove(uint64_t path_address);
+
+// Change a name, or also move a file on the same drive. Never replaces anything.
+// PROBLEM_OTHER_PLACE if it has to be copied instead.
+int64_t folder_call_rename(uint64_t from_address, uint64_t to_address);
+
 // The folder where the files of this person belong. In portable mode that is the top
 // of the ram drive.
 void folder_find_home(struct Location* location);

@@ -195,6 +195,8 @@ static bool handle_desktop_key(uint8_t key, bool was_extended, bool pressed) {
         add_desktop_key(KEY_MAXIMIZE);
     } else if (key == KEY_F9 && alt) {
         add_desktop_key(KEY_MINIMIZE);
+    } else if (key == KEY_ESC && control && (left_shift || right_shift)) {
+        add_desktop_key(KEY_TASK_MANAGER);
     } else if ((key == KEY_ESC && control) || (was_extended && (key == KEY_LEFT_LOGO || key == KEY_RIGHT_LOGO))) {
         add_desktop_key(KEY_MENU);
     } else if (is_all_for_desktop && !is_modifier) {

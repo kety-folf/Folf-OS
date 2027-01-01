@@ -1,16 +1,18 @@
 #include "drives.h"
+#include "ahci.h"
 #include "ata.h"
 #include "disk_cache.h"
+#include "nvme.h"
+#include "partitions.h"
 #include "ram_disk.h"
 #include "string.h"
 
 #define MAX_DRIVES 10 // one digit in "hd8"
-#define PARTITION_TABLE 446
-#define PARTITION_ENTRY_SIZE 16
+#define MAX_DISKS DISK_CACHE_DISKS
 
 static struct BlockDevice ram_disk;
-static struct BlockDevice real_disks[ATA_MAX_DISKS];
-static struct BlockDevice disks[ATA_MAX_DISKS]; // the same, but faster
+static struct BlockDevice real_disks[MAX_DISKS];
+static struct BlockDevice disks[MAX_DISKS]; // the same, but faster
 static int num_disks = 0;
 
 static struct Drive drives[MAX_DRIVES];
@@ -37,45 +39,39 @@ static bool add_drive(struct BlockDevice* device, uint64_t start, uint64_t num_s
     return true;
 }
 
-static uint32_t get32(const uint8_t* data) {
-    return data[0] | data[1] << 8 | data[2] << 16 | (uint32_t) data[3] << 24;
+static void add_partition(struct BlockDevice* disk, uint64_t start, uint64_t num_sectors) {
+    add_drive(disk, start, num_sectors);
 }
 
-static void find_partitions(struct BlockDevice* disk) {
-    uint8_t data[SECTOR_SIZE];
+static void find_disks() {
+    num_disks = ata_find_disks(real_disks);
+    num_disks += ahci_find_disks(real_disks + num_disks, MAX_DISKS - num_disks);
+    num_disks += nvme_find_disks(real_disks + num_disks, MAX_DISKS - num_disks);
 
-    // some disks have no partitions, just one file system
-    if (add_drive(disk, 0, disk->num_sectors)) {
-        return;
-    }
-
-    if (!disk->read(disk, 0, data) || data[510] != 0x55 || data[511] != 0xAA) {
-        return;
-    }
-
-    for (int i = 0; i < 4; i++) {
-        uint8_t* entry = data + PARTITION_TABLE + i * PARTITION_ENTRY_SIZE;
-        uint8_t type = entry[4];
-
-        // the types used for FAT16 and FAT32, and the one that UEFI starts from
-        if (type == 0xEF || type == 0x04 || type == 0x06 || type == 0x0B || type == 0x0C || type == 0x0E) {
-            add_drive(disk, get32(entry + 8), get32(entry + 12));
+    for (int i = 0; i < num_disks; i++) {
+        if (!disk_cache_init(&disks[i], &real_disks[i])) {
+            disks[i] = real_disks[i];
         }
     }
 }
 
 void drives_init() {
+    static bool is_first = true;
+
     num_drives = 0;
     ram_disk_init(&ram_disk);
     fat_format(&ram_disk, 0, ram_disk.num_sectors);
     add_drive(&ram_disk, 0, ram_disk.num_sectors);
 
-    num_disks = ata_find_disks(real_disks);
+    if (is_first) {
+        find_disks();
+        is_first = false;
+    }
     for (int i = 0; i < num_disks; i++) {
-        if (!disk_cache_init(&disks[i], &real_disks[i])) {
-            disks[i] = real_disks[i];
+        // some disks have no partitions, just one file system
+        if (!add_drive(&disks[i], 0, disks[i].num_sectors)) {
+            partitions_find(&disks[i], add_partition);
         }
-        find_partitions(&disks[i]);
     }
 }
 
