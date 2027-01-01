@@ -57,6 +57,11 @@ enum ProgramResult {
 enum ProgramResult program_replace(const struct ProgramPlan* plan, const char** problem);
 __attribute__((noreturn)) void program_enter();
 
+// Get a task for another thread of the current program, then start it. NULL if there are
+// too many. Until it starts, it can be given back with tasks_free().
+struct Task* program_new_thread();
+void program_start_thread(struct Task* thread, void (*run)());
+
 void program_set_name(struct Task* task, const char* name);
 
 // Go through the programs that another one has started, also those that have ended.
@@ -95,7 +100,10 @@ void command_fg(char* number, char* unused);
 
 // ---- For the program itself ----
 
-// End the current task's program.
+// End only this thread. The program ends with the last one, and with the code of the first.
+__attribute__((noreturn)) void program_exit_thread(int code);
+
+// End the current task's program, with all threads.
 __attribute__((noreturn)) void program_exit(int code);
 __attribute__((noreturn)) void program_stop();
 __attribute__((noreturn)) void program_crashed();

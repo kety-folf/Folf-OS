@@ -1,10 +1,12 @@
 #include "shell.h"
+#include "clock.h"
 #include "command_line.h"
 #include "console.h"
 #include "download_command.h"
 #include "drives.h"
 #include "debug_commands.h"
 #include "desktop.h"
+#include "file_date.h"
 #include "gui.h"
 #include "input.h"
 #include "keyboard.h"
@@ -103,6 +105,7 @@ static void command_ls(char* path, char* unused) {
     struct Location location;
     struct FatEntry entry;
     uint32_t index = 0;
+    char date[CLOCK_TEXT_SIZE];
     enum FatResult result;
 
     if (path == NULL) {
@@ -125,6 +128,9 @@ static void command_ls(char* path, char* unused) {
             print_padding(count_digits(entry.size), 10);
             print_number(entry.size);
         }
+        clock_to_short_text(file_date_to_seconds(entry.changed), date);
+        print_str("  ");
+        print_str(date);
         print_str("  ");
         print_str(entry.name);
         print_newline();

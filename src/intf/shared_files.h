@@ -37,6 +37,9 @@ enum FatResult shared_file_write(struct SharedFile* file, uint32_t position, con
 enum FatResult shared_file_set_read_only(struct SharedFile* file, bool is_read_only);
 enum FatResult shared_files_set_read_only(struct Drive* drive, const struct FatEntry* entry, bool is_read_only);
 
+// Change its date. If it is open, later changes to it still give it a new one.
+enum FatResult shared_files_set_date(struct Drive* drive, const struct FatEntry* entry, uint32_t date);
+
 // Make it smaller.
 enum FatResult shared_file_cut(struct SharedFile* file, uint32_t size);
 

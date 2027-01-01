@@ -117,8 +117,8 @@ static void read_keys() {
 static void choose_keys() {
     uint32_t flags = get_input()->terminal.local_flags;
 
-    tasks_current()->wants_all_keys = !(flags & LOCAL_LINES);
-    tasks_current()->wants_stop_keys = !(flags & (LOCAL_LINES | LOCAL_SIGNALS));
+    tasks_program(tasks_current())->wants_all_keys = !(flags & LOCAL_LINES);
+    tasks_program(tasks_current())->wants_stop_keys = !(flags & (LOCAL_LINES | LOCAL_SIGNALS));
 }
 
 bool linux_terminal_has_keys() {

@@ -8,6 +8,8 @@ extern const uint8_t settings_start[];
 extern const uint8_t settings_end[];
 extern const uint8_t pictures_start[];
 extern const uint8_t pictures_end[];
+extern const uint8_t certificates_start[];
+extern const uint8_t certificates_end[];
 
 static const struct {
     const char* name;
@@ -17,6 +19,11 @@ static const struct {
     { "settings", settings_start, settings_end },
     { "pictures", pictures_start, pictures_end },
 };
+
+const uint8_t* built_in_certificates(uint32_t* size) {
+    *size = certificates_end - certificates_start;
+    return certificates_start;
+}
 
 bool built_in_find(const char* name, const uint8_t** data, uint32_t* size) {
     for (size_t i = 0; i < sizeof(programs) / sizeof(programs[0]); i++) {

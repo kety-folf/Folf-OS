@@ -1,4 +1,5 @@
 #include "linux_calls.h"
+#include "file_date.h"
 #include "folder_call.h"
 #include "open_files.h"
 #include "permissions.h"
@@ -18,7 +19,8 @@
 #define OWNER_WRITE 0200
 
 #define BLOCK_SIZE 4096
-#define YEAR_1980 315532800 // in seconds; dates of files aren't kept
+#define TIME_NOW 0x3FFFFFFF // instead of billionths of a second
+#define TIME_KEEP 0x3FFFFFFE
 
 // What Linux programs get about a file
 struct Info {
@@ -191,7 +193,7 @@ static int64_t give_info(uint64_t address, enum LinuxFileKind kind, const struct
         info.size = size;
         info.blocks = ((uint64_t) size + SECTOR_SIZE - 1) / SECTOR_SIZE;
         for (int i = 0; i < 6; i += 2) {
-            info.times[i] = YEAR_1980;
+            info.times[i] = file_date_to_seconds(entry->changed); // the only one that is kept
         }
     }
     memcpy((void*) address, &info, sizeof(info));
@@ -242,6 +244,7 @@ int64_t linux_get_info(int folder, uint64_t path, uint64_t address, int flags) {
     struct SharedFile* file = entry.is_folder ? NULL : shared_file_open(&location, &open_result);
     if (file != NULL) {
         size = shared_file_size(file);
+        entry.changed = shared_file_entry(file)->changed;
         shared_file_close(file);
     }
     return give_info(address, entry.is_folder ? LINUX_FOLDER : LINUX_FILE, location.drive, &entry, size);
@@ -261,7 +264,7 @@ int64_t linux_get_open_info(uint64_t number, uint64_t address) {
         int64_t result = find_entry(&file->folder, &entry);
         return result == 0 ? give_info(address, file->kind, file->folder.drive, &entry, 0) : result;
     }
-    return give_info(address, file->kind, NULL, NULL, file->kind == LINUX_TEXT ? strlen(file->text) : 0);
+    return give_info(address, file->kind, NULL, NULL, file->kind == LINUX_TEXT ? file->size : 0);
 }
 
 int64_t linux_check_access(int folder, uint64_t path, int access) {
@@ -272,10 +275,66 @@ int64_t linux_check_access(int folder, uint64_t path, int access) {
     if (result == 0) {
         result = find_entry(&location, &entry);
     }
+    if (result == LINUX_NOT_FOUND && !(access & 2)) {
+        int64_t number = linux_open(folder, path, 0); // it may not be on the disk
+
+        return number < 0 ? result : linux_close(number);
+    }
     if (result == 0 && (access & 2)) { // writing
         result = linux_problem(entry.is_read_only ? FAT_READ_ONLY : permissions_check(&location, ACCESS_WRITE));
     }
     return result;
+}
+
+// Which date the program wants. False to change nothing.
+static bool read_times(const int64_t times[4], uint32_t* date) {
+    if (times[3] == TIME_KEEP) {
+        return false;
+    }
+    *date = times[3] == TIME_NOW ? file_date_now() : file_date_from_seconds(times[2] > 0 ? times[2] : 0);
+    return true;
+}
+
+int64_t linux_set_times(int folder, uint64_t path, uint64_t address) {
+    int64_t times[4] = { 0, TIME_NOW, 0, TIME_NOW }; // last used, which isn't kept, and changed
+    struct Location location;
+    struct FatEntry entry;
+    uint32_t date;
+    int64_t result;
+
+    if (address != 0) {
+        if (!user_memory_check(address, sizeof(times), false)) {
+            return LINUX_BAD_ADDRESS;
+        }
+        memcpy(times, (const void*) address, sizeof(times));
+    }
+    for (int i = 1; i < 4; i += 2) {
+        if (times[i] != TIME_NOW && times[i] != TIME_KEEP && (times[i] < 0 || times[i] > 999999999)) {
+            return LINUX_BAD_VALUE;
+        }
+    }
+
+    if (path == 0) {
+        const struct LinuxFile* file = linux_get_file(folder);
+
+        if (file == NULL) {
+            return LINUX_BAD_FILE;
+        }
+        if (file->kind != LINUX_FILE) {
+            return 0;
+        }
+        return !read_times(times, &date) ? 0
+            : linux_problem(shared_files_set_date(shared_file_drive(file->file), shared_file_entry(file->file), date));
+    }
+
+    result = linux_find_path(folder, path, &location);
+    if (result == 0) {
+        result = find_entry(&location, &entry);
+    }
+    if (result == 0) {
+        result = linux_problem(entry.is_read_only ? FAT_READ_ONLY : permissions_check(&location, ACCESS_WRITE));
+    }
+    return result != 0 || !read_times(times, &date) ? result : linux_problem(shared_files_set_date(location.drive, &entry, date));
 }
 
 // ---- Folders ----

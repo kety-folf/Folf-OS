@@ -436,7 +436,7 @@ static void set_option(struct LinuxScreen* screen, char mark, int number, bool i
     switch (number) {
         case 1: screen->has_other_arrows = is_on; break;
         case 7: screen->is_cut = !is_on; break;
-        case 25: tasks_current()->hides_cursor = !is_on; break;
+        case 25: tasks_program(tasks_current())->hides_cursor = !is_on; break;
         case 47:
         case 1047:
         case 1049: is_on ? use_second(screen) : use_first(screen); break;
@@ -555,7 +555,7 @@ static void run_short(struct LinuxScreen* screen, char name) {
             screen->old_cursor = old_cursor;
             screen->old_rows = old_rows;
             forget_region(screen);
-            tasks_current()->hides_cursor = false;
+            tasks_program(tasks_current())->hides_cursor = false;
             clear_rows(screen, 0, console_current()->rows);
             move_to(screen, 0, 0);
             break;

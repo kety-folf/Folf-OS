@@ -9,3 +9,6 @@
 
 // Find one by name. False if there is none.
 bool built_in_find(const char* name, const uint8_t** data, uint32_t* size);
+
+// The certificates that Linux programs can trust, as text (see src/data).
+const uint8_t* built_in_certificates(uint32_t* size);

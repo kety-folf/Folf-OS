@@ -45,6 +45,26 @@ static bool set_pages(uint64_t start, uint64_t end, int access) {
     return true;
 }
 
+// Changing memory can take a while, and then other threads run too. Only one of them can do
+// it at a time, or two could get the same place. False if the program ends.
+static bool start_changing() {
+    struct LinuxProgram* program = tasks_current()->linux_program;
+
+    while (program->is_memory_changing) {
+        if (tasks_current()->is_stop_wanted) {
+            return false;
+        }
+        tasks_yield();
+    }
+    program->is_memory_changing = true;
+    return true;
+}
+
+static int64_t stop_changing(int64_t result) {
+    tasks_current()->linux_program->is_memory_changing = false;
+    return result;
+}
+
 static bool is_enough_free(uint64_t size) {
     uint64_t num_pages = size / PAGE_SIZE;
 
@@ -52,7 +72,7 @@ static bool is_enough_free(uint64_t size) {
 }
 
 // The result is always where the memory ends now, even if it couldn't be changed.
-int64_t linux_set_memory_end(uint64_t address) {
+static int64_t set_memory_end(uint64_t address) {
     struct LinuxProgram* program = tasks_current()->linux_program;
     uint64_t old = round_up(program->memory_end);
     uint64_t new = round_up(address);
@@ -76,7 +96,11 @@ int64_t linux_set_memory_end(uint64_t address) {
     return address;
 }
 
-int64_t linux_map(uint64_t address, uint64_t size, int access, int flags, uint64_t number, uint64_t position) {
+int64_t linux_set_memory_end(uint64_t address) {
+    return start_changing() ? stop_changing(set_memory_end(address)) : LINUX_INTERRUPTED;
+}
+
+static int64_t map(uint64_t address, uint64_t size, int access, int flags, uint64_t number, uint64_t position) {
     bool is_fixed = flags & (MAP_FIXED | MAP_FIXED_KEEP);
     struct LinuxFile* file = flags & MAP_EMPTY ? NULL : linux_get_file(number);
 
@@ -134,12 +158,19 @@ int64_t linux_map(uint64_t address, uint64_t size, int access, int flags, uint64
     return address;
 }
 
+int64_t linux_map(uint64_t address, uint64_t size, int access, int flags, uint64_t number, uint64_t position) {
+    return start_changing() ? stop_changing(map(address, size, access, flags, number, position)) : LINUX_INTERRUPTED;
+}
+
 int64_t linux_unmap(uint64_t address, uint64_t size) {
     if (size == 0 || size > USER_STACK_END - USER_START || !is_good_place(address, round_up(size))) {
         return LINUX_BAD_VALUE;
     }
+    if (!start_changing()) {
+        return LINUX_INTERRUPTED;
+    }
     user_memory_remove(address, address + round_up(size));
-    return 0;
+    return stop_changing(0);
 }
 
 // Everything is always in memory, so this only tells if anything is there at all.
@@ -164,7 +195,7 @@ int64_t linux_check_memory(uint64_t address, uint64_t size, uint64_t answer) {
     return 0;
 }
 
-int64_t linux_protect(uint64_t address, uint64_t size, int access) {
+static int64_t protect(uint64_t address, uint64_t size, int access) {
     if (address % PAGE_SIZE != 0) {
         return LINUX_BAD_VALUE;
     }
@@ -179,4 +210,8 @@ int64_t linux_protect(uint64_t address, uint64_t size, int access) {
         }
     }
     return set_pages(address, end, access) ? 0 : LINUX_NO_MEMORY;
+}
+
+int64_t linux_protect(uint64_t address, uint64_t size, int access) {
+    return start_changing() ? stop_changing(protect(address, size, access)) : LINUX_INTERRUPTED;
 }

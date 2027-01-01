@@ -10,6 +10,7 @@ struct SharedFile {
     struct FatChain chain;
     uint32_t size;
     bool is_removed; // it has no name any more
+    bool is_date_changed; // the one in entry isn't on the disk yet
 
     // The sector that was used last
     bool has_sector;
@@ -88,10 +89,16 @@ enum FatResult shared_file_save(struct SharedFile* file) {
     enum FatResult result = write_sector(file);
 
     if (result == FAT_OK && !file->is_removed
-        && (file->size != file->entry.size || file->chain.first_cluster != file->entry.cluster)) {
+        && (file->is_date_changed || file->size != file->entry.size || file->chain.first_cluster != file->entry.cluster)) {
         result = fat_save_file(&file->drive->volume, &file->entry, file->chain.first_cluster, file->size);
+        file->is_date_changed = result != FAT_OK;
     }
     return result;
+}
+
+static void set_date(struct SharedFile* file, uint32_t date) {
+    file->entry.changed = date;
+    file->is_date_changed = true;
 }
 
 enum FatResult shared_file_close(struct SharedFile* file) {
@@ -212,6 +219,7 @@ enum FatResult shared_file_write(struct SharedFile* file, uint32_t position, con
         }
         memcpy(file->data + offset, data + *done, length);
         file->is_sector_changed = true;
+        set_date(file, fat_date_now());
         *done += length;
         if (place + length > file->size) {
             file->size = place + length;
@@ -230,6 +238,7 @@ enum FatResult shared_file_cut(struct SharedFile* file, uint32_t size) {
     if (result != FAT_OK) {
         return result;
     }
+    set_date(file, fat_date_now());
 
     // First the size on the disk, then free the rest: the other way around, a
     // power cut could leave a file with clusters that are free.
@@ -238,6 +247,7 @@ enum FatResult shared_file_cut(struct SharedFile* file, uint32_t size) {
         if (result != FAT_OK) {
             return result;
         }
+        file->is_date_changed = false;
     }
     file->size = size;
     file->has_sector = false;
@@ -262,6 +272,16 @@ enum FatResult shared_files_set_read_only(struct Drive* drive, const struct FatE
     struct SharedFile* file = find(drive, entry);
 
     return file != NULL ? shared_file_set_read_only(file, is_read_only) : fat_set_read_only(&drive->volume, entry, is_read_only);
+}
+
+enum FatResult shared_files_set_date(struct Drive* drive, const struct FatEntry* entry, uint32_t date) {
+    struct SharedFile* file = find(drive, entry);
+
+    if (file == NULL) {
+        return fat_set_date(&drive->volume, entry, date);
+    }
+    set_date(file, date);
+    return shared_file_save(file);
 }
 
 enum FatResult shared_files_remove(struct Drive* drive, const struct FatEntry* entry) {

@@ -5,6 +5,8 @@
 #include "crash.h"
 #include "drives.h"
 #include "e1000.h"
+#include "fat.h"
+#include "file_date.h"
 #include "gdt.h"
 #include "installer.h"
 #include "interrupts.h"
@@ -167,6 +169,7 @@ void kernel_main(uint64_t boot_info_address) {
     timer_init();
     interrupts_enable();
     clock_init();
+    fat_use_clock(file_date_now);
     processors_start();
     drives_init();
     net_init(e1000_find());

@@ -18,14 +18,6 @@
 
 #define MAX_BITS 1024 // that fit in a set of numbers
 
-// What to do with a number (FUTEX_ on Linux). The rest of the command are settings.
-#define NUMBER_COMMAND 0x7F
-#define NUMBER_REAL_CLOCK 0x100
-#define NUMBER_WAIT 0
-#define NUMBER_WAKE 1
-#define NUMBER_WAIT_UNTIL 9 // until a time of the clock
-#define NUMBER_WAKE_SOME 10
-
 struct Question {
     int32_t number; // ignored if it is below 0
     int16_t wanted;
@@ -72,7 +64,7 @@ static int16_t get_ready(const struct Question* question) {
         return 0;
     }
 
-    const struct LinuxFile* file = linux_get_file(question->number);
+    const struct LinuxFile* file = linux_look_at_file(question->number);
     return file != NULL ? linux_get_ready(file, question->wanted) : NOT_OPEN;
 }
 
@@ -103,36 +95,6 @@ int64_t linux_wait(uint64_t address, uint64_t count, int64_t wait) {
         }
         timer_rest();
     }
-}
-
-int64_t linux_wait_number(uint64_t address, int command, uint32_t value, uint64_t time_address) {
-    int kind = command & NUMBER_COMMAND;
-
-    if (address % sizeof(uint32_t) != 0) {
-        return LINUX_BAD_VALUE;
-    }
-    if (!user_memory_check(address, sizeof(uint32_t), false)) {
-        return LINUX_BAD_ADDRESS;
-    }
-    if (kind == NUMBER_WAKE || kind == NUMBER_WAKE_SOME) {
-        return 0; // nobody is waiting
-    }
-    if (kind != NUMBER_WAIT && kind != NUMBER_WAIT_UNTIL) {
-        return LINUX_UNKNOWN_CALL;
-    }
-    if (*(const uint32_t*) address != value) {
-        return LINUX_TRY_AGAIN;
-    }
-
-    if (time_address != 0) {
-        bool is_real = command & NUMBER_REAL_CLOCK;
-        int64_t result = linux_sleep(is_real ? 0 : 1, kind == NUMBER_WAIT_UNTIL, time_address, 0);
-        return result == 0 ? LINUX_TIME_IS_UP : result;
-    }
-    while (!tasks_is_interrupted()) {
-        timer_rest();
-    }
-    return LINUX_INTERRUPTED;
 }
 
 // Which numbers are ready. Returns how many, or what is wrong.

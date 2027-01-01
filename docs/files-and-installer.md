@@ -48,7 +48,9 @@ be moved off it.
   (CSM) on newer PCs. For UEFI, install again (see [uefi.md](uefi.md)).
 - Installing always erases the disk. To move to a newer Folf-OS, use `update`
   instead (see [updates.md](updates.md)).
-- All files are dated 1 January 1980.
+- Files have the date of their last change, from the clock of the PC, in steps of two
+  seconds. `ls` shows it. Files from before version 1.9 say 1 January 1980. The last time
+  that a file was read isn't kept.
 
 ## Long names
 

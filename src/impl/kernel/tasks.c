@@ -36,6 +36,7 @@ struct Processor {
     struct Task* current; // NULL until it is ready
     struct Task idle;
     int ticks_left;
+    volatile bool is_waking; // it rests, but was told that there is something to do
 };
 static struct Processor processors[MAX_PROCESSORS];
 static uint8_t first_idle_stack[2 * PAGE] __attribute__((aligned(16)));
@@ -49,7 +50,7 @@ struct Task* tasks_current() {
 }
 
 struct Location* location_current() {
-    return &tasks_current()->folder;
+    return &tasks_program(tasks_current())->folder;
 }
 
 struct Task* tasks_get(int number) {
@@ -134,12 +135,24 @@ void tasks_rest() {
     run_next();
 }
 
+void tasks_wake(struct Task* task) {
+    task->rest_end = 0;
+    for (int i = 0; i < processors_count(); i++) {
+        if (processors[i].current == &processors[i].idle && !processors[i].is_waking) {
+            processors[i].is_waking = true; // the next task gets another one
+            processors_wake(i);
+            return;
+        }
+    }
+}
+
 // Rest until there is something to run. This has its own stack, because another
 // processor may continue the task that ran here before.
 __attribute__((noreturn))
 static void idle() {
     while (1) {
         bool is_needed = false;
+        processors[processors_current()].is_waking = false;
 
         // look without the lock first, to not bother the others
         for (int i = 0; i < MAX_TASKS; i++) {
@@ -286,8 +299,15 @@ void tasks_start(struct Task* task, void (*run)()) {
     // Ctrl+C may have come just before this one was there (see tasks_interrupt_group).
     // It is meant for the whole group, so this one must get it too. Linux programs block
     // it while they make a copy, so it may still be waiting.
-    if (task->parent != NULL) {
-        task->signals_waiting = task->parent->signals_waiting & SIGNAL_BIT(SIGNAL_INTERRUPT);
+    if (task->program != NULL) {
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (task->program->is_stop_wanted) {
+            task->is_stop_wanted = true;
+        }
+    } else if (task->parent != NULL) {
+        uint64_t waiting = task->parent->signals_waiting | task->parent->signals_for_any;
+
+        task->signals_waiting = waiting & SIGNAL_BIT(SIGNAL_INTERRUPT);
         if (task->parent->is_stop_wanted) {
             task->is_stop_wanted = true;
         }
@@ -295,7 +315,7 @@ void tasks_start(struct Task* task, void (*run)()) {
 }
 
 static bool is_running_here(const struct Task* task) {
-    return task->console == console_current() && task->state != TASK_FREE && task->state != TASK_ENDED;
+    return task->program == NULL && task->console == console_current() && task->state != TASK_FREE && task->state != TASK_ENDED;
 }
 
 // Who gets the keys after a task has ended: the rest of its group, then the program
@@ -319,7 +339,9 @@ void tasks_end() {
     if (tasks_foreground() == tasks_current()) {
         tasks_set_foreground(find_next_foreground(tasks_current()));
     }
-    tasks_current()->state = TASK_ENDED;
+    // Nobody waits for a thread. Others can only use its place once they have the lock,
+    // and by then this processor runs something else.
+    tasks_current()->state = tasks_current()->program != NULL ? TASK_FREE : TASK_ENDED;
     run_next(); // nothing ever switches back
     __builtin_unreachable();
 }
@@ -329,7 +351,7 @@ void tasks_free(struct Task* task) {
 }
 
 void tasks_set_foreground(struct Task* task) {
-    console_current()->foreground = task;
+    console_current()->foreground = tasks_program(task);
 }
 
 struct Task* tasks_foreground() {
@@ -337,6 +359,8 @@ struct Task* tasks_foreground() {
 }
 
 bool tasks_is_same_group(const struct Task* a, const struct Task* b) {
+    a = tasks_program(a);
+    b = tasks_program(b);
     return a == b || (a->group != 0 && a->group == b->group && a->console == b->console);
 }
 
@@ -346,12 +370,13 @@ bool tasks_is_foreground() {
 
 bool tasks_is_interrupted() {
     struct Task* task = tasks_current();
+    struct Task* program = tasks_program(task);
 
-    if (task->alarm_at != 0 && timer_ms() >= task->alarm_at) {
-        task->alarm_at = task->alarm_every != 0 ? timer_ms() + task->alarm_every : 0;
-        tasks_interrupt(task, SIGNAL_ALARM);
+    if (program->alarm_at != 0 && timer_ms() >= program->alarm_at) {
+        program->alarm_at = program->alarm_every != 0 ? timer_ms() + program->alarm_every : 0;
+        tasks_interrupt(program, SIGNAL_ALARM);
     }
-    return task->is_stop_wanted || (task->signals_waiting & ~task->signals_blocked) != 0;
+    return task->is_stop_wanted || ((task->signals_waiting | program->signals_for_any) & ~task->signals_blocked) != 0;
 }
 
 const struct Task* tasks_first(const struct Task* task) {
@@ -370,25 +395,57 @@ int tasks_count_free() {
     return count;
 }
 
-void tasks_interrupt(struct Task* task, int signal) {
+static bool is_thread_of(const struct Task* task, const struct Task* program) {
+    return task->state != TASK_FREE && task->program == program;
+}
+
+void tasks_stop_threads(struct Task* program) {
+    __atomic_thread_fence(__ATOMIC_SEQ_CST); // see tasks_start
+    for (int i = 1; i < MAX_TASKS; i++) {
+        if (is_thread_of(&tasks[i], program)) {
+            tasks[i].is_stop_wanted = true;
+        }
+    }
+}
+
+// Send a signal to a program. thread is the one that gets it if it is caught, or NULL if
+// all of them block it.
+static void interrupt(struct Task* program, struct Task* thread, int signal) {
     uint64_t bit = SIGNAL_BIT(signal);
 
     if (signal != SIGNAL_KILL) {
-        if (task->signals_ignored & bit) {
+        if (program->signals_ignored & bit) {
             return;
         }
-        if ((task->signals_caught | task->signals_blocked) & bit) {
-            __atomic_or_fetch(&task->signals_waiting, bit, __ATOMIC_SEQ_CST);
+        if ((program->signals_caught & bit) || thread == NULL || (thread->signals_blocked & bit)) {
+            __atomic_or_fetch(thread != NULL ? &thread->signals_waiting : &program->signals_for_any, bit, __ATOMIC_SEQ_CST);
             return;
         }
         if (HARMLESS_SIGNALS & bit) {
             return;
         }
     }
-    if (!task->is_stop_wanted) {
-        task->signal = signal;
+    if (!program->is_stop_wanted && !program->is_ending) {
+        program->signal = signal;
     }
-    task->is_stop_wanted = true;
+    program->is_stop_wanted = true;
+    tasks_stop_threads(program);
+}
+
+void tasks_interrupt(struct Task* task, int signal) {
+    struct Task* program = tasks_program(task);
+    struct Task* thread = program->signals_blocked & SIGNAL_BIT(signal) ? NULL : program;
+
+    for (int i = 1; i < MAX_TASKS && thread == NULL; i++) {
+        if (is_thread_of(&tasks[i], program) && !(tasks[i].signals_blocked & SIGNAL_BIT(signal))) {
+            thread = &tasks[i];
+        }
+    }
+    interrupt(program, thread, signal);
+}
+
+void tasks_interrupt_thread(struct Task* task, int signal) {
+    interrupt(tasks_program(task), task, signal);
 }
 
 void tasks_interrupt_group(const struct Task* task, int signal) {
@@ -397,7 +454,7 @@ void tasks_interrupt_group(const struct Task* task, int signal) {
     for (int i = 0; i < 2 * MAX_TASKS; i++) {
         struct Task* other = &tasks[i % MAX_TASKS];
 
-        if (i % MAX_TASKS != 0 && other->state != TASK_FREE && other->state != TASK_ENDED && tasks_is_same_group(other, task)) {
+        if (i % MAX_TASKS != 0 && other->program == NULL && other->state != TASK_FREE && other->state != TASK_ENDED && tasks_is_same_group(other, task)) {
             tasks_interrupt(other, signal);
         }
     }

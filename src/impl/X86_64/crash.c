@@ -15,6 +15,7 @@
 #include "program.h"
 #include "speaker.h"
 #include "text_screen.h"
+#include "user_memory.h"
 #include "vga.h"
 
 #include <stdbool.h>
@@ -164,12 +165,21 @@ static void print_bad_address(const struct CpuState* state, uint64_t address) {
     print_str(address < 4096 ? " (a NULL pointer?)\n" : state->error_code & 1 ? " (protected)\n" : " (nothing there)\n");
 }
 
-// Stop a program, but keep everything else running.
-__attribute__((noreturn))
+// Stop a program, but keep everything else running. This only comes back if nothing was
+// wrong.
 static void stop_program(const struct CpuState* state, const char* name, uint64_t address) {
+    struct Task* program = tasks_program(tasks_current());
+
     interrupts_enable();
     kernel_lock();
-    tasks_current()->signal = 11; // as on Linux
+    if (state->exception == EXCEPTION_PAGE_FAULT && program->num_threads > 0 && user_memory_is_fine(address, state->error_code)) {
+        kernel_unlock();
+        return;
+    }
+    if (program->is_ending) {
+        program_stop(); // another thread was first
+    }
+    program->signal = 11; // as on Linux
     if (!tasks_is_foreground()) {
         input_make_room();
     }
@@ -189,7 +199,16 @@ static void stop_program(const struct CpuState* state, const char* name, uint64_
     program_crashed();
 }
 
-__attribute__((noreturn))
+// Another thread can remove memory while a call uses it. That is a mistake of the program,
+// so it ends, but the call must finish first.
+static bool is_lost_memory(const struct CpuState* state, uint64_t address) {
+    if (state->exception != EXCEPTION_PAGE_FAULT || is_from_program(state->cs) || !user_memory_replace_lost(address)) {
+        return false;
+    }
+    tasks_interrupt(tasks_current(), SIGNAL_KILL);
+    return true;
+}
+
 void crash_from_exception(const struct CpuState* state) {
     const char* name = state->exception < NUM_EXCEPTIONS ? exception_names[state->exception] : NULL;
     uint64_t address;
@@ -200,6 +219,10 @@ void crash_from_exception(const struct CpuState* state) {
         || state->exception == EXCEPTION_MACHINE_CHECK;
     if (is_from_program(state->cs) && !is_hardware) {
         stop_program(state, name, address);
+        return;
+    }
+    if (is_lost_memory(state, address)) {
+        return;
     }
 
     // With no stack left, the CPU can't report the page fault, so it reports a

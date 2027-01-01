@@ -36,6 +36,9 @@ uint64_t user_memory_copy();
 // switch back to it later. 0 is no memory at all.
 uint64_t user_memory_switch(uint64_t memory);
 
+// The number of the memory in use, for another thread of the same program.
+uint64_t user_memory_current();
+
 // Add one page, filled with zeros. If it exists already, it only gains the
 // permissions. Returns where the kernel can write to it, or NULL if there is
 // no memory left.
@@ -57,12 +60,21 @@ uint64_t user_memory_find_free(uint64_t start, uint64_t end, uint64_t size);
 // Free everything in a place.
 void user_memory_remove(uint64_t start, uint64_t end);
 
-// The CPU remembers pages, so tell it to look again.
+// The CPU remembers pages, so tell it to look again. That includes other processors which
+// run threads of this program.
 void user_memory_changed();
 
 // Can the program use all of this memory? Always check this before using an
 // address that came from a program.
 bool user_memory_check(uint64_t address, uint64_t size, bool can_write);
+
+// A thread of the current program got a page fault. Is the page fine now, because another
+// thread has just changed it? Then it can try again.
+bool user_memory_is_fine(uint64_t address, uint64_t error_code);
+
+// The kernel itself got one: another thread removed memory that a call was using. Put
+// something there, so that the call can finish. False if that isn't what happened.
+bool user_memory_replace_lost(uint64_t address);
 
 // Copy text from a program. False if it can't be read or doesn't fit.
 bool user_memory_copy_text(uint64_t address, char* text, size_t size);

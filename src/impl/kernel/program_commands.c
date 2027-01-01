@@ -13,7 +13,7 @@ static struct Task* find_task(const char* number) {
     for (int i = 0; i < 2 && number[i] >= '0' && number[i] <= '9'; i++) {
         value = value * 10 + (number[i] - '0');
         if (number[i + 1] == '\0' && value >= 1 && value < MAX_TASKS && tasks_get(value)->state != TASK_FREE
-            && !tasks_get(value)->is_system) {
+            && !tasks_get(value)->is_system && tasks_get(value)->program == NULL) {
             return tasks_get(value);
         }
     }
@@ -24,21 +24,41 @@ static struct Task* find_task(const char* number) {
     return NULL;
 }
 
+// A thread of this program that runs now, or NULL.
+static const struct Task* find_running(const struct Task* program) {
+    for (int i = 1; i < MAX_TASKS; i++) {
+        if (tasks_get(i)->state == TASK_RUNNING && tasks_program(tasks_get(i)) == program) {
+            return tasks_get(i);
+        }
+    }
+
+    return NULL;
+}
+
 void command_tasks(char* unused1, char* unused2) {
     (void) unused1;
     (void) unused2;
     int count = 0;
 
     for (int i = 1; i < MAX_TASKS; i++) {
-        if (tasks_get(i)->state != TASK_FREE && !tasks_get(i)->is_system) {
+        const struct Task* task = tasks_get(i);
+
+        if (task->state != TASK_FREE && !task->is_system && task->program == NULL) {
+            const struct Task* running = find_running(task);
+
             print_number(i);
             print_str("  ");
-            print_str(tasks_get(i)->name);
-            if (tasks_get(i)->state == TASK_RUNNING) {
+            print_str(task->name);
+            if (running != NULL) {
                 print_str("  running on processor ");
-                print_number(tasks_get(i)->processor + 1);
+                print_number(running->processor + 1);
             } else {
                 print_str("  waiting");
+            }
+            if (task->num_threads > 0) {
+                print_str(", ");
+                print_number(task->num_threads + 1);
+                print_str(" threads");
             }
             print_newline();
             count++;

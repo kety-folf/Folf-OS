@@ -18,7 +18,7 @@
 #define ATTRIBUTE_ARCHIVE 0x20
 #define ATTRIBUTE_LONG_NAME 0x0F
 
-#define DATE_1980_01_01 0x0021
+#define DATE_1980_01_01 0x00210000
 
 #define LETTERS_PER_PIECE 13 // of a long name
 #define MAX_SHORT_NAME_TRIES 1000
@@ -399,6 +399,7 @@ enum FatResult fat_next_entry(struct FatVolume* volume, uint32_t folder, uint32_
         entry->is_read_only = attributes & ATTRIBUTE_READ_ONLY;
         entry->size = entry->is_folder ? 0 : get32(data + 28);
         entry->cluster = get16(data + 26);
+        entry->changed = get32(data + 22);
         if (volume->is_fat32) {
             entry->cluster |= (uint32_t) (get16(data + 20) & 0x0FFF) << 16;
         }
@@ -730,14 +731,32 @@ static enum FatResult grow_folder(struct FatVolume* volume, uint32_t folder) {
     return FAT_DAMAGED;
 }
 
+static uint32_t (*get_date)() = NULL;
+
+void fat_use_clock(uint32_t (*function)()) {
+    get_date = function;
+}
+
+uint32_t fat_date_now() {
+    return get_date != NULL ? get_date() : DATE_1980_01_01;
+}
+
+static void set_changed(uint8_t* data, uint32_t date) {
+    set16(data + 22, date & 0xFFFF);
+    set16(data + 24, date >> 16);
+}
+
 static void fill_entry(uint8_t* data, const uint8_t name[11], uint8_t attributes, uint32_t cluster, uint32_t size) {
+    uint32_t date = fat_date_now();
+
     memset(data, 0, ENTRY_SIZE);
     memcpy(data, name, 11);
     data[11] = attributes;
-    set16(data + 16, DATE_1980_01_01); // created
-    set16(data + 18, DATE_1980_01_01); // last opened
+    set16(data + 14, date & 0xFFFF); // created
+    set16(data + 16, date >> 16);
+    set16(data + 18, date >> 16); // last opened, which isn't kept up to date
     set16(data + 20, cluster >> 16);
-    set16(data + 24, DATE_1980_01_01); // changed
+    set_changed(data, date);
     set16(data + 26, cluster & 0xFFFF);
     set32(data + 28, size);
 }
@@ -811,8 +830,9 @@ static enum FatResult find_room(struct FatVolume* volume, uint32_t folder, uint3
     return FAT_FULL;
 }
 
-// Add a name to its folder. If added isn't NULL, it becomes the new entry.
-static enum FatResult add_entry(struct FatVolume* volume, const struct NewName* name, uint8_t attributes, uint32_t cluster, uint32_t size, struct FatEntry* added) {
+// Add a name to its folder, with a date, or 0 for now. If added isn't NULL, it becomes the
+// new entry.
+static enum FatResult add_entry(struct FatVolume* volume, const struct NewName* name, uint8_t attributes, uint32_t cluster, uint32_t size, uint32_t changed, struct FatEntry* added) {
     uint32_t first;
     enum FatResult result = find_room(volume, name->folder, name->num_entries, &first);
 
@@ -834,6 +854,9 @@ static enum FatResult add_entry(struct FatVolume* volume, const struct NewName* 
             fill_piece(data, name, last - index);
         } else {
             fill_entry(data, name->short_name, attributes, cluster, size);
+            if (changed != 0) {
+                set_changed(data, changed);
+            }
         }
 
         // save a whole sector at once
@@ -859,6 +882,7 @@ static enum FatResult add_entry(struct FatVolume* volume, const struct NewName* 
         added->is_folder = attributes & ATTRIBUTE_FOLDER;
         added->size = size;
         added->cluster = cluster;
+        added->changed = changed;
         added->folder = name->folder;
         added->first_index = first;
         added->last_index = last;
@@ -888,7 +912,7 @@ enum FatResult fat_make_folder(struct FatVolume* volume, const char* path) {
     if (!clear_cluster(volume, cluster) || !write_data(volume, cluster_sector(volume, cluster), data)) {
         result = FAT_DEVICE_ERROR;
     } else {
-        result = add_entry(volume, &name, ATTRIBUTE_FOLDER, cluster, 0, NULL);
+        result = add_entry(volume, &name, ATTRIBUTE_FOLDER, cluster, 0, 0, NULL);
     }
 
     if (result != FAT_OK) {
@@ -967,6 +991,20 @@ enum FatResult fat_set_read_only(struct FatVolume* volume, const struct FatEntry
         data[11] &= ~ATTRIBUTE_READ_ONLY;
     }
     result = save_entry(volume);
+    return result == FAT_OK ? flush(volume) : result;
+}
+
+enum FatResult fat_set_date(struct FatVolume* volume, const struct FatEntry* entry, uint32_t date) {
+    uint8_t* data;
+
+    if (entry->is_folder && entry->cluster == 0) {
+        return FAT_OK; // the root folder has none
+    }
+    enum FatResult result = load_entry(volume, entry->folder, entry->last_index, &data);
+    if (result == FAT_OK) {
+        set_changed(data, date);
+        result = save_entry(volume);
+    }
     return result == FAT_OK ? flush(volume) : result;
 }
 
@@ -1065,7 +1103,7 @@ enum FatResult fat_finish(struct FatFile* file, const char* path) {
         result = flush(file->volume);
     }
     if (result == FAT_OK) {
-        result = add_entry(file->volume, &name, ATTRIBUTE_ARCHIVE, file->first_cluster, file->size, NULL);
+        result = add_entry(file->volume, &name, ATTRIBUTE_ARCHIVE, file->first_cluster, file->size, 0, NULL);
     }
 
     return result == FAT_OK ? flush(file->volume) : result;
@@ -1252,6 +1290,7 @@ enum FatResult fat_save_file(struct FatVolume* volume, struct FatEntry* entry, u
     }
     if (result == FAT_OK) {
         set_place(data, cluster, size);
+        set_changed(data, entry->changed);
         data[11] |= ATTRIBUTE_ARCHIVE;
         result = save_entry(volume);
     }
@@ -1276,11 +1315,13 @@ enum FatResult fat_rename(struct FatVolume* volume, struct FatEntry* entry, cons
         result = load_entry(volume, replaced->folder, replaced->last_index, &data);
         if (result == FAT_OK) {
             set_place(data, entry->cluster, entry->size);
+            set_changed(data, entry->changed);
             result = save_entry(volume);
         }
         renamed = *replaced;
         renamed.cluster = entry->cluster;
         renamed.size = entry->size;
+        renamed.changed = entry->changed;
     } else {
         struct NewName name;
 
@@ -1289,7 +1330,7 @@ enum FatResult fat_rename(struct FatVolume* volume, struct FatEntry* entry, cons
             result = FAT_NOT_ALLOWED; // it also contains where its parent is
         }
         if (result == FAT_OK) {
-            result = add_entry(volume, &name, entry->is_folder ? ATTRIBUTE_FOLDER : ATTRIBUTE_ARCHIVE, entry->cluster, entry->size, &renamed);
+            result = add_entry(volume, &name, entry->is_folder ? ATTRIBUTE_FOLDER : ATTRIBUTE_ARCHIVE, entry->cluster, entry->size, entry->changed, &renamed);
         }
     }
     if (result == FAT_OK) {

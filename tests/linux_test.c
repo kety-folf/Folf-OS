@@ -2,6 +2,7 @@
 //
 // It does the same random things with our code and with the real Linux, and checks
 // that every answer is the same.
+#include "file_date.h"
 #include "fat.h"
 #include "folder_call.h"
 #include "clock.h"
@@ -111,6 +112,9 @@ uint64_t timer_ms() { return now; }
 enum NetResult dhcp_get_address(const uint8_t mac[6]) { (void) mac; return NET_NO_ADDRESS; }
 enum NetResult dns_find(const char* name, uint32_t* address) { (void) name; (void) address; return NET_BAD_NAME; }
 void timer_rest() { now++; }
+static uint64_t clock_seconds = 1798854900;
+uint64_t clock_ms() { return clock_seconds * 1000; }
+const uint8_t* built_in_certificates(uint32_t* size) { *size = 12; return (const uint8_t*) "certificates"; }
 int64_t linux_get_priority(uint64_t a) { return a; }
 int64_t linux_get_user() { return 1000; }
 
@@ -142,7 +146,12 @@ int64_t linux_set_timer(int a, uint64_t b, uint64_t c) { return a + b + c; }
 int64_t linux_get_timer(int a, uint64_t b) { return a + b; }
 int64_t linux_end_signal(struct CpuState* state) { return state->rax; }
 void linux_run_signals(struct CpuState* state, int64_t call) { (void) state; (void) call; }
-int64_t linux_fork(uint64_t a, uint64_t b, uint64_t c, uint64_t d) { return a + b + c + d; }
+int64_t linux_fork(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) { return a + b + c + d + e; }
+void linux_exit_thread(int code) { exit(code); }
+int64_t linux_set_number_address(uint64_t a) { return a; }
+int64_t linux_get_processors(int64_t a, uint64_t b, uint64_t c) { return a + b + c; }
+int64_t linux_use_number(uint64_t a, int b, uint32_t c, uint64_t d, uint64_t e, uint32_t f) { return a + b + c + d + e + f; }
+int64_t linux_send_thread_signal(int64_t a, int64_t b, uint64_t c) { return a + b + c; }
 int64_t linux_replace(uint64_t a, uint64_t b, uint64_t c) { return a + b + c; }
 int64_t linux_wait_child(int64_t a, uint64_t b, int c, uint64_t d) { return a + b + c + d; }
 int64_t linux_get_group(int64_t a) { return a; }
@@ -176,11 +185,13 @@ static void new_disk() {
     memset(&task, 0, sizeof(task));
     task.folder = (struct Location) { .drive = &drive, .path = "/" };
     task.linux_program = calloc(1, sizeof(struct LinuxProgram));
+    task.linux_thread = calloc(1, sizeof(struct LinuxThread));
 }
 
 static void end_program() {
     linux_close_all(task.linux_program);
     free(task.linux_program);
+    free(task.linux_thread);
     CHECK(memory_count_now == 0);
 }
 
@@ -611,14 +622,6 @@ static void test_waiting() {
     }
     CHECK(info[3].st_ino == info[4].st_ino);
 
-    // waiting for a number, without threads
-    uint32_t numbers[2] = { 5, 0 };
-    CHECK(run(202, ADDRESS(numbers), 1, 10, 0) == 0 && run(202, ADDRESS(numbers), 0x81, 10, 0) == 0);
-    CHECK(run(202, ADDRESS(numbers), 0x80, 6, 0) == -11 && run(202, ADDRESS(numbers), 0x189, 6, 0) == -11);
-    CHECK(run(202, ADDRESS(numbers) + 2, 0, 5, 0) == -22 && run(202, 8, 0, 5, 0) == -14 && run(202, ADDRESS(numbers), 77, 5, 0) == -38);
-    task.is_stop_wanted = true;
-    CHECK(run(202, ADDRESS(numbers), 0, 5, 0) == -4);
-    task.is_stop_wanted = false;
     CHECK(run(7, 1, 1, 0, 0) == -14 && run(7, ADDRESS(ours), 1000, 0, 0) == -22 && run(7, 0, UINT64_MAX / 8 + 2, 0, 0) == -22);
     end_program();
 }
@@ -1295,6 +1298,108 @@ static void test_power_cuts() {
     }
 }
 
+// The certificates, which aren't on the disk until the user makes that file
+static void test_certificates() {
+    const char* names[] = { "/etc/ssl/certs/ca-certificates.crt", "/usr/lib/ssl/cert.pem", "/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt" };
+    char data[20];
+    struct stat info;
+
+    new_disk();
+    snprintf(step, sizeof(step), "certificates");
+    for (int i = 0; i < 4; i++) {
+        int64_t file = OURS(2, ADDRESS(names[i]), 0);
+        CHECK(file >= 0 && OURS(0, file, ADDRESS(data), 20) == 12 && memcmp(data, "certificates", 12) == 0 && OURS(0, file, ADDRESS(data), 20) == 0);
+        CHECK(OURS(17, file, ADDRESS(data), 20, 5) == 7 && OURS(8, file, 0, 2) == 12 && OURS(1, file, ADDRESS(data), 1) == -9 && OURS(3, file) == 0);
+        CHECK(OURS(4, ADDRESS(names[i]), ADDRESS(&info)) == 0 && info.st_size == 12 && S_ISREG(info.st_mode));
+        CHECK(OURS(21, ADDRESS(names[i]), 4) == 0 && OURS(21, ADDRESS(names[i]), 2) == -2 && OURS(2, ADDRESS(names[i]), 1) == -2);
+    }
+    CHECK(OURS(2, ADDRESS("/etc/ssl/certs/ca-certificates.crt2"), 0) == -2 && OURS(21, ADDRESS("/etc/other"), 4) == -2);
+    CHECK(OURS(83, ADDRESS("/etc"), 0755) == 0 && OURS(83, ADDRESS("/etc/ssl"), 0755) == 0);
+    int64_t file = OURS(2, ADDRESS(names[2]), 0102, 0644);
+    CHECK(file >= 0 && OURS(1, file, ADDRESS("own"), 3) == 3 && OURS(3, file) == 0);
+    file = OURS(2, ADDRESS(names[2]), 0);
+    CHECK(file >= 0 && OURS(0, file, ADDRESS(data), 20) == 3 && memcmp(data, "own", 3) == 0);
+    end_program();
+}
+
+static int64_t date_of(const char* name) {
+    struct stat info;
+    CHECK(OURS(4, ADDRESS(name), ADDRESS(&info)) == 0 && info.st_mtim.tv_nsec == 0);
+    return info.st_mtim.tv_sec;
+}
+
+static void test_file_dates() {
+    const int64_t start = 1798854900;
+    struct timespec times[2] = { { 5, 5 }, { start + 501, 7 } };
+    struct stat info;
+    char data[4];
+
+    new_disk();
+    fat_use_clock(file_date_now);
+    clock_seconds = start;
+    snprintf(step, sizeof(step), "dates of files");
+    CHECK(OURS(83, ADDRESS("/d"), 0755) == 0 && date_of("/d") == start);
+    int64_t file = OURS(2, ADDRESS("/a"), 0102, 0644);
+    CHECK(file >= 0 && date_of("/a") == start);
+
+    // writing gives a new date, also with the same size, and reading doesn't
+    clock_seconds = start + 10;
+    CHECK(OURS(1, file, ADDRESS("abc"), 3) == 3 && date_of("/a") == start + 10);
+    CHECK(OURS(5, file, ADDRESS(&info)) == 0 && info.st_mtim.tv_sec == start + 10);
+    clock_seconds = start + 20;
+    CHECK(OURS(17, file, ADDRESS(data), 3, 0) == 3 && OURS(3, file) == 0 && date_of("/a") == start + 10);
+    file = OURS(2, ADDRESS("/a"), 2);
+    CHECK(OURS(3, file) == 0 && date_of("/a") == start + 10);
+    file = OURS(2, ADDRESS("/a"), 2);
+    CHECK(OURS(1, file, ADDRESS("xyz"), 3) == 3 && OURS(3, file) == 0 && date_of("/a") == start + 20);
+    clock_seconds = start + 30;
+    CHECK(OURS(76, ADDRESS("/a"), 2) == 0 && date_of("/a") == start + 30);
+
+    // another name or folder changes nothing, also while it is open
+    clock_seconds = start + 41;
+    CHECK(OURS(82, ADDRESS("/a"), ADDRESS("/A longer name")) == 0 && date_of("/A longer name") == start + 30);
+    file = OURS(2, ADDRESS("/A longer name"), 2);
+    CHECK(OURS(1, file, ADDRESS("1"), 1) == 1 && OURS(82, ADDRESS("/A longer name"), ADDRESS("/d/b")) == 0);
+    CHECK(OURS(3, file) == 0 && date_of("/d/b") == start + 40);
+
+    // dates that a program chooses
+    CHECK(OURS(280, -100, ADDRESS("/d/b"), ADDRESS(times), 0) == 0 && date_of("/d/b") == start + 500);
+    file = OURS(2, ADDRESS("/d/b"), 2);
+    CHECK(OURS(1, file, ADDRESS("2"), 1) == 1);
+    times[1].tv_sec = start - 100000;
+    CHECK(OURS(280, file, 0, ADDRESS(times), 0) == 0 && OURS(3, file) == 0 && date_of("/d/b") == start - 100000);
+    times[1].tv_nsec = UTIME_OMIT;
+    CHECK(OURS(280, -100, ADDRESS("/d/b"), ADDRESS(times), 0) == 0 && date_of("/d/b") == start - 100000);
+    times[1].tv_nsec = UTIME_NOW;
+    CHECK(OURS(280, -100, ADDRESS("/d/b"), ADDRESS(times), 0) == 0 && date_of("/d/b") == start + 40);
+    clock_seconds = start + 60;
+    CHECK(OURS(280, -100, ADDRESS("/d"), 0, 0) == 0 && date_of("/d") == start + 60 && date_of("/d/b") == start + 40);
+    times[1] = (struct timespec) { -5, 0 };
+    CHECK(OURS(280, -100, ADDRESS("/d/b"), ADDRESS(times), 0) == 0 && date_of("/d/b") == 315532800);
+    times[1].tv_nsec = 1000000000;
+    CHECK(OURS(280, -100, ADDRESS("/d/b"), ADDRESS(times), 0) == -22 && OURS(280, -100, ADDRESS("/d/b"), 8, 0) == -14);
+    CHECK(OURS(280, -100, ADDRESS("/none"), 0, 0) == -2 && OURS(280, -100, ADDRESS("/"), 0, 0) == 0);
+    fat_use_clock(NULL);
+    end_program();
+
+    // every date fits, and comes back the same except for odd seconds
+    for (uint64_t seconds = 315532800; seconds < 4354819200; seconds += 40003) {
+        struct tm real;
+        struct ClockDate ours;
+        time_t time = seconds;
+        gmtime_r(&time, &real);
+        clock_to_date(seconds, &ours);
+        CHECK(ours.year == (uint32_t) real.tm_year + 1900 && ours.month == (uint32_t) real.tm_mon + 1 && ours.day == (uint32_t) real.tm_mday);
+        CHECK(ours.hour == (uint32_t) real.tm_hour && ours.minute == (uint32_t) real.tm_min && ours.second == (uint32_t) real.tm_sec && ours.week_day == (uint32_t) real.tm_wday);
+        CHECK(file_date_to_seconds(file_date_from_seconds(seconds)) == seconds / 2 * 2);
+    }
+    CHECK(file_date_to_seconds(0) == 315532800 && file_date_to_seconds(0xFFFFFFFF) == 315532800);
+    CHECK(file_date_from_seconds(0) == 0x00210000 && file_date_from_seconds(UINT64_MAX / 2000) == file_date_from_seconds(4354819199));
+    char text[CLOCK_TEXT_SIZE];
+    clock_to_short_text(start, text);
+    CHECK(strcmp(text, " 2 Jan 2027  01:55") == 0);
+}
+
 static void test_dates() {
     srand(1);
     for (int i = 0; i < 100000; i++) {
@@ -1321,6 +1426,8 @@ int main() {
     test_full();
     test_power_cuts();
     test_dates();
+    test_certificates();
+    test_file_dates();
 
     char command[64];
     snprintf(command, sizeof(command), "rm -r %s", folder);

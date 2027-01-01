@@ -466,20 +466,29 @@ static int64_t read_message(uint64_t address, struct Message* message, bool is_r
     return 0;
 }
 
-// Nothing in the program's memory can change while it is in this file, except by
-// what is received. So look at each item before using the one in front of it.
+// Another thread can change the list at any time, so each item is copied and then checked
+// again, right before it is used.
+static bool get_item(const struct Message* message, uint64_t i, bool is_receiving, struct ListItem* item) {
+    memcpy(item, (const struct ListItem*) message->list + i, sizeof(*item));
+    return user_memory_check(item->address, item->size, is_receiving);
+}
+
 static int64_t send_parts(uint64_t number, struct Socket* socket, const struct Message* message, int flags) {
-    const struct ListItem* items = (const struct ListItem*) message->list;
     int64_t total = 0;
 
     for (uint64_t i = 0; i < message->count; i++) {
-        int64_t result = items[i].size == 0 ? 0 : send(number, socket, (const void*) items[i].address, items[i].size, NULL, flags);
+        struct ListItem item;
+
+        if (!get_item(message, i, false, &item)) {
+            return total > 0 ? total : LINUX_BAD_ADDRESS;
+        }
+        int64_t result = item.size == 0 ? 0 : send(number, socket, (const void*) item.address, item.size, NULL, flags);
 
         if (result < 0) {
             return total > 0 ? total : result;
         }
         total += result;
-        if ((uint64_t) result < items[i].size) {
+        if ((uint64_t) result < item.size) {
             break;
         }
     }
@@ -489,17 +498,21 @@ static int64_t send_parts(uint64_t number, struct Socket* socket, const struct M
 
 // A packet must be sent as a whole.
 static int64_t send_packet(uint64_t number, struct Socket* socket, const struct Message* message, int flags) {
-    const struct ListItem* items = (const struct ListItem*) message->list;
     uint8_t data[UDP_MAX_DATA];
     uint64_t size = 0;
     struct SocketAddress to;
 
     for (uint64_t i = 0; i < message->count; i++) {
-        if (items[i].size > sizeof(data) - size) {
+        struct ListItem item;
+
+        if (!get_item(message, i, false, &item)) {
+            return LINUX_BAD_ADDRESS;
+        }
+        if (item.size > sizeof(data) - size) {
             return LINUX_TOO_LONG_MESSAGE;
         }
-        memcpy(data + size, (const void*) items[i].address, items[i].size);
-        size += items[i].size;
+        memcpy(data + size, (const void*) item.address, item.size);
+        size += item.size;
     }
     if (message->address != 0) {
         int64_t problem = read_address(message->address, message->address_size, socket_kind(socket), &to);
@@ -555,10 +568,9 @@ static int64_t receive_parts(uint64_t number, struct Socket* socket, const struc
     bool is_cut;
 
     for (uint64_t i = 0; i < message->count; i++) {
-        struct ListItem item = ((const struct ListItem*) message->list)[i];
+        struct ListItem item;
 
-        // what it receives could have changed the list
-        if (!user_memory_check(item.address, item.size, true)) {
+        if (!get_item(message, i, true, &item)) {
             return total > 0 ? total : LINUX_BAD_ADDRESS;
         }
         if (item.size == 0) {
@@ -590,7 +602,8 @@ static int64_t receive_packet(uint64_t number, struct Socket* socket, const stru
 
     int64_t result = receive(number, socket, data, room, from, flags, is_cut);
     for (uint64_t i = 0; result > 0 && i < message->count && used < room && used < (uint64_t) result; i++) {
-        struct ListItem item = ((const struct ListItem*) message->list)[i];
+        struct ListItem item;
+        memcpy(&item, (const struct ListItem*) message->list + i, sizeof(item));
         uint64_t left = ((uint64_t) result < room ? (uint64_t) result : room) - used;
         uint64_t length = item.size < left ? item.size : left;
 
