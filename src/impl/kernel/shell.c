@@ -5,6 +5,7 @@
 #include "drives.h"
 #include "debug_commands.h"
 #include "desktop.h"
+#include "gui.h"
 #include "input.h"
 #include "keyboard.h"
 #include "net_user.h"
@@ -24,7 +25,6 @@
 #include "timer.h"
 
 #define LINE_SIZE 256
-#define DESKTOP_WAIT 1500 // ms to choose the command line instead
 
 static void print_error(const char* name, const char* message) {
     // always on the screen, even if the rest goes to a file
@@ -437,8 +437,7 @@ static void shut_down() {
     power_reboot();
 }
 
-// What to do once no windows are left.
-static void leave(enum DesktopEnd end) {
+void shell_leave(enum DesktopEnd end) {
     if (end == DESKTOP_SIGN_OUT) {
         // or they would keep this person's permissions
         program_stop_all();
@@ -457,7 +456,7 @@ static void leave_from_here(enum DesktopEnd end) {
         desktop_end(end);
         console_current()->is_closing = true;
     } else {
-        leave(end);
+        shell_leave(end);
     }
 }
 
@@ -474,7 +473,7 @@ static void command_desktop(char* unused1, char* unused2) {
     if (problem != NULL) {
         print_error("Can't start the desktop", problem);
     } else {
-        leave(end);
+        shell_leave(end);
     }
 }
 
@@ -866,18 +865,13 @@ static void go_home(struct Drive* drive) {
 // The desktop opens by itself, but not everyone can use it: some computers show
 // nothing in graphics mode. What is typed now isn't lost.
 static void offer_desktop() {
-    uint64_t start = timer_ms();
-
     print_str("Starting the desktop. To stay here, press any key now.\n");
-    while (timer_ms() - start < DESKTOP_WAIT) {
-        if (keyboard_has_typed()) {
-            print_newline();
-            return;
-        }
-        timer_rest();
-    }
+    bool is_refused = input_wait_for_key(DESKTOP_WAIT);
+
     print_newline();
-    command_desktop(NULL, NULL);
+    if (!is_refused) {
+        command_desktop(NULL, NULL);
+    }
 }
 
 static void run_lines() {
@@ -892,7 +886,13 @@ static void run_lines() {
 void shell_run(struct Drive* start) {
     go_home(start);
     is_logged_out = false;
-    offer_desktop();
+    if (gui_is_open()) {
+        command_desktop(NULL, NULL); // after the login screen
+    } else if (permissions_is_portable()) {
+        offer_desktop();
+    } else {
+        print_str("To open the desktop, type: desktop\n\n");
+    }
     run_lines();
 }
 

@@ -216,18 +216,24 @@ const char* accounts_add(const char* name, const char* password, bool is_admin) 
     return add_account(&changed, name, password, is_admin);
 }
 
+// Without an admin, nobody could change anything.
+static bool is_only_admin(int number) {
+    int admins = 0;
+
+    for (uint32_t i = 0; i < list.count; i++) {
+        admins += list.accounts[i].is_admin;
+    }
+    return list.accounts[number].is_admin && admins == 1;
+}
+
 const char* accounts_remove(const char* name) {
     static struct AccountList changed;
     int number = find_number(&list, name);
-    int admins = 0;
 
     if (number < 0) {
         return "there is no such account";
     }
-    for (uint32_t i = 0; i < list.count; i++) {
-        admins += list.accounts[i].is_admin;
-    }
-    if (list.accounts[number].is_admin && admins == 1) {
+    if (is_only_admin(number)) {
         return "this is the only admin";
     }
 
@@ -249,6 +255,22 @@ const char* accounts_set_password(const char* name, const char* password) {
     changed = list;
     const char* problem = set_password(&changed.accounts[number], password);
     return problem != NULL ? problem : save(&changed);
+}
+
+const char* accounts_set_admin(const char* name, bool is_admin) {
+    static struct AccountList changed;
+    int number = find_number(&list, name);
+
+    if (number < 0) {
+        return "there is no such account";
+    }
+    if (!is_admin && is_only_admin(number)) {
+        return "this is the only admin";
+    }
+
+    changed = list;
+    changed.accounts[number].is_admin = is_admin;
+    return save(&changed);
 }
 
 const struct Account* accounts_login(const char* name, const char* password) {

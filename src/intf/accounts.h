@@ -32,6 +32,7 @@ const char* accounts_create(struct FatVolume* volume, const char* name, const ch
 const char* accounts_add(const char* name, const char* password, bool is_admin);
 const char* accounts_remove(const char* name);
 const char* accounts_set_password(const char* name, const char* password);
+const char* accounts_set_admin(const char* name, bool is_admin);
 
 // Letters and numbers only. Changes the name to lower case.
 const char* accounts_check_name(char* name);

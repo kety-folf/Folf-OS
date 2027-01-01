@@ -13,6 +13,9 @@
 
 uint32_t screen_size_read(struct FatVolume* volume); // what the file says
 enum FatResult screen_size_write(struct FatVolume* volume, uint32_t size);
+
+// Call once if Folf-OS is installed, before asking for the size.
+void screen_size_start(struct FatVolume* volume);
 uint32_t screen_size_wanted();
 
 // ---- System calls ----

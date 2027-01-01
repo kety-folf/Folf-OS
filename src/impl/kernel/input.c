@@ -124,3 +124,15 @@ void input_read_command(char* line, size_t size, void (*print_prompt)()) {
     read_line(line, size, false);
     console_current()->input.prompt = NULL;
 }
+
+bool input_wait_for_key(uint64_t time) {
+    uint64_t start = timer_ms();
+
+    while (timer_ms() - start < time) {
+        if (keyboard_has_typed()) {
+            return true;
+        }
+        timer_rest();
+    }
+    return false;
+}

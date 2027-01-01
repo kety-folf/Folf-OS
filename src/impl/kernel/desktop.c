@@ -1,24 +1,21 @@
 #include "desktop.h"
 #include "background.h"
 #include "canvas.h"
-#include "crash.h"
 #include "console.h"
 #include "fat.h"
 #include "graphics.h"
+#include "gui.h"
 #include "keyboard.h"
-#include "mouse.h"
 #include "net.h"
 #include "permissions.h"
 #include "print.h"
 #include "program.h"
-#include "screen_size.h"
 #include "shell.h"
 #include "speaker.h"
 #include "string.h"
 #include "tasks.h"
 #include "text_screen.h"
 #include "timer.h"
-#include "version.h"
 #include "vga.h"
 
 #include <stddef.h>
@@ -28,26 +25,6 @@
 #define BLINK_TIME 500
 #define NOTICE_TIME 6000
 #define TRIAL_TIME 20000 // for a new size of the screen
-
-#define COLOR_FACE 0xC0C0C0
-#define COLOR_LIGHT 0xFFFFFF
-#define COLOR_SHADOW 0x707070
-#define COLOR_EDGE 0x000000
-#define COLOR_TITLE 0x8A3B12
-#define COLOR_OTHER_TITLE 0x808080
-#define COLOR_TITLE_TEXT 0xFFFFFF
-
-// A part of the screen
-struct Area {
-    int x;
-    int y;
-    int width;
-    int height;
-};
-
-static int limit(int value, int start, int end) {
-    return value < start ? start : value > end ? end : value;
-}
 
 // ---- Windows ----
 
@@ -125,8 +102,6 @@ static bool is_running = false;
 static volatile bool is_end_wanted;
 static volatile enum DesktopEnd wanted_end;
 
-static int mouse_x;
-static int mouse_y;
 static struct Window* dragged; // or NULL
 static int drag_x; // where in the window it is held
 static int drag_y;
@@ -143,7 +118,6 @@ static struct Window* pressed_window; // whose button is held down, or NULL
 static enum WindowPart pressed_part;
 
 // The size of the screen. Programs ask for another one, and run() changes it.
-static uint32_t screen_size;
 static uint32_t wanted_size; // 0 for no change
 static uint32_t size_before; // what to go back to, or 0 if nothing is being tried
 static uint64_t trial_end;
@@ -158,7 +132,6 @@ static uint64_t notice_end;
 #define BAR_MARGIN 3
 #define MENU_BUTTON_WIDTH 64
 #define TASK_BUTTON_WIDTH 150
-#define STATUS_WIDTH 112 // on the right side
 
 #define MENU_WIDTH 232
 #define ITEM_HEIGHT 22
@@ -193,10 +166,6 @@ static int confirmed_item; // chosen once. These close everything, so ask again.
 
 static struct Area damage[MAX_DAMAGE];
 static int num_damage;
-
-static bool is_inside(const struct Area* area, int x, int y) {
-    return x >= area->x && x < area->x + area->width && y >= area->y && y < area->y + area->height;
-}
 
 static bool overlaps(const struct Area* a, const struct Area* b) {
     return a->x < b->x + b->width && b->x < a->x + a->width && a->y < b->y + b->height && b->y < a->y + a->height;
@@ -291,7 +260,7 @@ static struct Area menu_button_area() {
 // The bar has a button for each window, in the order of the list, so that they
 // don't change places all the time.
 static struct Area task_button_area(const struct Window* window) {
-    int space = canvas_width() - MENU_BUTTON_WIDTH - STATUS_WIDTH - 3 * BAR_MARGIN;
+    int space = canvas_width() - MENU_BUTTON_WIDTH - CLOCK_WIDTH - 3 * BAR_MARGIN;
     int width = num_open > 0 ? space / num_open : space;
     int place = 0;
 
@@ -327,38 +296,12 @@ static bool is_bar_visible() {
 
 // ---- Drawing ----
 
-// A box that seems to stand out, or to be pressed in.
-static void draw_box(struct Area area, bool is_pressed) {
-    uint32_t top = is_pressed ? COLOR_SHADOW : COLOR_LIGHT;
-    uint32_t bottom = is_pressed ? COLOR_LIGHT : COLOR_SHADOW;
-
-    canvas_fill(area.x, area.y, area.width, area.height, COLOR_FACE);
-    canvas_fill(area.x, area.y, area.width, 1, top);
-    canvas_fill(area.x, area.y, 1, area.height, top);
-    canvas_fill(area.x, area.y + area.height - 1, area.width, 1, bottom);
-    canvas_fill(area.x + area.width - 1, area.y, 1, area.height, bottom);
-}
-
-// Draw as much of a text as fits in an area.
-static void draw_label(struct Area area, int margin, const char* text, uint32_t color, uint32_t background) {
-    char part[64];
-    int room = (area.width - 2 * margin) / FONT_WIDTH;
-    int length = 0;
-
-    while (length < room && length < (int) sizeof(part) - 1 && text[length] != '\0') {
-        part[length] = text[length];
-        length++;
-    }
-    part[length] = '\0';
-    canvas_text(area.x + margin, area.y + (area.height - FONT_HEIGHT) / 2, part, vga_font(), color, background);
-}
-
 static void draw_button(const struct Window* window, enum WindowPart part) {
     struct Area area = button_area(window, part);
     bool is_pressed = pressed_window == window && pressed_part == part;
     int move = is_pressed ? 1 : 0;
 
-    draw_box(area, is_pressed);
+    gui_draw_box(area, is_pressed);
     if (part == PART_MINIMIZE) {
         canvas_fill(area.x + 5 + move, area.y + 12 + move, 8, 2, COLOR_EDGE);
         return;
@@ -436,9 +379,9 @@ static void draw_window(const struct Window* window, const struct Area* area) {
         struct Area label = { title.x, title.y, title.width - 3 * (BUTTON_MARGIN + BUTTON_SIZE), title.height };
 
         canvas_fill(outside.x, outside.y, outside.width, outside.height, COLOR_EDGE);
-        draw_box((struct Area) { window->x, window->y, window->width + FRAME_WIDTH, window->height + FRAME_HEIGHT }, false);
+        gui_draw_box((struct Area) { window->x, window->y, window->width + FRAME_WIDTH, window->height + FRAME_HEIGHT }, false);
         canvas_fill(title.x, title.y, title.width, title.height, color);
-        draw_label(label, 8, window->title, COLOR_TITLE_TEXT, color);
+        gui_draw_label(label, 8, window->title, COLOR_TITLE_TEXT, color);
         draw_button(window, PART_MINIMIZE);
         draw_button(window, PART_MAXIMIZE);
         draw_button(window, PART_CLOSE);
@@ -450,27 +393,26 @@ static void draw_window(const struct Window* window, const struct Area* area) {
 
 static void draw_bar() {
     struct Area bar = bar_area();
-    struct Area status = { bar.width - STATUS_WIDTH, bar.y, STATUS_WIDTH, bar.height };
 
-    draw_box(bar, false);
-    draw_box(menu_button_area(), is_menu_open);
-    draw_label(menu_button_area(), 16, "Menu", COLOR_EDGE, COLOR_FACE);
+    gui_draw_box(bar, false);
+    gui_draw_box(menu_button_area(), is_menu_open);
+    gui_draw_label(menu_button_area(), 16, "Menu", COLOR_EDGE, COLOR_FACE);
     if (notice != NULL) {
-        draw_label((struct Area) { MENU_BUTTON_WIDTH + 2 * BAR_MARGIN, bar.y, bar.width - MENU_BUTTON_WIDTH, bar.height }, 8, notice,
+        gui_draw_label((struct Area) { MENU_BUTTON_WIDTH + 2 * BAR_MARGIN, bar.y, bar.width - MENU_BUTTON_WIDTH, bar.height }, 8, notice,
             COLOR_EDGE, COLOR_FACE);
         return;
     }
     for (int i = 0; i < MAX_WINDOWS; i++) {
         if (windows[i].state == WINDOW_OPEN) {
-            draw_box(task_button_area(&windows[i]), &windows[i] == top_window());
-            draw_label(task_button_area(&windows[i]), 8, windows[i].title, COLOR_EDGE, COLOR_FACE);
+            gui_draw_box(task_button_area(&windows[i]), &windows[i] == top_window());
+            gui_draw_label(task_button_area(&windows[i]), 8, windows[i].title, COLOR_EDGE, COLOR_FACE);
         }
     }
-    draw_label(status, 8, "Folf-OS " SYSTEM_VERSION, COLOR_EDGE, COLOR_FACE);
+    gui_draw_clock(bar);
 }
 
 static void draw_menu() {
-    draw_box(menu_area(), false);
+    gui_draw_box(menu_area(), false);
     for (int i = 0; i < num_items; i++) {
         struct Area area = item_area(i);
         uint32_t background = i == selected_item ? COLOR_TITLE : COLOR_FACE;
@@ -481,7 +423,7 @@ static void draw_menu() {
         if (i > 0 && items[i].action != ACTION_OPEN && items[i - 1].action == ACTION_OPEN) {
             canvas_fill(area.x, area.y, area.width, 1, COLOR_SHADOW);
         }
-        draw_label(area, 10, i == confirmed_item ? "Sure? Choose it again" : items[i].text != NULL ? items[i].text : items[i].program,
+        gui_draw_label(area, 10, i == confirmed_item ? "Sure? Choose it again" : items[i].text != NULL ? items[i].text : items[i].program,
             color, background);
     }
 }
@@ -502,7 +444,12 @@ static void draw_area(struct Area area) {
         }
     }
     if (first == num_open) {
+        struct Area version = gui_version_area();
+
         background_draw(area.x, area.y, area.width, area.height);
+        if (overlaps(&version, &area)) {
+            gui_draw_version();
+        }
         first = 0;
     }
     for (int i = first; i < num_open; i++) {
@@ -611,6 +558,9 @@ static void update_windows(uint64_t now) {
         if (order[i]->is_game) {
             make_room_for_game(order[i]);
         }
+    }
+    if (gui_update_clock()) {
+        add_damage(bar_area());
     }
     if (notice != NULL && now >= notice_end) {
         notice = NULL;
@@ -1263,12 +1213,9 @@ static enum PointerShape find_shape() {
 static bool handle_mouse() {
     struct MouseChange change;
 
-    if (!mouse_take_change(&change)) {
+    if (!gui_take_mouse(&change)) {
         return false;
     }
-    mouse_x = limit(mouse_x + change.x, 0, canvas_width() - 1);
-    mouse_y = limit(mouse_y + change.y, 0, canvas_height() - 1);
-
     if (dragged != NULL) {
         drag();
     }
@@ -1322,19 +1269,6 @@ static void collect_background() {
 
 // ---- The size of the screen ----
 
-static bool start_graphics(uint32_t size) {
-    struct Graphics graphics;
-
-    if (!graphics_start(&graphics, size)) {
-        return false;
-    }
-    if (!canvas_start(&graphics)) {
-        return false;
-    }
-    screen_size = graphics.width | graphics.height << 16;
-    return true;
-}
-
 // Put a window on the new screen, and make it smaller if it doesn't fit any more.
 static void fit_window(struct Window* window) {
     struct Area* normal = &window->normal;
@@ -1353,17 +1287,10 @@ static void fit_window(struct Window* window) {
 }
 
 static void change_size(uint32_t size) {
-    uint32_t old = screen_size;
-
     background_end(); // it was as big as the old screen
-    canvas_end();
-    if (!start_graphics(size) && !start_graphics(old)) {
-        crash("The screen can't be used any more");
-    }
+    gui_change_size(size);
 
     is_menu_open = false;
-    mouse_x = limit(mouse_x, 0, canvas_width() - 1);
-    mouse_y = limit(mouse_y, 0, canvas_height() - 1);
     for (int i = 0; i < num_open; i++) {
         fit_window(order[i]);
     }
@@ -1375,7 +1302,7 @@ static void change_size(uint32_t size) {
 }
 
 void desktop_try_size(uint32_t size) {
-    size_before = size_before != 0 ? size_before : screen_size;
+    size_before = size_before != 0 ? size_before : gui_size();
     wanted_size = size;
     trial_end = timer_ms() + TRIAL_TIME;
 }
@@ -1399,7 +1326,7 @@ static void check_size() {
         uint32_t size = wanted_size;
 
         wanted_size = 0;
-        if (size != screen_size) {
+        if (size != gui_size()) {
             change_size(size);
         }
     }
@@ -1449,25 +1376,10 @@ static void close_all() {
     }
 }
 
-static const char* start() {
-    struct Graphics graphics;
-
-    vga_read_font();
-    console_move_main(true);
-    if (!graphics_start(&graphics, screen_size_wanted())) {
-        console_move_main(false);
-        return "this computer has no suitable graphics mode";
-    }
-    screen_size = graphics.width | graphics.height << 16;
+static void start() {
     wanted_size = 0;
     size_before = 0;
     is_background_wanted = false;
-    if (!canvas_start(&graphics)) {
-        graphics_end();
-        console_move_main(false);
-        return "not enough memory";
-    }
-
     background_start();
     is_running = true;
     is_end_wanted = false;
@@ -1482,23 +1394,21 @@ static const char* start() {
     clicked_title = NULL;
     was_hint_shown = false;
     pressed_window = NULL;
-    mouse_x = canvas_width() / 2;
-    mouse_y = canvas_height() / 2;
-    return NULL;
 }
 
 const char* desktop_run(enum DesktopEnd* end) {
-    const char* problem = start();
+    const char* problem = gui_open();
 
     if (problem != NULL) {
         return problem;
     }
 
+    start();
     tasks_set_urgent(tasks_current());
     add_damage((struct Area) { 0, 0, canvas_width(), canvas_height() });
     start_background();
     open_window("");
-    if (mouse_start()) {
+    if (gui_has_mouse()) {
         canvas_move_pointer(mouse_x, mouse_y, POINTER_ARROW);
     } else {
         show_notice("No mouse was found. Ctrl+Esc opens the menu, and Ctrl+Tab changes windows.");
@@ -1507,14 +1417,14 @@ const char* desktop_run(enum DesktopEnd* end) {
     run();
 
     close_all();
-    mouse_stop();
     keyboard_set_desktop(false, false);
     tasks_set_urgent(NULL);
-    graphics_end();
     is_running = false;
-    console_move_main(false);
+    // the login screen comes next, except that a size nobody has kept must not stay
     background_end();
-    canvas_end();
+    if (wanted_end != DESKTOP_SIGN_OUT || size_before != 0 || wanted_size != 0) {
+        gui_close();
+    }
     console_focus(console_main());
     *end = wanted_end;
     return NULL;
@@ -1534,7 +1444,7 @@ void desktop_show_crash() {
     int left = (canvas_width() - VGA_WIDTH * FONT_WIDTH) / 2;
     int top = (canvas_height() - VGA_HEIGHT * FONT_HEIGHT) / 2;
 
-    if (!is_running) {
+    if (!gui_is_open()) {
         return;
     }
     console_get_picture(console_main(), &picture);

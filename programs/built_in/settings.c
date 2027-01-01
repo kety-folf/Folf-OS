@@ -2,6 +2,7 @@
 #include "folder.h"
 #include "room.h"
 #include "screen.h"
+#include "settings/users.h"
 
 // Settings, a part of Folf-OS. "settings apply" only uses what was saved: the
 // desktop runs that when it starts.
@@ -104,6 +105,9 @@ static void draw() {
     int column = window_button(1, 9, "Picture...", 'p', false);
     column = window_button(column, 9, "Other color...", 'c', false);
     window_button(column, 9, "Size of the screen...", 'r', false);
+    if (window_rows > 13) {
+        window_button(1, 12, "Users...", 'u', false);
+    }
     if (has_picture) {
         column = 1;
         for (int i = 0; i < NUM_SIZES; i++) {
@@ -111,7 +115,7 @@ static void draw() {
         }
     }
     if (message == NULL) {
-        window_row(window_rows - 1, "Arrows, P, C, S and R work too. Q closes.", LIGHT_GRAY, BLACK);
+        window_row(window_rows - 1, "Arrows, P, C, S, R and U work too. Q closes.", LIGHT_GRAY, BLACK);
     } else if (is_picture_problem) {
         window_row(window_rows - 1, "No picture:", YELLOW, BLACK);
         window_text(13, window_rows - 1, message, YELLOW, BLACK);
@@ -362,6 +366,10 @@ static void handle_key(int key) {
         ask_color();
     } else if (key == 'r') {
         choose_screen();
+    } else if (key == 'u') {
+        message = NULL;
+        users_show();
+        check_screen();
     }
 }
 

@@ -7,6 +7,8 @@
 // it. The kernel doesn't read picture files. A program does that (see
 // programs/lib/background.c), and the kernel only gets the pixels.
 
+#define BACKGROUND_NORMAL_COLOR 0x1F6F78
+
 void background_start(); // the normal color
 void background_end(); // free the picture
 

@@ -37,6 +37,9 @@ void canvas_picture(int x, int y, int width, int height, const uint32_t* pixels)
 
 void canvas_text(int x, int y, const char* text, Font font, uint32_t color, uint32_t background);
 
+// The same, but leave what is behind the letters.
+void canvas_text_only(int x, int y, const char* text, Font font, uint32_t color);
+
 // Copy a part of the picture to the screen.
 void canvas_show(int x, int y, int width, int height);
 

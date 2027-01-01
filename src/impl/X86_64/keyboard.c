@@ -63,7 +63,7 @@ static void (*idle_function)() = NULL;
 
 static bool left_shift = false;
 static bool right_shift = false;
-static bool caps_lock = false;
+static volatile bool caps_lock = false;
 static bool left_control = false;
 static bool right_control = false;
 static bool alt = false;
@@ -459,6 +459,10 @@ int keyboard_next_desktop_key() {
 
 void keyboard_set_idle(void (*idle)()) {
     idle_function = idle;
+}
+
+bool keyboard_is_caps_lock_on() {
+    return caps_lock;
 }
 
 bool keyboard_has_typed() {

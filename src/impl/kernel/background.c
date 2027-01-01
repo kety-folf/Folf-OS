@@ -8,7 +8,6 @@
 
 #include <stddef.h>
 
-#define NORMAL_COLOR 0x1F6F78
 #define KEEP_FREE_PAGES 256 // 1 MB for everything else
 
 static uint32_t color;
@@ -23,7 +22,7 @@ static uint64_t count_pages() {
 }
 
 void background_start() {
-    color = NORMAL_COLOR;
+    color = BACKGROUND_NORMAL_COLOR;
     picture = NULL;
 }
 

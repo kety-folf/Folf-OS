@@ -1,3 +1,4 @@
+#include "account_call.h"
 #include "app_screen.h"
 #include "background.h"
 #include "cpu_state.h"
@@ -66,6 +67,8 @@ enum SystemCall {
     CALL_WHO = 43,
     CALL_SCREEN_SIZES = 44,
     CALL_SCREEN_CHOOSE = 45,
+    CALL_ACCOUNTS = 46,
+    CALL_ACCOUNT_CHANGE = 47,
 };
 
 // Let others run after this much work
@@ -251,6 +254,10 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return screen_size_call_list(a, b);
         case CALL_SCREEN_CHOOSE:
             return screen_size_call_choose(a, b);
+        case CALL_ACCOUNTS:
+            return account_call_list(a, b);
+        case CALL_ACCOUNT_CHANGE:
+            return account_call_change(a, b);
         default:
             return PROBLEM_BAD_CALL;
     }

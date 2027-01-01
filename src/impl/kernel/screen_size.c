@@ -10,17 +10,22 @@
 #include <stddef.h>
 
 static uint32_t portable_size = 0; // until the computer is switched off
+static struct FatVolume* installed_volume = NULL; // known before anyone logs in
+
+void screen_size_start(struct FatVolume* volume) {
+    installed_volume = volume;
+}
 
 uint32_t screen_size_wanted() {
-    return permissions_is_portable() ? portable_size : screen_size_read(&permissions_installed_drive()->volume);
+    return installed_volume == NULL ? portable_size : screen_size_read(installed_volume);
 }
 
 static enum FatResult save(uint32_t size) {
-    if (permissions_is_portable()) {
+    if (installed_volume == NULL) {
         portable_size = size;
         return FAT_OK;
     }
-    return screen_size_write(&permissions_installed_drive()->volume, size);
+    return screen_size_write(installed_volume, size);
 }
 
 // ---- System calls ----

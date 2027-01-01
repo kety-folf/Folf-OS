@@ -55,6 +55,8 @@ int keyboard_next_desktop_key(); // or 0
 
 // ---- For typing ----
 
+bool keyboard_is_caps_lock_on();
+
 // Is there something to read?
 bool keyboard_has_typed();
 

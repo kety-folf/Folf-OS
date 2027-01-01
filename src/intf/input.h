@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 // Read a line from the keyboard, showing it as it is typed. Size includes the
 // zero at the end; extra keys are ignored.
@@ -17,6 +18,10 @@ void input_read_password(char* line, size_t size);
 // The same as input_read_line, after a prompt. If a program in the background
 // prints something, the prompt and line move below it.
 void input_read_command(char* line, size_t size, void (*print_prompt)());
+
+// Wait for any key, but not longer than this many ms. True if one was pressed. It can still
+// be read, so what is typed now is not lost.
+bool input_wait_for_key(uint64_t time);
 
 // Call before printing from the background.
 void input_make_room();
