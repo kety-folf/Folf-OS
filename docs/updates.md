@@ -37,6 +37,20 @@ has a higher number than its own.
 
 The tool refuses a build with the wrong number or without your key.
 
+### Skipping versions
+
+An update is all of Folf-OS, not only the changes, and the site only offers the
+newest version. So someone who is a few versions behind goes straight to the
+newest one. To keep that working:
+
+- **Read all older files.** If you change how something is stored, such as the
+  accounts, the new version must still read the files of every older version, not
+  only the last one.
+- **Don't convert files before someone has logged in.** Until then the old
+  version may have to start again, and it can't read the new kind.
+- **Keep the format of `system.txt`.** Older versions refuse anything they don't
+  know, so they could never update again.
+
 ## How it works
 
 | File | Job |
