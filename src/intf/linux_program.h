@@ -23,6 +23,8 @@
 // What an open file number stands for. Several numbers can share one, also in
 // different programs: a copy of a program has the same open files.
 struct LinuxWatch;
+struct LinuxEvent;
+struct LinuxChanges;
 
 enum LinuxFileKind {
     LINUX_NOTHING,
@@ -36,6 +38,11 @@ enum LinuxFileKind {
     LINUX_SOCKET,
     LINUX_TEXT, // a file that can only be read and isn't on the disk
     LINUX_WATCH, // a list of files to wait for, see linux_watch.c
+    LINUX_COUNTER, // these are in linux_events.c
+    LINUX_TIMER,
+    LINUX_SIGNALS_FILE,
+    LINUX_CHANGES, // what happens to other files, see linux_changes.c
+    LINUX_PROC_FOLDER, // see linux_proc.c
 };
 
 struct LinuxFile {
@@ -45,11 +52,15 @@ struct LinuxFile {
     uint64_t position; // in a folder; files have theirs in the stream
     struct Stream* stream; // of a file, pipe or socket
     struct SharedFile* file; // the one in the stream
-    struct Location folder;
-    char text[LINUX_TEXT_SIZE];
+    struct Location folder; // or where the file is
+    char text[LINUX_TEXT_SIZE]; // or its name in /proc
+    bool is_proc;
+    char* made; // the text, if it has to be freed
     const uint8_t* data; // the text, which can also be somewhere else
     uint32_t size;
     struct LinuxWatch* watch;
+    struct LinuxEvent* event;
+    struct LinuxChanges* changes;
 };
 
 // Settings of the terminal, as Linux programs know them
@@ -84,6 +95,10 @@ struct LinuxProgram {
     struct LinuxFile* numbers[LINUX_FILES]; // NULL if not open
     bool close_on_start[LINUX_FILES]; // when it becomes another program
     struct LinuxInput* input;
+
+    struct Location file; // the program itself
+    char* arguments; // each with a 0 after it
+    uint32_t arguments_size;
 
     uint64_t memory_end; // of what brk gave
     uint64_t start_time;

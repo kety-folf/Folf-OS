@@ -45,6 +45,7 @@ To stop with a message when the kernel finds a problem itself, call
 - At most 512 GB of RAM is used, and one program can use 64 GB of it.
 - The list of pages above 3 GB is itself in the first 3 GB. If there is no room for it,
   Folf-OS only uses the first 3 GB.
-- Folf-OS needs at least 16 MB, mostly for the 8 MB `ram:` drive. The desktop needs 24 MB.
+- Folf-OS needs at least 16 MB, mostly for the 8 MB `ram:` drive. The desktop needs 24 MB,
+  or 32 MB for a screen of 1920 by 1080.
 - A mistake in the kernel stops everything. A mistake in a program only stops
   that program (see [programs.md](programs.md)).

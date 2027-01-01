@@ -316,7 +316,7 @@ uint64_t clock_ms() { return 0; }
 void* memory_alloc(size_t size) { pieces++; return calloc(1, size); }
 void memory_free(void* memory) { pieces -= memory != NULL; free(memory); }
 void* pages_alloc(uint64_t count) { return calloc(count, PAGE_SIZE); }
-uint64_t pages_available() { return 1000; }
+uint64_t pages_available_for_kernel() { return 1000; }
 uint64_t pages_total() { return 1000; }
 static uint8_t own_disk[DISK_SECTORS * 512];
 static bool own_read(struct BlockDevice* device, uint64_t sector, void* data) { (void) device; memcpy(data, own_disk + sector * 512, 512); return true; }

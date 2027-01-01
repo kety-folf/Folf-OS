@@ -132,6 +132,9 @@ static void find_memory() {
         crash("GRUB did not say how much memory there is");
     }
 
+    user_memory_keep_low();
+    boot_info_move(); // programs could cover the place where GRUB put it
+
     boot_info_each_ram(find_end);
     if (memory_end > PAGES_FIRST_END && pages_grow(memory_end)) {
         boot_info_each_ram(add_high_memory);

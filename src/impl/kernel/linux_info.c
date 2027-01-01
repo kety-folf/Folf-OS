@@ -1,5 +1,6 @@
 #include "linux_calls.h"
 #include "clock.h"
+#include "pages.h"
 #include "permissions.h"
 #include "random.h"
 #include "string.h"
@@ -143,7 +144,7 @@ int64_t linux_sleep(int clock, int flags, uint64_t address, uint64_t rest) {
 
 int64_t linux_get_names(uint64_t address) {
     // Programs check the first and third, so those have to be Linux.
-    static const char* const names[6] = { "Linux", "folf-os", "5.15.0", "Folf-OS " SYSTEM_VERSION, "x86_64", "(none)" };
+    static const char* const names[6] = { "Linux", "folf-os", LINUX_VERSION, "Folf-OS " SYSTEM_VERSION, "x86_64", "(none)" };
     char data[6][65] = { 0 };
 
     for (int i = 0; i < 6; i++) {
@@ -171,6 +172,23 @@ int64_t linux_get_usage(uint64_t address) {
     int64_t usage[18] = { program_ms() / 1000, program_ms() % 1000 * 1000 };
 
     return give(address, usage, sizeof(usage));
+}
+
+int64_t linux_get_system(uint64_t address) {
+    struct {
+        uint64_t seconds;
+        uint64_t loads[3]; // in parts of 65536
+        uint64_t memory, memory_free, unused1[4];
+        uint16_t programs;
+        uint64_t unused2[2];
+        uint32_t unit;
+    } info = { .seconds = timer_ms() / 1000, .memory = pages_total(), .memory_free = pages_available(), .unit = PAGE_SIZE };
+
+    for (int i = 0; i < 3; i++) {
+        info.loads[i] = tasks_load(i) * 65536ull / 100;
+    }
+    info.programs = MAX_TASKS - 1 - tasks_count_free();
+    return give(address, &info, sizeof(info));
 }
 
 int64_t linux_get_random(uint64_t address, uint64_t size) {

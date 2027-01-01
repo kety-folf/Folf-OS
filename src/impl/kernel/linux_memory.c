@@ -24,7 +24,7 @@ static uint64_t round_up(uint64_t size) {
 
 // Is this a whole part of the memory that programs can have?
 static bool is_good_place(uint64_t address, uint64_t size) {
-    return address % PAGE_SIZE == 0 && address >= USER_START && address < USER_STACK_END && size <= USER_STACK_END - address;
+    return address % PAGE_SIZE == 0 && user_memory_is_place(address, size);
 }
 
 static bool set_pages(uint64_t start, uint64_t end, int access) {

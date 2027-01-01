@@ -66,6 +66,8 @@ enum LinuxProblem {
     LINUX_STARTED = -115,
 };
 
+#define LINUX_VERSION "5.15.0" // the one that we are most like
+
 // Let others run after this much work
 #define LINUX_BYTES_PER_TURN 16384
 
@@ -97,7 +99,15 @@ int64_t linux_make_pipe(uint64_t address, int flags);
 
 // Get a number for a socket, or close it if that doesn't work.
 int64_t linux_add_socket(struct Socket* socket, int flags);
-int64_t linux_add_watch(struct LinuxWatch* watch, int flags); // if it fails, the caller keeps it
+
+// Get a number for something else. data belongs to the kind, and stays the caller's if it fails.
+int64_t linux_add_file(enum LinuxFileKind kind, void* data, int flags);
+
+// Something happened to an open folder, see fat.h.
+void linux_tell_folder(const struct LinuxFile* file, enum FatChange change);
+
+// Close all of these, or only when another program starts.
+int64_t linux_close_range(uint32_t first, uint32_t last, int flags);
 
 // Turn a result from streams.h or sockets.h into one for Linux programs. Writing when
 // nobody reads can end the program with a signal.
@@ -151,15 +161,20 @@ int64_t linux_problem(enum FatResult result);
 // whole path.
 int64_t linux_find_path(int folder, uint64_t path, struct Location* location);
 
+int64_t linux_find_entry(const struct Location* location, struct FatEntry* entry); // if the user may see it
 int64_t linux_get_info(int folder, uint64_t path, uint64_t address, int flags);
 int64_t linux_get_open_info(uint64_t number, uint64_t address);
 int64_t linux_check_access(int folder, uint64_t path, int access);
 
-// Files have no permissions of their own, and there are no links. So these only
+// Files have no permissions of their own, and the only links are in /proc. So these mostly
 // check the path, and give the answer that fits.
 int64_t linux_set_access(int folder, uint64_t path, uint32_t mode);
 int64_t linux_set_open_access(uint64_t number, uint32_t mode);
-int64_t linux_read_link(int folder, uint64_t path);
+int64_t linux_read_link(int folder, uint64_t path, uint64_t address, uint64_t size);
+
+// Add something to the list of what is in a folder. False if there is no more room.
+bool linux_add_item(uint64_t address, uint64_t size, uint64_t* used, uint64_t number, uint64_t next, int type, const char* name);
+int64_t linux_give_proc_info(uint64_t address, uint32_t mode, uint64_t number);
 
 // Change the date of a file, or of an open one if there is no path. times can be 0 for now.
 int64_t linux_set_times(int folder, uint64_t path, uint64_t times);
@@ -182,6 +197,8 @@ int64_t linux_check_memory(uint64_t address, uint64_t size, uint64_t answer);
 
 // ---- linux_terminal.c ----
 
+#define LINUX_TERMINAL_NUMBER 0x8800 // of the device, plus the number of the console
+
 void linux_terminal_init(struct LinuxTerminal* terminal);
 int64_t linux_terminal_read(uint8_t* data, uint64_t size);
 int64_t linux_terminal_write(const uint8_t* data, uint64_t size);
@@ -201,6 +218,60 @@ int64_t linux_wait_watch(uint64_t number, uint64_t address, int count, int64_t w
 void linux_close_watch(struct LinuxWatch* watch);
 bool linux_watch_is_ready(const struct LinuxWatch* watch);
 void linux_forget_watched(const struct LinuxFile* file); // it is closed now
+
+// ---- linux_events.c ----
+
+int64_t linux_make_counter(uint32_t count, int flags);
+int64_t linux_make_timer(int clock, int flags);
+int64_t linux_change_timer(uint64_t number, int flags, uint64_t address, uint64_t old);
+int64_t linux_read_timer(uint64_t number, uint64_t address);
+int64_t linux_make_signal_file(int number, uint64_t address, uint64_t size, int flags); // -1 for a new one
+
+// Signals that wait because they are blocked. Taking one returns 0 if there is none of those.
+uint64_t linux_waiting_signals();
+int linux_take_signal(uint64_t wanted);
+
+// For all files that only tell what happened
+bool linux_is_event(const struct LinuxFile* file);
+int64_t linux_use_event(struct LinuxFile* file, uint64_t address, uint64_t size, bool is_writing);
+int16_t linux_event_ready(const struct LinuxFile* file);
+uint64_t linux_event_news(const struct LinuxFile* file, int16_t wanted); // changes with everything new
+void linux_close_event(struct LinuxFile* file);
+
+// ---- linux_changes.c ----
+
+int64_t linux_make_changes(int flags);
+int64_t linux_watch_path(uint64_t number, uint64_t path, uint32_t wanted);
+int64_t linux_unwatch(uint64_t number, int watch_number);
+
+int64_t linux_read_changes(struct LinuxChanges* list, uint64_t address, uint64_t size);
+bool linux_has_changes(const struct LinuxChanges* list);
+uint64_t linux_changes_news(const struct LinuxChanges* list);
+uint32_t linux_changes_size(const struct LinuxChanges* list);
+void linux_end_changes(struct LinuxChanges* list);
+
+// ---- linux_proc.c ----
+
+enum LinuxProcKind {
+    PROC_NOTHING,
+    PROC_FOLDER,
+    PROC_FILE,
+    PROC_LINK,
+};
+
+// Is this path in /proc? Then get its name there. Everything else wants that name.
+bool linux_proc_find(int folder, uint64_t path, bool follows, char name[LINUX_TEXT_SIZE]);
+enum LinuxProcKind linux_proc_kind(const char* name);
+
+int64_t linux_proc_get_info(const char* name, uint64_t address);
+int64_t linux_proc_read_link(const char* name, uint64_t address, uint64_t size);
+
+// What a link leads to: an open file of this program, or a location. If it is neither, the
+// drive of the location stays as it was.
+struct LinuxFile* linux_proc_follow(const char* name, struct Location* location);
+
+int64_t linux_proc_fill(struct LinuxFile* file); // make its text again
+int64_t linux_proc_list(struct LinuxFile* file, uint64_t address, uint64_t size);
 
 // ---- linux_wait.c ----
 
@@ -238,6 +309,10 @@ int64_t linux_use_number(uint64_t address, int command, uint32_t value, uint64_t
 int64_t linux_set_signal(uint64_t signal, uint64_t address, uint64_t old, uint64_t size);
 int64_t linux_block_signals(int how, uint64_t address, uint64_t old, uint64_t size);
 int64_t linux_wait_signal(uint64_t address, uint64_t size); // 0 to keep the blocked ones
+
+// Which ones wait, or wait for one of these and take it. 0 for the time is forever.
+int64_t linux_get_waiting_signals(uint64_t address, uint64_t size);
+int64_t linux_wait_for_signals(uint64_t address, uint64_t info, uint64_t time, uint64_t size);
 
 // For calls that block other signals only while they wait. 0 to change nothing.
 int64_t linux_block_for_call(uint64_t address, uint64_t size);
@@ -285,6 +360,7 @@ int64_t linux_sleep(int clock, int flags, uint64_t address, uint64_t rest);
 int64_t linux_get_names(uint64_t address);
 int64_t linux_get_limit(int which, uint64_t address);
 int64_t linux_get_usage(uint64_t address);
+int64_t linux_get_system(uint64_t address);
 int64_t linux_get_times(uint64_t address);
 int64_t linux_get_random(uint64_t address, uint64_t size);
 int64_t linux_set_thread(uint64_t command, uint64_t address);

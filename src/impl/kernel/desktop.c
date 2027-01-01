@@ -16,6 +16,7 @@
 #include "program.h"
 #include "shell.h"
 #include "speaker.h"
+#include "pages.h"
 #include "string.h"
 #include "tasks.h"
 #include "text_screen.h"
@@ -98,7 +99,9 @@ struct Window {
 
 #define CELL_CURSOR (1 << 16)
 
-static struct Window windows[MAX_WINDOWS];
+#define WINDOW_PAGES ((MAX_WINDOWS * sizeof(struct Window) + PAGE_SIZE - 1) / PAGE_SIZE)
+
+static struct Window* windows; // stays there once it was needed
 static struct Window* order[MAX_WINDOWS]; // the open ones, and the last is on top
 static int num_open;
 static int num_started; // since the desktop started
@@ -1502,7 +1505,21 @@ static void start() {
     pressed_window = NULL;
 }
 
+static bool make_windows() {
+    if (windows == NULL) {
+        windows = pages_alloc(WINDOW_PAGES);
+        if (windows != NULL) {
+            memset(windows, 0, WINDOW_PAGES * PAGE_SIZE);
+        }
+    }
+    return windows != NULL;
+}
+
 const char* desktop_run(enum DesktopEnd* end) {
+    if (!make_windows()) {
+        return "not enough memory";
+    }
+
     const char* problem = gui_open();
 
     if (problem != NULL) {

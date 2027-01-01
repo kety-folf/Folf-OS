@@ -81,6 +81,29 @@ static void test_pages() {
     CHECK_CRASH(pages_free((void*) (3072 * MB), 1), "bad address");
 }
 
+// A part that only programs get
+static void test_kept_pages() {
+    pages_init();
+    pages_add(START, START + SIZE);
+    pages_keep_for_programs(START + 4 * MB, START + 8 * MB);
+    CHECK(pages_available() == 4096 && pages_available_for_kernel() == 3072);
+    CHECK(pages_alloc(8 * 256 + 1) == NULL); // not in a row
+    CHECK(pages_alloc(8 * 256) == (void*) (START + 8 * MB));
+    CHECK(pages_alloc(4 * 256) == (void*) START && pages_alloc(1) == NULL && pages_alloc_low(1) == NULL);
+    CHECK(pages_available() == 1024 && pages_available_for_kernel() == 0);
+    for (int i = 0; i < 1024; i++) CHECK(pages_alloc_for_program(0) == (void*) (START + 4 * MB + i * 4096));
+    CHECK(pages_alloc_for_program(0) == NULL && pages_available() == 0);
+    pages_free((void*) (START + 4 * MB + 5 * 4096), 1);
+    pages_free((void*) (START + 4 * MB + 3 * 4096), 1);
+    CHECK(pages_alloc(1) == NULL && pages_available_for_kernel() == 0);
+    CHECK(pages_alloc_for_program(9) == (void*) (START + 4 * MB + 3 * 4096) && pages_alloc_for_program(9) == (void*) (START + 4 * MB + 5 * 4096));
+    pages_free((void*) START, 10);
+    CHECK(pages_alloc_for_program(9) == (void*) START && pages_alloc_for_program(9) == NULL); // 9 are left
+    pages_free((void*) (START + 4 * MB), 1024);
+    CHECK(pages_available_for_kernel() == 9 && pages_available() == 1033);
+    pages_init();
+}
+
 static void start() {
     pages_init();
     pages_add(START, START + SIZE);
@@ -176,6 +199,7 @@ int main() {
     // pretend RAM at an address the page list covers
     CHECK(mmap((void*) START, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == (void*) START);
     test_pages();
+    test_kept_pages();
     test_basics();
     test_mistakes();
     test_random();

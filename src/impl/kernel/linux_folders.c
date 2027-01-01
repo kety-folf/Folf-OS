@@ -1,4 +1,6 @@
 #include "linux_calls.h"
+#include "console.h"
+#include "clock.h"
 #include "file_date.h"
 #include "folder_call.h"
 #include "open_files.h"
@@ -8,6 +10,7 @@
 #include "user_memory.h"
 
 #define EMPTY_PATH 0x1000 // AT_EMPTY_PATH: it is about the open file itself
+#define KEEP_LINK 0x100 // AT_SYMLINK_NOFOLLOW: it is about the link, not where it leads to
 #define RENAME_KEEP 1 // don't replace another file
 
 #define TYPE_FOLDER 0040000
@@ -19,6 +22,7 @@
 #define OWNER_WRITE 0200
 
 #define BLOCK_SIZE 4096
+#define PROC_DEVICE 0xFFFF // no drive has this number
 #define TIME_NOW 0x3FFFFFFF // instead of billionths of a second
 #define TIME_KEEP 0x3FFFFFFE
 
@@ -123,6 +127,12 @@ int64_t linux_find_path(int folder, uint64_t path, struct Location* location) {
         return LINUX_NOT_FOUND;
     }
 
+    char name[LINUX_TEXT_SIZE];
+    if (linux_proc_find(folder, path, true, name)) {
+        location->drive = NULL;
+        linux_proc_follow(name, location);
+        return location->drive != NULL ? 0 : LINUX_NOT_FOUND;
+    }
     if (linux_find_system(text, location)) {
         return 0;
     }
@@ -167,7 +177,7 @@ static uint64_t get_device_type(enum LinuxFileKind kind) {
         case LINUX_NULL: return 0x0103;
         case LINUX_ZERO: return 0x0105;
         case LINUX_RANDOM: return 0x0109;
-        default: return 0x0501; // what isatty and others expect of a terminal
+        default: return LINUX_TERMINAL_NUMBER + console_number(console_current());
     }
 }
 
@@ -184,10 +194,11 @@ static int64_t give_info(uint64_t address, enum LinuxFileKind kind, const struct
     info.user = linux_get_user();
     info.group = info.user;
     if (entry == NULL) {
-        bool is_device = kind != LINUX_PIPE && kind != LINUX_SOCKET && kind != LINUX_TEXT && kind != LINUX_WATCH;
+        bool is_nameless = kind == LINUX_WATCH || kind >= LINUX_COUNTER;
+        bool is_device = kind != LINUX_PIPE && kind != LINUX_SOCKET && kind != LINUX_TEXT && !is_nameless;
 
         info.mode = kind == LINUX_PIPE ? TYPE_PIPE | 0600 : kind == LINUX_SOCKET ? TYPE_SOCKET | 0777
-            : kind == LINUX_TEXT ? TYPE_FILE | EVERYONE_READ : kind == LINUX_WATCH ? 0600 : TYPE_DEVICE | 0666;
+            : kind == LINUX_TEXT ? TYPE_FILE | EVERYONE_READ : is_nameless ? 0600 : TYPE_DEVICE | 0666;
         info.device_type = is_device ? get_device_type(kind) : 0;
         info.size = size;
         info.number = kind;
@@ -205,7 +216,21 @@ static int64_t give_info(uint64_t address, enum LinuxFileKind kind, const struct
     return 0;
 }
 
-static int64_t find_entry(const struct Location* location, struct FatEntry* entry) {
+int64_t linux_give_proc_info(uint64_t address, uint32_t mode, uint64_t number) {
+    struct Info info = { .device = PROC_DEVICE, .number = number, .names = 1, .mode = mode, .block_size = 1024 };
+
+    if (!user_memory_check(address, sizeof(info), true)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    info.user = info.group = linux_get_user();
+    for (int i = 0; i < 6; i += 2) {
+        info.times[i] = clock_ms() / 1000;
+    }
+    memcpy((void*) address, &info, sizeof(info));
+    return 0;
+}
+
+int64_t linux_find_entry(const struct Location* location, struct FatEntry* entry) {
     enum FatResult result = permissions_check(location, ACCESS_READ);
 
     if (result == FAT_OK) {
@@ -214,17 +239,45 @@ static int64_t find_entry(const struct Location* location, struct FatEntry* entr
     return linux_problem(result);
 }
 
+static int64_t give_open_info(const struct LinuxFile* file, uint64_t address) {
+    if (file->is_proc) {
+        return linux_proc_get_info(file->text, address);
+    }
+    if (file->kind == LINUX_FILE) {
+        return give_info(address, file->kind, shared_file_drive(file->file), shared_file_entry(file->file), shared_file_size(file->file));
+    }
+    if (file->kind == LINUX_FOLDER) {
+        struct FatEntry entry;
+        int64_t result = linux_find_entry(&file->folder, &entry);
+        return result == 0 ? give_info(address, file->kind, file->folder.drive, &entry, 0) : result;
+    }
+    return give_info(address, file->kind, NULL, NULL, file->kind == LINUX_TEXT ? file->size : 0);
+}
+
 int64_t linux_get_info(int folder, uint64_t path, uint64_t address, int flags) {
     struct Location location;
     struct FatEntry entry;
+    char proc_name[LINUX_TEXT_SIZE];
 
     if ((flags & EMPTY_PATH) && user_memory_check(path, 1, false) && *(const char*) path == '\0') {
         return linux_get_open_info(folder, address);
     }
 
+    if (linux_proc_find(folder, path, !(flags & KEEP_LINK), proc_name)) {
+        const struct LinuxFile* same = NULL;
+
+        if (linux_proc_kind(proc_name) != PROC_LINK || (flags & KEEP_LINK)) {
+            return linux_proc_get_info(proc_name, address);
+        }
+        same = linux_proc_follow(proc_name, &location);
+        if (same != NULL) {
+            return give_open_info(same, address);
+        }
+    }
+
     int64_t result = linux_find_path(folder, path, &location);
     if (result == 0) {
-        result = find_entry(&location, &entry);
+        result = linux_find_entry(&location, &entry);
     }
     if (result != 0) {
         struct SocketAddress name;
@@ -256,20 +309,9 @@ int64_t linux_get_info(int folder, uint64_t path, uint64_t address, int flags) {
 }
 
 int64_t linux_get_open_info(uint64_t number, uint64_t address) {
-    struct LinuxFile* file = linux_get_file(number);
+    const struct LinuxFile* file = linux_get_file(number);
 
-    if (file == NULL) {
-        return LINUX_BAD_FILE;
-    }
-    if (file->kind == LINUX_FILE) {
-        return give_info(address, file->kind, shared_file_drive(file->file), shared_file_entry(file->file), shared_file_size(file->file));
-    }
-    if (file->kind == LINUX_FOLDER) {
-        struct FatEntry entry;
-        int64_t result = find_entry(&file->folder, &entry);
-        return result == 0 ? give_info(address, file->kind, file->folder.drive, &entry, 0) : result;
-    }
-    return give_info(address, file->kind, NULL, NULL, file->kind == LINUX_TEXT ? file->size : 0);
+    return file != NULL ? give_open_info(file, address) : LINUX_BAD_FILE;
 }
 
 int64_t linux_check_access(int folder, uint64_t path, int access) {
@@ -278,7 +320,7 @@ int64_t linux_check_access(int folder, uint64_t path, int access) {
     int64_t result = linux_find_path(folder, path, &location);
 
     if (result == 0) {
-        result = find_entry(&location, &entry);
+        result = linux_find_entry(&location, &entry);
     }
     if (result == LINUX_NOT_FOUND && !(access & 2)) {
         int64_t number = linux_open(folder, path, 0); // it may not be on the disk
@@ -334,7 +376,7 @@ int64_t linux_set_times(int folder, uint64_t path, uint64_t address) {
 
     result = linux_find_path(folder, path, &location);
     if (result == 0) {
-        result = find_entry(&location, &entry);
+        result = linux_find_entry(&location, &entry);
     }
     if (result == 0) {
         result = linux_problem(entry.is_read_only ? FAT_READ_ONLY : permissions_check(&location, ACCESS_WRITE));
@@ -355,7 +397,7 @@ int64_t linux_set_access(int folder, uint64_t path, uint32_t mode) {
     int64_t result = linux_find_path(folder, path, &location);
 
     if (result == 0) {
-        result = find_entry(&location, &entry);
+        result = linux_find_entry(&location, &entry);
     }
     if (result == 0) {
         result = linux_problem(permissions_check(&location, ACCESS_WRITE));
@@ -381,10 +423,31 @@ int64_t linux_set_open_access(uint64_t number, uint32_t mode) {
     return linux_problem(shared_file_set_read_only(file->file, !(mode & OWNER_WRITE)));
 }
 
-int64_t linux_read_link(int folder, uint64_t path) {
+int64_t linux_read_link(int folder, uint64_t path, uint64_t address, uint64_t size) {
+    char name[LINUX_TEXT_SIZE];
+
+    if (linux_proc_find(folder, path, false, name)) {
+        return linux_proc_read_link(name, address, size);
+    }
     int64_t result = linux_check_access(folder, path, 0);
 
     return result == 0 ? LINUX_BAD_VALUE : result; // it exists, but isn't a link
+}
+
+bool linux_add_item(uint64_t address, uint64_t size, uint64_t* used, uint64_t number, uint64_t next, int type, const char* name) {
+    size_t length = strlen(name) + 1;
+    uint64_t item_size = (sizeof(struct LinuxFolderItem) + length + 7) / 8 * 8;
+    struct LinuxFolderItem item = { number, next, item_size, type };
+    uint8_t* place = (uint8_t*) address + *used;
+
+    if (item_size > size - *used) {
+        return false;
+    }
+    memset(place, 0, item_size);
+    memcpy(place, &item, sizeof(item));
+    memcpy(place + sizeof(item), name, length);
+    *used += item_size;
+    return true;
 }
 
 int64_t linux_list_folder(uint64_t number, uint64_t address, uint64_t size) {
@@ -395,17 +458,21 @@ int64_t linux_list_folder(uint64_t number, uint64_t address, uint64_t size) {
     if (file == NULL) {
         return LINUX_BAD_FILE;
     }
-    if (file->kind != LINUX_FOLDER) {
+    if (file->kind != LINUX_FOLDER && file->kind != LINUX_PROC_FOLDER) {
         return LINUX_NOT_A_FOLDER;
     }
     if (!user_memory_check(address, size, true)) {
         return LINUX_BAD_ADDRESS;
     }
-    int64_t problem = find_entry(&file->folder, &folder);
+    if (file->kind == LINUX_PROC_FOLDER) {
+        return linux_proc_list(file, address, size);
+    }
+    int64_t problem = linux_find_entry(&file->folder, &folder);
     if (problem != 0) {
         return problem;
     }
 
+    linux_tell_folder(file, FAT_WAS_READ);
     while (!tasks_current()->is_stop_wanted) {
         struct FatEntry entry = folder;
         uint64_t next = file->position + 1;
@@ -425,18 +492,9 @@ int64_t linux_list_folder(uint64_t number, uint64_t address, uint64_t size) {
             name = entry.name;
         }
 
-        size_t length = strlen(name) + 1;
-        uint64_t item_size = (sizeof(struct LinuxFolderItem) + length + 7) / 8 * 8;
-        if (item_size > size - used) {
+        if (!linux_add_item(address, size, &used, get_number(&entry), next, entry.is_folder ? 4 : 8, name)) {
             return used > 0 ? (int64_t) used : LINUX_BAD_VALUE;
         }
-
-        struct LinuxFolderItem item = { get_number(&entry), next, item_size, entry.is_folder ? 4 : 8 };
-        uint8_t* place = (uint8_t*) address + used;
-        memset(place, 0, item_size);
-        memcpy(place, &item, sizeof(item));
-        memcpy(place + sizeof(item), name, length);
-        used += item_size;
         file->position = next;
     }
 
@@ -451,7 +509,7 @@ int64_t linux_make_folder(int folder, uint64_t path) {
     if (result != 0) {
         return result;
     }
-    if (find_entry(&location, &entry) == 0) {
+    if (linux_find_entry(&location, &entry) == 0) {
         return LINUX_EXISTS;
     }
     result = linux_problem(permissions_check(&location, ACCESS_WRITE));
@@ -473,7 +531,7 @@ int64_t linux_remove(int folder, uint64_t path, bool is_folder) {
     int64_t result = linux_find_path(folder, path, &location);
 
     if (result == 0) {
-        result = find_entry(&location, &entry);
+        result = linux_find_entry(&location, &entry);
     }
     if (result == LINUX_NOT_FOUND && !is_folder && forget_socket(path)) {
         return 0;
@@ -523,7 +581,7 @@ int64_t linux_rename(int old_folder, uint64_t old_path, int new_folder, uint64_t
         result = linux_find_path(new_folder, new_path, &new);
     }
     if (result == 0) {
-        result = find_entry(&old, &entry);
+        result = linux_find_entry(&old, &entry);
     }
     if (result == 0) {
         result = linux_problem(permissions_check(&old, ACCESS_WRITE));
@@ -541,7 +599,7 @@ int64_t linux_rename(int old_folder, uint64_t old_path, int new_folder, uint64_t
         return LINUX_BUSY;
     }
 
-    result = find_entry(&new, &replaced);
+    result = linux_find_entry(&new, &replaced);
     if ((result == 0 || result == LINUX_NOT_FOUND) && entry.is_folder && is_inside(new.path, old.path)) {
         return LINUX_BAD_VALUE;
     }
@@ -572,7 +630,7 @@ int64_t linux_rename(int old_folder, uint64_t old_path, int new_folder, uint64_t
         // Moving a folder would also change what is inside it. Programs copy it
         // instead if this says that it is another drive.
         location_add(new.path, "..", 2);
-        result = find_entry(&new, &parent);
+        result = linux_find_entry(&new, &parent);
         if (result != 0) {
             return result;
         }
@@ -613,7 +671,7 @@ int64_t linux_get_folder(uint64_t address, uint64_t size) {
 
 static int64_t enter(const struct Location* location) {
     struct FatEntry entry;
-    int64_t result = find_entry(location, &entry);
+    int64_t result = linux_find_entry(location, &entry);
 
     if (result == 0 && !entry.is_folder) {
         result = LINUX_NOT_A_FOLDER;

@@ -66,6 +66,10 @@ struct Console* console_open() {
     return NULL;
 }
 
+int console_number(const struct Console* console) {
+    return console != NULL ? console - consoles : 0;
+}
+
 #define KEEP_FREE_PAGES 256 // 1 MB for everything else
 
 static uint64_t count_pixel_pages(const struct ConsoleBox* box) {
@@ -86,7 +90,7 @@ bool console_show_pixels(const struct ConsoleBox* box, const uint32_t* pixels) {
     uint64_t num_pages = count_pixel_pages(box);
 
     console_remove_pixels(console);
-    if (pages_available() < num_pages + KEEP_FREE_PAGES) {
+    if (pages_available_for_kernel() < num_pages + KEEP_FREE_PAGES) {
         return false;
     }
     console->pixels = pages_alloc(num_pages);

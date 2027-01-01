@@ -42,4 +42,8 @@ SECTIONS
 
 	. = ALIGN(4096);
 	kernel_end = .;
+
+	/* Programs with a fixed address are from here on (see user_memory.h). Big things
+	   belong in memory from pages_alloc instead. */
+	ASSERT(kernel_end <= 4M, "The kernel is too big: it must end below 4 MB")
 }

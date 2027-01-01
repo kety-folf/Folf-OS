@@ -1,4 +1,5 @@
 #include "user_memory.h"
+#include "layout.h"
 #include "pages.h"
 #include "processors.h"
 #include "program.h"
@@ -16,10 +17,31 @@
 #define TABLE_SIZE 512
 #define TABLE_PAGES (512ull * PAGE_SIZE) // what one table of pages covers
 #define USER_SLOT (USER_START >> 39) // each place in the top table is 512 GB
+
+// All real memory once more, only for the kernel. The pages of programs are used there,
+// because the normal address could be covered by a low part.
+#define REAL_SLOT 2
+#define REAL_MEMORY ((uint64_t) REAL_SLOT << 39)
+
+// The pages of a low part are in the same tables as all others of the program, in a place
+// that is never used otherwise. So they are copied, counted and freed with them. The CPU
+// finds them in two more tables, which are copies of the kernel's except for this part.
+#define LOW_PLACE (USER_START + 0x4000000000)
+#define LOW_TABLE 511 // where the address of the first one is, in the program's top table
+#define LARGE_PAGE 0x200000ull // what an entry of the second one covers
+#define MAX_LOW 128
+#define SMALL_MEMORY 0x3800000ull // 56 MB: what is left of 64 MB, as some isn't usable
+
 #define EFER 0xC0000080
 #define EFER_NO_RUN (1 << 11)
 
 static bool has_no_run = false;
+static uint64_t low_end = USER_LOW_START;
+static uint64_t* low_tables[MAX_LOW]; // the first ones, or NULL
+
+static void* reach(uint64_t entry) {
+    return (void*) (REAL_MEMORY + (entry & ADDRESS_MASK));
+}
 
 // Make the CPU forget pages it remembered.
 static void forget_pages() {
@@ -55,8 +77,101 @@ void user_memory_init_processor() {
     }
 }
 
+// ---- The low part ----
+
+void user_memory_keep_low() {
+    uint64_t memory = pages_total() * PAGE_SIZE;
+    uint64_t size = memory / 4 < USER_LOW_SIZE ? memory / 4 : USER_LOW_SIZE;
+
+    if (memory < SMALL_MEMORY) {
+        size = 0; // everything else needs it more
+    }
+    low_end = USER_LOW_START + size / LARGE_PAGE * LARGE_PAGE;
+    pages_keep_for_programs(USER_LOW_START, low_end);
+    page_table_l4[REAL_SLOT] = (uint64_t) page_table_l3 | PAGE_PRESENT | PAGE_WRITABLE;
+}
+
+uint64_t user_memory_low_end() {
+    return low_end;
+}
+
+static uint64_t* get_low_table(uint64_t memory) {
+    return memory & PAGE_PRESENT ? (uint64_t*) ((uint64_t*) (memory & ADDRESS_MASK))[LOW_TABLE] : NULL;
+}
+
+// What the CPU has to use for the first 512 GB
+static uint64_t get_first_entry(uint64_t memory) {
+    uint64_t* table = get_low_table(memory);
+
+    return table != NULL ? (uint64_t) table | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER
+        : (uint64_t) page_table_l3 | PAGE_PRESENT | PAGE_WRITABLE;
+}
+
+static void use_memory(uint64_t memory) {
+    processors_page_table()[USER_SLOT] = memory;
+    processors_page_table()[0] = get_first_entry(memory);
+    forget_pages();
+}
+
+static bool make_low_tables(uint64_t memory) {
+    uint64_t* top = (uint64_t*) (memory & ADDRESS_MASK);
+    uint64_t* first = pages_alloc(1);
+    uint64_t* second = pages_alloc(1);
+    int number = 0;
+
+    while (number < MAX_LOW && low_tables[number] != NULL) {
+        number++;
+    }
+    if (first == NULL || second == NULL || number == MAX_LOW) {
+        if (first != NULL) {
+            pages_free(first, 1);
+        }
+        if (second != NULL) {
+            pages_free(second, 1);
+        }
+        return false;
+    }
+
+    memcpy(first, page_table_l3, PAGE_SIZE);
+    first[0] = (uint64_t) second | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
+    memcpy(second, page_table_l2, PAGE_SIZE);
+
+    uint64_t place = top[LOW_PLACE >> 30 & (TABLE_SIZE - 1)];
+    for (uint64_t i = USER_LOW_START / LARGE_PAGE; i < low_end / LARGE_PAGE; i++) {
+        second[i] = place & PAGE_PRESENT ? ((const uint64_t*) (place & ADDRESS_MASK))[i] : 0;
+    }
+    low_tables[number] = first;
+    top[LOW_TABLE] = (uint64_t) first;
+    return true;
+}
+
+static void free_low_tables(uint64_t memory) {
+    uint64_t* first = get_low_table(memory);
+
+    for (int i = 0; first != NULL && i < MAX_LOW; i++) {
+        if (low_tables[i] == first) {
+            low_tables[i] = NULL;
+        }
+    }
+    if (first != NULL) {
+        ((uint64_t*) (memory & ADDRESS_MASK))[LOW_TABLE] = 0;
+        pages_free((void*) (first[0] & ADDRESS_MASK), 1);
+        pages_free(first, 1);
+    }
+}
+
+void user_memory_kernel_changed() {
+    for (int i = 0; i < MAX_LOW; i++) {
+        if (low_tables[i] != NULL) {
+            memcpy(low_tables[i] + 1, page_table_l3 + 1, PAGE_SIZE - sizeof(uint64_t));
+        }
+    }
+}
+
+// ---- All of it ----
+
 void user_memory_create() {
-    processors_page_table()[USER_SLOT] = 0;
+    use_memory(0);
 }
 
 // Free a table and everything in it. Level 0 is a page of the program itself.
@@ -75,8 +190,8 @@ static void free_table(uint64_t entry, int level) {
 void user_memory_destroy() {
     uint64_t entry = processors_page_table()[USER_SLOT];
 
-    processors_page_table()[USER_SLOT] = 0;
-    forget_pages();
+    use_memory(0);
+    free_low_tables(entry);
     if (entry & PAGE_PRESENT) {
         free_table(entry, 3);
     }
@@ -85,14 +200,15 @@ void user_memory_destroy() {
 // Copy a table and everything in it. Returns 0 if there isn't enough memory.
 static uint64_t copy_table(uint64_t entry, int level) {
     const uint64_t* from = (const uint64_t*) (entry & ADDRESS_MASK);
-    uint64_t* to = pages_available() > PROGRAM_KEEP_FREE_PAGES && !tasks_current()->is_stop_wanted ? pages_alloc(1) : NULL;
+    uint64_t* to = tasks_current()->is_stop_wanted ? NULL : level == 0 ? pages_alloc_for_program(PROGRAM_KEEP_FREE_PAGES)
+        : pages_available_for_kernel() > PROGRAM_KEEP_FREE_PAGES ? pages_alloc(1) : NULL;
 
     if (to == NULL) {
         return 0;
     }
     uint64_t result = (uint64_t) to | (entry & ~ADDRESS_MASK);
     if (level == 0) {
-        memcpy(to, from, PAGE_SIZE);
+        memcpy(reach((uint64_t) to), reach((uint64_t) from), PAGE_SIZE);
         return result;
     }
 
@@ -117,7 +233,16 @@ static uint64_t copy_table(uint64_t entry, int level) {
 uint64_t user_memory_copy() {
     uint64_t entry = processors_page_table()[USER_SLOT];
 
-    return entry & PAGE_PRESENT ? copy_table(entry, 3) : 0;
+    uint64_t copy = entry & PAGE_PRESENT ? copy_table(entry, 3) : 0;
+
+    if (copy != 0 && get_low_table(copy) != NULL) {
+        ((uint64_t*) (copy & ADDRESS_MASK))[LOW_TABLE] = 0; // that is the one of the original
+        if (!make_low_tables(copy)) {
+            free_table(copy, 3);
+            return 0;
+        }
+    }
+    return copy;
 }
 
 static uint64_t count_pages(uint64_t entry, int level) {
@@ -136,6 +261,53 @@ uint64_t user_memory_count(uint64_t memory) {
     return memory & PAGE_PRESENT ? count_pages(memory, 3) : 0;
 }
 
+// The entry of a page in any memory. If there is none, next is where to go on.
+static uint64_t look_at(uint64_t memory, uint64_t address, uint64_t* next) {
+    uint64_t place = address < USER_START ? address + LOW_PLACE : address;
+
+    for (int shift = 30; shift >= 12; shift -= 9) {
+        uint64_t size = 1ull << (shift + 9);
+
+        if (!(memory & PAGE_PRESENT)) {
+            *next = (address / size + 1) * size;
+            return 0;
+        }
+        memory = ((const uint64_t*) (memory & ADDRESS_MASK))[place >> shift & (TABLE_SIZE - 1)];
+    }
+    *next = address + PAGE_SIZE;
+    return memory & (PAGE_PRESENT | PAGE_KEPT_FREE) ? memory : 0;
+}
+
+bool user_memory_next_part(uint64_t memory, struct MemoryPart* part) {
+    const uint64_t rights = PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE | PAGE_NO_RUN;
+    uint64_t address = part->end != 0 ? part->end : USER_LOW_START;
+    uint64_t entry = 0;
+    uint64_t next;
+
+    for (; entry == 0; address = entry == 0 ? next : address) {
+        if (address >= low_end && address < USER_START) {
+            address = USER_START;
+        }
+        if (address >= USER_STACK_END) {
+            return false;
+        }
+        entry = look_at(memory, address, &next);
+    }
+
+    uint64_t last = address < USER_START ? low_end : USER_STACK_END;
+    bool is_usable = (entry & PAGE_PRESENT) && (entry & PAGE_USER);
+    *part = (struct MemoryPart) { address, next, is_usable, is_usable && (entry & PAGE_WRITABLE), is_usable && !(entry & PAGE_NO_RUN) };
+    while (part->end < last) {
+        uint64_t other = look_at(memory, part->end, &next);
+
+        if (other == 0 || ((other ^ entry) & rights) != 0) {
+            break;
+        }
+        part->end = next;
+    }
+    return true;
+}
+
 uint64_t user_memory_of_processor(int number) {
     return processors_page_table_of(number)[USER_SLOT];
 }
@@ -144,8 +316,7 @@ uint64_t user_memory_switch(uint64_t memory) {
     uint64_t old = processors_page_table()[USER_SLOT];
 
     if (memory != old) {
-        processors_page_table()[USER_SLOT] = memory;
-        forget_pages();
+        use_memory(memory);
     }
 
     return old;
@@ -158,6 +329,9 @@ uint64_t user_memory_current() {
 // Find the entry for a page. Missing tables are made if asked, otherwise the
 // result is NULL.
 static uint64_t* find_page(uint64_t address, bool make_tables) {
+    uint64_t low_address = address < USER_START ? address : 0;
+
+    address += low_address != 0 ? LOW_PLACE : 0;
     uint64_t* entry = &processors_page_table()[address >> 39 & (TABLE_SIZE - 1)];
 
     for (int shift = 30; shift >= 12; shift -= 9) {
@@ -169,6 +343,10 @@ static uint64_t* find_page(uint64_t address, bool make_tables) {
             }
             memset(table, 0, PAGE_SIZE);
             *entry = (uint64_t) table | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
+            if (low_address != 0 && shift == 12) {
+                const uint64_t* first = get_low_table(user_memory_current());
+                ((uint64_t*) (first[0] & ADDRESS_MASK))[low_address / LARGE_PAGE] = *entry;
+            }
         }
         entry = (uint64_t*) (*entry & ADDRESS_MASK) + (address >> shift & (TABLE_SIZE - 1));
     }
@@ -176,8 +354,25 @@ static uint64_t* find_page(uint64_t address, bool make_tables) {
     return entry;
 }
 
+// Where the part of memory with this address ends, or 0 if programs can't have it
+static uint64_t find_end(uint64_t address) {
+    if (address >= USER_START) {
+        return address < USER_STACK_END ? USER_STACK_END : 0;
+    }
+    return address >= USER_LOW_START && address < low_end && get_low_table(user_memory_current()) != NULL ? low_end : 0;
+}
+
 static bool is_user_address(uint64_t address) {
-    return address >= USER_START && address < USER_STACK_END;
+    return find_end(address) != 0;
+}
+
+bool user_memory_is_place(uint64_t address, uint64_t size) {
+    return is_user_address(address) && size <= find_end(address) - address;
+}
+
+bool user_memory_add_low() {
+    // this makes the top table, if there isn't one yet
+    return find_page(USER_START, true) != NULL && make_low_tables(user_memory_current()) && (use_memory(user_memory_current()), true);
 }
 
 uint8_t* user_memory_add_page(uint64_t address, bool can_write, bool can_run) {
@@ -188,12 +383,12 @@ uint8_t* user_memory_add_page(uint64_t address, bool can_write, bool can_run) {
     }
 
     if (!(*entry & PAGE_PRESENT)) {
-        void* page = pages_alloc(1);
+        void* page = pages_alloc_for_program(PROGRAM_KEEP_FREE_PAGES);
 
         if (page == NULL) {
             return NULL;
         }
-        memset(page, 0, PAGE_SIZE);
+        memset(reach((uint64_t) page), 0, PAGE_SIZE);
         *entry = (uint64_t) page | PAGE_PRESENT | PAGE_USER | (has_no_run ? PAGE_NO_RUN : 0);
     }
 
@@ -204,7 +399,7 @@ uint8_t* user_memory_add_page(uint64_t address, bool can_write, bool can_run) {
         *entry &= ~PAGE_NO_RUN;
     }
 
-    return (uint8_t*) (*entry & ADDRESS_MASK);
+    return reach(*entry);
 }
 
 bool user_memory_set_page(uint64_t address, bool can_read, bool can_write, bool can_run) {
@@ -293,7 +488,7 @@ bool user_memory_check(uint64_t address, uint64_t size, bool can_write) {
     if (size == 0) {
         return true;
     }
-    if (!is_user_address(address) || size > USER_STACK_END - address) {
+    if (!user_memory_is_place(address, size)) {
         return false;
     }
 

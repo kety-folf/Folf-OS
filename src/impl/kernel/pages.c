@@ -19,6 +19,12 @@ static uint64_t total = 0;
 static uint64_t available = 0;
 static uint64_t search_start = FIRST_PAGE;
 
+// The part for programs
+static uint64_t kept_start = 0;
+static uint64_t kept_end = 0;
+static uint64_t kept_available = 0;
+static uint64_t kept_search_start = 0;
+
 static bool get_bit(const uint64_t* bits, uint64_t page) {
     return bits[page / 64] >> (page % 64) & 1;
 }
@@ -41,6 +47,12 @@ void pages_init() {
     total = 0;
     available = 0;
     search_start = FIRST_PAGE;
+    kept_start = kept_end = kept_search_start = 0;
+    kept_available = 0;
+}
+
+static bool is_kept(uint64_t page) {
+    return page >= kept_start && page < kept_end;
 }
 
 bool pages_grow(uint64_t end) {
@@ -100,7 +112,17 @@ void pages_take(uint64_t start, uint64_t end) {
         if (get_bit(is_free, page)) {
             set_bit(is_free, page, false);
             available--;
+            kept_available -= is_kept(page);
         }
+    }
+}
+
+void pages_keep_for_programs(uint64_t start, uint64_t end) {
+    kept_start = kept_search_start = start / PAGE_SIZE;
+    kept_end = end / PAGE_SIZE;
+    kept_available = 0;
+    for (uint64_t page = kept_start; page < kept_end; page++) {
+        kept_available += get_bit(is_free, page);
     }
 }
 
@@ -108,6 +130,11 @@ static void* alloc_between(uint64_t start, uint64_t end, uint64_t count) {
     uint64_t found = 0;
 
     for (uint64_t page = start; page < end; page++) {
+        if (is_kept(page)) {
+            found = 0;
+            page = kept_end - 1;
+            continue;
+        }
         // skip 64 used pages at once
         if (page % 64 == 0 && is_free[page / 64] == 0) {
             found = 0;
@@ -132,7 +159,7 @@ static void* alloc_between(uint64_t start, uint64_t end, uint64_t count) {
 }
 
 void* pages_alloc(uint64_t count) {
-    if (count == 0 || count > available) {
+    if (count == 0 || count > pages_available_for_kernel()) {
         return NULL;
     }
 
@@ -145,12 +172,26 @@ void* pages_alloc_low(uint64_t count) {
     uint64_t end = num_pages < PAGES_4_GB ? num_pages : PAGES_4_GB;
     uint64_t old_start = search_start;
 
-    if (count == 0 || count > available) {
+    if (count == 0 || count > pages_available_for_kernel()) {
         return NULL;
     }
     void* pages = alloc_between(FIRST_PAGE, end, count);
     search_start = old_start;
     return pages;
+}
+
+void* pages_alloc_for_program(uint64_t keep_free) {
+    for (uint64_t page = kept_search_start; kept_available > 0 && page < kept_end; page++) {
+        if (get_bit(is_free, page)) {
+            set_bit(is_free, page, false);
+            available--;
+            kept_available--;
+            kept_search_start = page + 1;
+            return (void*) (page * PAGE_SIZE);
+        }
+    }
+
+    return pages_available_for_kernel() > keep_free ? pages_alloc(1) : NULL;
 }
 
 void pages_free(void* start, uint64_t count) {
@@ -165,10 +206,13 @@ void pages_free(void* start, uint64_t count) {
             crash("pages_free was given pages that are not in use");
         }
         set_bit(is_free, page, true);
+        kept_available += is_kept(page);
     }
 
     available += count;
-    if (first < search_start) {
+    if (is_kept(first)) {
+        kept_search_start = first < kept_search_start ? first : kept_search_start;
+    } else if (first < search_start) {
         search_start = first;
     }
 }
@@ -179,4 +223,8 @@ uint64_t pages_total() {
 
 uint64_t pages_available() {
     return available;
+}
+
+uint64_t pages_available_for_kernel() {
+    return available - kept_available;
 }

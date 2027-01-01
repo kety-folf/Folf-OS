@@ -36,7 +36,7 @@ static void remember(uint32_t disk, uint64_t sector, const uint8_t* data) {
     struct Slot* slot = find_slot(disk, sector);
 
     if (slot->data == NULL) {
-        slot->data = pages_available() > pages_total() / MEMORY_PART ? pages_alloc(1) : NULL;
+        slot->data = pages_available_for_kernel() > pages_total() / MEMORY_PART ? pages_alloc(1) : NULL;
         if (slot->data == NULL) {
             return;
         }

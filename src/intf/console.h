@@ -89,6 +89,7 @@ void console_init(); // before printing anything, but after boot_info_init
 
 struct Console* console_main();
 struct Console* console_current(); // of the current task
+int console_number(const struct Console* console); // the main one is 0
 struct Console* console_open(); // an empty one, or NULL if all are used
 void console_release(struct Console* console);
 

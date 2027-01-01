@@ -857,6 +857,24 @@ static enum FatResult grow_folder(struct FatVolume* volume, struct NewName* name
     return FAT_DAMAGED;
 }
 
+static void (*listener)(const struct FatVolume* volume, const struct FatNews* news) = NULL;
+
+void fat_use_listener(void (*function)(const struct FatVolume* volume, const struct FatNews* news)) {
+    listener = function;
+}
+
+bool fat_has_listener() {
+    return listener != NULL;
+}
+
+void fat_tell(const struct FatVolume* volume, const struct FatEntry* entry, enum FatChange change) {
+    struct FatNews news = { .change = change, .entry = entry };
+
+    if (listener != NULL) {
+        listener(volume, &news);
+    }
+}
+
 static uint32_t (*get_date)() = NULL;
 
 void fat_use_clock(uint32_t (*function)()) {
@@ -1044,11 +1062,10 @@ enum FatResult fat_make_folder(struct FatVolume* volume, const char* path) {
         fill_entry(data + ENTRY_SIZE, (const uint8_t*) "..         ", ATTRIBUTE_FOLDER, name.folder, 0);
     }
 
+    struct FatEntry entry = { .is_folder = true, .cluster = cluster, .written = cluster_size(volume) };
     if (!clear_cluster(volume, cluster) || !write_data(volume, fat_cluster_sector(volume, cluster), data)) {
         result = FAT_DEVICE_ERROR;
     } else {
-        struct FatEntry entry = { .is_folder = true, .cluster = cluster, .written = cluster_size(volume) };
-
         result = add_entry(volume, &name, &entry);
     }
 
@@ -1057,6 +1074,7 @@ enum FatResult fat_make_folder(struct FatVolume* volume, const char* path) {
         return result;
     }
 
+    fat_tell(volume, &entry, FAT_WAS_ADDED);
     return flush(volume);
 }
 
@@ -1091,7 +1109,7 @@ enum FatResult fat_remove(struct FatVolume* volume, const struct FatEntry* entry
     return result == FAT_OK ? flush(volume) : result;
 }
 
-enum FatResult fat_remove_name(struct FatVolume* volume, const struct FatEntry* entry) {
+static enum FatResult remove_name(struct FatVolume* volume, const struct FatEntry* entry) {
     if (is_only_read(volume)) {
         return FAT_READ_ONLY;
     }
@@ -1123,6 +1141,15 @@ enum FatResult fat_remove_name(struct FatVolume* volume, const struct FatEntry* 
     }
 
     return flush(volume);
+}
+
+enum FatResult fat_remove_name(struct FatVolume* volume, const struct FatEntry* entry) {
+    enum FatResult result = remove_name(volume, entry);
+
+    if (result == FAT_OK) {
+        fat_tell(volume, entry, FAT_WAS_REMOVED);
+    }
+    return result;
 }
 
 static void set_place(uint8_t* data, FatPlace place, uint32_t size) {
@@ -1164,6 +1191,9 @@ enum FatResult fat_set_read_only(struct FatVolume* volume, const struct FatEntry
 
     changed.is_read_only = is_read_only;
     enum FatResult result = update_entry(volume, &changed, CHANGE_READ_ONLY);
+    if (result == FAT_OK) {
+        fat_tell(volume, entry, FAT_WAS_LABELLED);
+    }
     return result == FAT_OK ? flush(volume) : result;
 }
 
@@ -1175,6 +1205,9 @@ enum FatResult fat_set_date(struct FatVolume* volume, const struct FatEntry* ent
     }
     changed.changed = date;
     enum FatResult result = update_entry(volume, &changed, CHANGE_DATE);
+    if (result == FAT_OK) {
+        fat_tell(volume, entry, FAT_WAS_LABELLED);
+    }
     return result == FAT_OK ? flush(volume) : result;
 }
 
@@ -1306,6 +1339,13 @@ enum FatResult fat_finish(struct FatFile* file, const char* path) {
         struct FatEntry entry = { .cluster = file->first_cluster, .size = file->size, .written = file->size };
 
         result = add_entry(file->volume, &name, &entry);
+        if (result == FAT_OK) {
+            fat_tell(file->volume, &entry, FAT_WAS_ADDED);
+            if (file->size > 0) { // everything was written already
+                fat_tell(file->volume, &entry, FAT_WAS_WRITTEN);
+                fat_tell(file->volume, &entry, FAT_WRITER_CLOSED);
+            }
+        }
     }
 
     return result == FAT_OK ? flush(file->volume) : result;
@@ -1596,8 +1636,14 @@ enum FatResult fat_rename(struct FatVolume* volume, struct FatEntry* entry, cons
         result = flush(volume);
     }
     if (result == FAT_OK) {
-        result = fat_remove_name(volume, entry);
+        struct FatEntry old = *entry;
+        struct FatNews news = { FAT_WAS_MOVED, &old, &renamed, replaced };
+
+        result = remove_name(volume, entry);
         *entry = renamed;
+        if (result == FAT_OK && listener != NULL) {
+            listener(volume, &news);
+        }
     }
 
     return result;

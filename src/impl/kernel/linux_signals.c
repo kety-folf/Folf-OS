@@ -146,6 +146,52 @@ int64_t linux_wait_signal(uint64_t address, uint64_t size) {
     return LINUX_INTERRUPTED;
 }
 
+int64_t linux_get_waiting_signals(uint64_t address, uint64_t size) {
+    uint64_t signals = linux_waiting_signals() & tasks_current()->signals_blocked;
+
+    if (size > sizeof(signals)) {
+        return LINUX_BAD_VALUE;
+    }
+    if (!user_memory_check(address, size, true)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    memcpy((void*) address, &signals, size);
+    return 0;
+}
+
+int64_t linux_wait_for_signals(uint64_t address, uint64_t info, uint64_t time, uint64_t size) {
+    int32_t details[32] = { 0 }; // we don't know who sent it
+    uint64_t signals;
+    int64_t wait;
+
+    if (size != sizeof(signals)) {
+        return LINUX_BAD_VALUE;
+    }
+    if (!user_memory_check(address, size, false) || (info != 0 && !user_memory_check(info, sizeof(details), true))) {
+        return LINUX_BAD_ADDRESS;
+    }
+    memcpy(&signals, (const void*) address, size);
+    int64_t problem = linux_read_wait(time, &wait);
+    if (problem != 0) {
+        return problem;
+    }
+
+    uint64_t start = timer_ms();
+    while ((details[0] = linux_take_signal(signals & ~NEVER_BLOCKED)) == 0) {
+        if (wait >= 0 && timer_ms() - start >= (uint64_t) wait) {
+            return LINUX_TRY_AGAIN;
+        }
+        if (tasks_is_interrupted()) {
+            return LINUX_INTERRUPTED;
+        }
+        timer_rest();
+    }
+    if (info != 0) {
+        memcpy((void*) info, details, sizeof(details));
+    }
+    return details[0];
+}
+
 int64_t linux_block_for_call(uint64_t address, uint64_t size) {
     struct Task* task = tasks_current();
     uint64_t signals;
@@ -347,7 +393,7 @@ static bool make_frame(struct CpuState* state, int signal, uint64_t blocked) {
     uint64_t floats_address = (state->rsp - BELOW_STACK - FLOATS_SIZE) / 16 * 16;
     uint64_t address = (floats_address - sizeof(struct SignalFrame)) / 16 * 16 - 8;
 
-    if (state->rsp < USER_START + PAGE_SIZE || !user_memory_check(address, state->rsp - BELOW_STACK - address, true)
+    if (state->rsp < USER_LOW_START || !user_memory_check(address, state->rsp - BELOW_STACK - address, true)
         || action->function >= HIGHEST_ADDRESS) {
         return false;
     }

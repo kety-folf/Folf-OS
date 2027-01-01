@@ -105,6 +105,33 @@ const char* fat_error(enum FatResult result);
 void fat_use_clock(uint32_t (*get_date)());
 uint32_t fat_date_now();
 
+// Somebody can ask to be told what happens to files, for programs that watch them. NULL to
+// stop. The values are the same as on Linux.
+enum FatChange {
+    FAT_WAS_READ = 0x1,
+    FAT_WAS_WRITTEN = 0x2,
+    FAT_WAS_LABELLED = 0x4, // another date, or if it can be changed
+    FAT_WRITER_CLOSED = 0x8,
+    FAT_READER_CLOSED = 0x10,
+    FAT_WAS_OPENED = 0x20,
+    FAT_WAS_MOVED = 0x40,
+    FAT_WAS_ADDED = 0x100,
+    FAT_WAS_REMOVED = 0x200,
+};
+
+struct FatNews {
+    enum FatChange change;
+    const struct FatEntry* entry;
+    const struct FatEntry* moved_to;
+    const struct FatEntry* replaced; // what had that name before, or NULL
+};
+
+void fat_use_listener(void (*function)(const struct FatVolume* volume, const struct FatNews* news));
+bool fat_has_listener();
+
+// fat.c tells about names and labels. Whoever opens, reads or writes files tells about that.
+void fat_tell(const struct FatVolume* volume, const struct FatEntry* entry, enum FatChange change);
+
 // Use the FAT16, FAT32 or exFAT file system that starts at a sector. False if there isn't one.
 bool fat_mount(struct FatVolume* volume, struct BlockDevice* device, uint64_t start, uint64_t num_sectors);
 

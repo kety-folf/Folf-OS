@@ -22,7 +22,7 @@ static uint64_t pages_left = 1000000;
 
 void* memory_alloc(size_t size) { return calloc(1, size); }
 void* pages_alloc(size_t count) { CHECK(count == 1 && pages_left > 0); pages_left--; return malloc(PAGE_SIZE); }
-uint64_t pages_available() { return pages_left; }
+uint64_t pages_available_for_kernel() { return pages_left; }
 uint64_t pages_total() { return 1000000; }
 
 static bool read_many(struct BlockDevice* device, uint64_t sector, uint32_t count, void* data) {

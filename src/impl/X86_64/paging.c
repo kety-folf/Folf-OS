@@ -3,6 +3,7 @@
 #include "layout.h"
 #include "pages.h"
 #include "string.h"
+#include "user_memory.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -67,6 +68,7 @@ static uint64_t* get_large_page(uint64_t address) {
         }
         memset(table, 0, PAGE_SIZE);
         page_table_l3[number] = (uint64_t) table | PAGE_PRESENT | PAGE_WRITABLE;
+        user_memory_kernel_changed();
     }
     return (uint64_t*) (page_table_l3[number] & ADDRESS_MASK) + address / LARGE_PAGE_SIZE % TABLE_SIZE;
 }

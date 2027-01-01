@@ -1,10 +1,12 @@
 #include "tasks.h"
 #include "console.h"
 #include "cpu_info.h"
+#include "crash.h"
 #include "gdt.h"
 #include "interrupts.h"
 #include "layout.h"
 #include "linux_calls.h"
+#include "pages.h"
 #include "paging.h"
 #include "print.h"
 #include "processors.h"
@@ -20,6 +22,7 @@
 #define STACK_SIZE (8 * PAGE)
 #define TICKS_PER_TURN 10 // how long a program may run before the next one
 
+// Each has one more page below it that can't be used, to notice when it is full.
 struct Stack {
     uint8_t guard[PAGE];
     uint8_t space[STACK_SIZE];
@@ -27,7 +30,6 @@ struct Stack {
 
 extern void task_switch(uint64_t* old_stack, uint64_t new_stack, uint8_t* old_floats, const uint8_t* new_floats);
 
-static struct Stack stacks[MAX_TASKS - 1] __attribute__((aligned(PAGE)));
 static struct Task tasks[MAX_TASKS];
 static struct Task* volatile urgent = NULL;
 
@@ -59,6 +61,11 @@ struct Location* location_current() {
 
 struct Task* tasks_get(int number) {
     return &tasks[number];
+}
+
+// The memory of a program that runs now is only known to its processor.
+uint64_t tasks_memory(const struct Task* task) {
+    return task->state == TASK_RUNNING ? user_memory_of_processor(task->processor) : task->user_memory;
 }
 
 int tasks_number(const struct Task* task) {
@@ -221,9 +228,38 @@ void tasks_run_idle() {
     idle();
 }
 
+// ---- How busy it is ----
+
+#define LOAD_TIME 5000
+#define LOAD_ONE 2048
+
+static uint32_t loads[3];
+static uint64_t next_load = LOAD_TIME;
+
+static void count_load() {
+    // what stays of the old value after 5 s, so that it is the average of 1, 5 and 15 min
+    static const uint32_t kept[3] = { 1884, 2014, 2037 };
+    uint32_t count = 0;
+
+    next_load += LOAD_TIME;
+    for (int i = 1; i < MAX_TASKS; i++) {
+        count += tasks[i].state == TASK_RUNNING || tasks[i].state == TASK_READY;
+    }
+    for (int i = 0; i < 3; i++) {
+        loads[i] = (loads[i] * kept[i] + count * LOAD_ONE * (LOAD_ONE - kept[i])) / LOAD_ONE;
+    }
+}
+
+uint32_t tasks_load(int which) {
+    return loads[which] * 100 / LOAD_ONE;
+}
+
 void tasks_tick(struct CpuState* state) {
     struct Processor* processor = this_processor();
 
+    if (processors_current() == 0 && timer_ms() >= next_load) {
+        count_load();
+    }
     if (processor->current == NULL) {
         return;
     }
@@ -251,6 +287,12 @@ void tasks_tick(struct CpuState* state) {
 
 // ---- Starting and ending ----
 
+static uint32_t last_id = 0;
+
+uint32_t tasks_started() {
+    return last_id;
+}
+
 static void prepare_stack(struct Task* task, void (*begin)()) {
     // what task_switch expects: six registers, then where to continue
     uint64_t* stack = (uint64_t*) task->stack_top - 8;
@@ -265,6 +307,12 @@ static void prepare_stack(struct Task* task, void (*begin)()) {
 }
 
 void tasks_init() {
+    // these would make the kernel too big (see linker.ld)
+    struct Stack* stacks = pages_alloc_low((MAX_TASKS - 1) * sizeof(struct Stack) / PAGE);
+
+    if (stacks == NULL) {
+        crash("There is not enough memory");
+    }
     tasks[0].stack_bottom = (uint64_t) stack_bottom;
     tasks[0].stack_top = (uint64_t) stack_top;
     tasks[0].color = PRINT_COLOR_WHITE | PRINT_COLOR_BLACK << 4;
@@ -301,7 +349,6 @@ static bool is_number_used(int number) {
 }
 
 struct Task* tasks_new() {
-    static uint32_t last_id = 0;
 
     for (int i = 1; i < MAX_TASKS; i++) {
         struct Task* task = &tasks[i];
@@ -455,10 +502,13 @@ static void interrupt(struct Task* program, struct Task* thread, int signal) {
     uint64_t bit = SIGNAL_BIT(signal);
 
     if (signal != SIGNAL_KILL) {
-        if (program->signals_ignored & bit) {
+        bool is_blocked = thread == NULL || (thread->signals_blocked & bit);
+
+        // a blocked one waits, because the program can still choose what it does
+        if ((program->signals_ignored & bit) && !is_blocked) {
             return;
         }
-        if ((program->signals_caught & bit) || thread == NULL || (thread->signals_blocked & bit)) {
+        if ((program->signals_caught & bit) || is_blocked) {
             __atomic_or_fetch(thread != NULL ? &thread->signals_waiting : &program->signals_for_any, bit, __ATOMIC_SEQ_CST);
             return;
         }

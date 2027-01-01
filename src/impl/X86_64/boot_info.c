@@ -1,4 +1,5 @@
 #include "boot_info.h"
+#include "pages.h"
 #include "string.h"
 
 #include <stddef.h>
@@ -109,6 +110,16 @@ static uint64_t info = 0;
 
 void boot_info_init(uint64_t address) {
     info = address < MEMORY_LIMIT ? address : 0;
+}
+
+void boot_info_move() {
+    uint32_t size = info != 0 ? *(const uint32_t*) info : 0;
+    void* copy = size != 0 ? pages_alloc_low((size + PAGE_SIZE - 1) / PAGE_SIZE) : NULL;
+
+    if (copy != NULL) {
+        memcpy(copy, (const void*) info, size);
+        info = (uint64_t) copy;
+    }
 }
 
 // Get the tag after this one, or the first if given NULL. NULL at the end.

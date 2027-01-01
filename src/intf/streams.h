@@ -35,6 +35,7 @@ struct Stream {
     struct SharedFile* file;
     uint64_t position; // in the file
     bool is_adding; // always write at the end of the file
+    bool is_writer; // the file was opened to change it
     enum FatResult problem; // the first one while writing
 };
 
@@ -48,6 +49,7 @@ struct Stream {
 bool stream_make_pipe(struct Stream** reader, struct Stream** writer);
 struct Stream* stream_make_nothing();
 struct Stream* stream_make_file(struct SharedFile* file); // takes over the file
+void stream_tell(const struct Stream* stream, enum FatChange change); // something happened to its file
 struct Stream* stream_make_socket(struct Socket* socket); // the same
 
 enum StreamUse {

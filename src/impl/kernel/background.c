@@ -57,7 +57,7 @@ int64_t background_set(uint64_t new_color, uint64_t address, uint64_t size) {
             return PROBLEM_BAD_ADDRESS;
         }
         if (picture == NULL) {
-            if (pages_available() < count_pages() + KEEP_FREE_PAGES || (picture = pages_alloc(count_pages())) == NULL) {
+            if (pages_available_for_kernel() < count_pages() + KEEP_FREE_PAGES || (picture = pages_alloc(count_pages())) == NULL) {
                 return PROBLEM_NO_MEMORY;
             }
         }

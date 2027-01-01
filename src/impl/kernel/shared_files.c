@@ -281,7 +281,14 @@ enum FatResult shared_files_set_date(struct Drive* drive, const struct FatEntry*
         return fat_set_date(&drive->volume, entry, date);
     }
     set_date(file, date);
+    fat_tell(&drive->volume, entry, FAT_WAS_LABELLED);
     return shared_file_save(file);
+}
+
+// Another file can get the place where its name was.
+static void set_removed(struct SharedFile* file) {
+    file->is_removed = true;
+    file->entry.last_index = UINT32_MAX;
 }
 
 enum FatResult shared_files_remove(struct Drive* drive, const struct FatEntry* entry) {
@@ -293,7 +300,7 @@ enum FatResult shared_files_remove(struct Drive* drive, const struct FatEntry* e
 
     enum FatResult result = fat_remove_name(&drive->volume, entry);
     if (result == FAT_OK) {
-        file->is_removed = true;
+        set_removed(file);
     }
     return result;
 }
@@ -320,7 +327,7 @@ enum FatResult shared_files_rename(struct Drive* drive, struct FatEntry* entry, 
     }
 
     if (old != NULL) {
-        old->is_removed = true;
+        set_removed(old);
     } else if (replaced != NULL) {
         struct FatChain chain = fat_chain_start(&drive->volume, replaced);
         result = fat_chain_cut(&chain, 0);

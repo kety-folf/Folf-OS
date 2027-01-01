@@ -93,11 +93,6 @@ static bool is_listed(const struct Task* task) {
     return task->state != TASK_FREE && task->state != TASK_ENDED && task->program == NULL;
 }
 
-// The memory of a program that runs now is only known to its processor.
-static uint64_t get_memory(const struct Task* task) {
-    return task->state == TASK_RUNNING ? user_memory_of_processor(task->processor) : task->user_memory;
-}
-
 int64_t computer_call_programs(uint64_t address, uint64_t room, uint64_t size) {
     uint64_t count = 0;
 
@@ -124,7 +119,7 @@ int64_t computer_call_programs(uint64_t address, uint64_t room, uint64_t size) {
             .is_system = is_system(task),
             .is_you = task == tasks_program(tasks_current()),
             .work = task->work,
-            .memory = user_memory_count(get_memory(task)) * PAGE_SIZE,
+            .memory = user_memory_count(tasks_memory(task)) * PAGE_SIZE,
             .time = timer_ms() - task->started,
         };
         copy_text(program.name, is_system(task) ? "Folf-OS" : built_in_title(task->name), sizeof(program.name));

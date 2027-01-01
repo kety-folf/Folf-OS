@@ -166,6 +166,13 @@ int tasks_count_free();
 uint64_t tasks_resting_cycles(int processor);
 uint64_t tasks_cycles_per_ms();
 
+// How many tasks had something to do, on average in the last 1, 5 or 15 minutes (0 to 2). In
+// hundredths.
+uint32_t tasks_load(int which);
+
+uint32_t tasks_started(); // ever
+uint64_t tasks_memory(const struct Task* task); // its number, for user_memory.h
+
 // Should the current task stop waiting, because it must end or got a signal?
 bool tasks_is_interrupted();
 

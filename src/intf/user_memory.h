@@ -11,6 +11,11 @@
 //   USER_LOADER_START  what adds shared libraries, for some Linux programs
 //   USER_HEAP_START    memory it asks for while running
 //   USER_STACK_END     its stack, which grows down from here
+//
+// Most of these programs for Linux can be anywhere. But some have a fixed address, usually
+// 4 MB, where the kernel has memory too. They get a low part, from USER_LOW_START on. Only
+// for such a program it is instead of the kernel's memory there, and that is why pages.h
+// keeps the real memory at those addresses for programs.
 #define USER_START 0x8000000000
 #define USER_IMAGE_END (USER_START + 0x4000000) // 64 MB
 #define USER_LOADER_START USER_IMAGE_END
@@ -18,8 +23,20 @@
 #define USER_HEAP_START (USER_START + 0x10000000)
 #define USER_HEAP_END (USER_START + 0x1010000000) // 64 GB. Linux programs also use what is above.
 #define USER_STACK_END (USER_START + 0x3FFFFFF000)
+#define USER_LOW_START 0x400000ull
+#define USER_LOW_SIZE 0x4000000ull // 64 MB, less with a small memory, and nothing below 64 MB
 #define USER_STACK_SIZE (256 * 1024)
 #define USER_LINUX_STACK_SIZE (1024 * 1024)
+
+// Decide how big the low part can be, and keep that memory for programs.
+void user_memory_keep_low();
+uint64_t user_memory_low_end();
+
+// Give the current program a low part. False if there is no memory left.
+bool user_memory_add_low();
+
+// The kernel's own list of memory has changed. Programs with a low part have a copy.
+void user_memory_kernel_changed();
 
 // Call once on every processor.
 void user_memory_init_processor();
@@ -44,7 +61,7 @@ uint64_t user_memory_count(uint64_t memory);
 uint64_t user_memory_of_processor(int number); // what it uses now
 
 // Add one page, filled with zeros. If it exists already, it only gains the
-// permissions. Returns where the kernel can write to it, or NULL if there is
+// permissions. Returns where the kernel can always write to it, or NULL if there is
 // no memory left.
 uint8_t* user_memory_add_page(uint64_t address, bool can_write, bool can_run);
 
@@ -54,6 +71,21 @@ uint8_t* user_memory_add_page(uint64_t address, bool can_write, bool can_run);
 // filled with zeros. Without any permissions, its place is only kept free. False if
 // there is no memory left. Call user_memory_changed() when done.
 bool user_memory_set_page(uint64_t address, bool can_read, bool can_write, bool can_run);
+
+// Is all of this in the parts of memory that the current program can have?
+bool user_memory_is_place(uint64_t address, uint64_t size);
+
+// Pages next to each other that can be used in the same way
+struct MemoryPart {
+    uint64_t start;
+    uint64_t end;
+    bool can_read;
+    bool can_write;
+    bool can_run;
+};
+
+// Find the part after this one, in any memory. Start with everything 0. False at the end.
+bool user_memory_next_part(uint64_t memory, struct MemoryPart* part);
 
 // Is there a page here, or is its place kept free?
 bool user_memory_is_taken(uint64_t address);

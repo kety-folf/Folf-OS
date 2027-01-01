@@ -38,12 +38,16 @@ static int16_t get_socket_ready(const struct Socket* socket) {
 }
 
 bool linux_can_wait(const struct LinuxFile* file) {
-    return file->kind == LINUX_TERMINAL || file->kind == LINUX_PIPE || file->kind == LINUX_SOCKET || file->kind == LINUX_WATCH;
+    return file->kind == LINUX_TERMINAL || file->kind == LINUX_PIPE || file->kind == LINUX_SOCKET || file->kind == LINUX_WATCH
+        || linux_is_event(file);
 }
 
 int16_t linux_get_ready(const struct LinuxFile* file, int16_t wanted) {
     if (file->kind == LINUX_WATCH) {
         return wanted & (linux_watch_is_ready(file->watch) ? READY_READ : 0);
+    }
+    if (linux_is_event(file)) {
+        return wanted & linux_event_ready(file);
     }
     if (file->kind == LINUX_SOCKET) {
         return get_socket_ready(file->stream->socket) & (wanted | NO_WRITER | NO_READER);

@@ -25,6 +25,9 @@ const uint8_t enter_kernel[1], enter_kernel_end[1];
 #include "../src/uefi/disk.c"
 #include "../src/uefi/loader.c"
 
+static uint8_t moved_info[0x10000] __attribute__((aligned(8)));
+void* pages_alloc_low(uint64_t count) { return count * 4096 <= sizeof(moved_info) ? moved_info : NULL; }
+
 __attribute__((noreturn)) void kernel_file_start() { longjmp(started, 1); }
 
 #define CHECK(condition) do { \

@@ -151,6 +151,27 @@ static const char* make_stack(struct Task* task, const struct LinuxImage* image,
     return is_done ? NULL : "too many arguments";
 }
 
+// Others can read them in /proc.
+static bool keep_arguments(struct LinuxProgram* program, const struct ProgramPlan* plan) {
+    uint32_t size = 0;
+
+    for (int i = 0; i < plan->count; i++) {
+        size += strlen(plan->words[i]) + 1;
+    }
+    program->file = plan->location;
+    program->arguments = memory_alloc(size + 1);
+    if (program->arguments == NULL) {
+        return false;
+    }
+    for (int i = 0; i < plan->count; i++) {
+        size_t length = strlen(plan->words[i]) + 1;
+
+        memcpy(program->arguments + program->arguments_size, plan->words[i], length);
+        program->arguments_size += length;
+    }
+    return true;
+}
+
 const char* linux_program_init(struct Task* task, const struct LinuxImage* image, const struct ProgramPlan* plan) {
     struct LinuxProgram* program = memory_alloc(sizeof(*program));
 
@@ -160,7 +181,7 @@ const char* linux_program_init(struct Task* task, const struct LinuxImage* image
     task->linux_program = program;
     task->linux_thread = memory_alloc(sizeof(*task->linux_thread));
     program->input = memory_alloc(sizeof(*program->input));
-    if (task->linux_thread == NULL || program->input == NULL || !linux_open_first(program, task)) {
+    if (task->linux_thread == NULL || program->input == NULL || !keep_arguments(program, plan) || !linux_open_first(program, task)) {
         return "not enough memory";
     }
     program->input->users = 1;
@@ -176,14 +197,19 @@ bool linux_program_copy(struct Task* child, const struct Task* parent) {
     const struct Task* whole = tasks_program(parent);
     struct LinuxProgram* program = memory_alloc(sizeof(*program));
 
+    char* arguments = memory_alloc(parent->linux_program->arguments_size + 1);
+
     child->linux_thread = memory_alloc(sizeof(*child->linux_thread));
-    if (program == NULL || child->linux_thread == NULL || !open_files_init(child)) {
+    if (program == NULL || arguments == NULL || child->linux_thread == NULL || !open_files_init(child)) {
         memory_free(program);
+        memory_free(arguments);
         memory_free(child->linux_thread);
         return false;
     }
 
     *program = *parent->linux_program;
+    program->arguments = arguments;
+    memcpy(arguments, parent->linux_program->arguments, program->arguments_size);
     program->is_memory_changing = false;
     for (int i = 0; i < LINUX_FILES; i++) {
         if (program->numbers[i] != NULL) {
@@ -237,6 +263,7 @@ void linux_program_end(struct Task* task) {
     if (task->linux_program != NULL) {
         linux_close_all(task->linux_program);
         release_input(task->linux_program);
+        memory_free(task->linux_program->arguments);
         memory_free(task->linux_program);
         task->linux_program = NULL;
     }

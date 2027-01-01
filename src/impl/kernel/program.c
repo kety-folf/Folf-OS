@@ -235,11 +235,12 @@ static const char* load_loader(const char* path, uint64_t* start) {
     return problem;
 }
 
-static const char* load_linux(struct Task* task, const uint8_t* file, uint32_t size, const struct ProgramPlan* plan) {
+// base is 0 for a program with a fixed address.
+static const char* load_linux(struct Task* task, const uint8_t* file, uint32_t size, uint64_t base, const struct ProgramPlan* plan) {
     const char* path;
-    uint64_t start = task->start + USER_START;
+    uint64_t start = task->start + base;
     bool has_loader = elf_needs_loader(file, size, &path);
-    const char* problem = load_parts(file, USER_START);
+    const char* problem = load_parts(file, base);
 
     task->start = start;
     if (problem == NULL && has_loader) {
@@ -249,12 +250,12 @@ static const char* load_linux(struct Task* task, const uint8_t* file, uint32_t s
         return problem;
     }
 
-    const struct LinuxImage image = { file, USER_START, start, has_loader ? USER_LOADER_START : 0 };
+    const struct LinuxImage image = { file, base, start, has_loader ? USER_LOADER_START : 0 };
     return linux_program_init(task, &image, plan);
 }
 
-// Our own programs have a fixed address. Those for Linux must be movable, because the
-// kernel is at the address that they normally have.
+// Our own programs have a fixed address. Those for Linux are usually movable. If not, they
+// get a low part of the memory (see user_memory.h).
 static const char* load_file(struct Task* task, const uint8_t* file, uint32_t size, const struct ProgramPlan* plan) {
     const char* problem;
 
@@ -264,10 +265,13 @@ static const char* load_file(struct Task* task, const uint8_t* file, uint32_t si
     }
 
     if (elf_check(file, size, true, 0, USER_IMAGE_END - USER_START, &task->start)) {
-        return load_linux(task, file, size, plan);
+        return load_linux(task, file, size, USER_START, plan);
+    }
+    if (elf_check(file, size, false, USER_LOW_START, user_memory_low_end(), &task->start)) {
+        return user_memory_add_low() ? load_linux(task, file, size, 0, plan) : "not enough memory";
     }
     if (elf_check(file, size, false, 0, USER_START, &task->start)) {
-        return "this Linux program must be built with -pie or -static-pie (see docs/linux.md)";
+        return "this Linux program has an address that Folf-OS can't give it (see docs/linux.md)";
     }
     return "not a program";
 }

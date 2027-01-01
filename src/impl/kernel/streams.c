@@ -62,6 +62,10 @@ struct Stream* stream_make_file(struct SharedFile* file) {
     return stream;
 }
 
+void stream_tell(const struct Stream* stream, enum FatChange change) {
+    fat_tell(&shared_file_drive(stream->file)->volume, shared_file_entry(stream->file), change);
+}
+
 struct Stream* stream_make_socket(struct Socket* socket) {
     struct Stream* stream = make(STREAM_SOCKET);
 
@@ -114,6 +118,8 @@ const char* stream_open(const struct Location* location, enum StreamUse use, str
     }
     // a new file too, because several programs can print to it
     (*stream)->is_adding = is_writing;
+    (*stream)->is_writer = is_writing;
+    stream_tell(*stream, FAT_WAS_OPENED);
     return NULL;
 }
 
@@ -132,6 +138,7 @@ enum FatResult stream_release(struct Stream* stream) {
     }
 
     if (stream->kind == STREAM_FILE) {
+        stream_tell(stream, stream->is_writer ? FAT_WRITER_CLOSED : FAT_READER_CLOSED);
         result = shared_file_close(stream->file);
     } else if (stream->kind == STREAM_SOCKET) {
         socket_close(stream->socket);
@@ -214,6 +221,7 @@ static int64_t write_pipe(struct Pipe* pipe, const uint8_t* data, uint64_t size,
 static int64_t use_file(struct Stream* stream, uint8_t* to, const uint8_t* from, uint64_t size) {
     uint64_t total = 0;
 
+    stream_tell(stream, to != NULL ? FAT_WAS_READ : FAT_WAS_WRITTEN);
     while (total < size) {
         uint64_t length = size - total < BYTES_PER_TURN ? size - total : BYTES_PER_TURN;
         uint32_t done = 0;

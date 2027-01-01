@@ -1,5 +1,6 @@
 #include "linux_calls.h"
 #include "built_in.h"
+#include "console.h"
 #include "memory.h"
 #include "net.h"
 #include "open_files.h"
@@ -78,10 +79,17 @@ static int find_number(uint64_t lowest) {
     return LINUX_TOO_MANY_FILES;
 }
 
+static bool is_terminal(const char* name) {
+    static const char start[] = "/dev/pts/";
+
+    return strcmp(name, "/dev/tty") == 0 || (memcmp(name, start, sizeof(start) - 1) == 0
+        && name[sizeof(start) - 1] == '0' + console_number(console_current()) && name[sizeof(start)] == '\0');
+}
+
 static enum LinuxFileKind find_device(const char* name) {
     return strcmp(name, "/dev/null") == 0 ? LINUX_NULL
         : strcmp(name, "/dev/zero") == 0 ? LINUX_ZERO
-        : strcmp(name, "/dev/tty") == 0 ? LINUX_TERMINAL
+        : is_terminal(name) ? LINUX_TERMINAL
         : strcmp(name, "/dev/random") == 0 || strcmp(name, "/dev/urandom") == 0 ? LINUX_RANDOM
         : LINUX_NOTHING;
 }
@@ -91,6 +99,7 @@ static int64_t open_location(struct LinuxFile* file, const struct Location* loca
     struct FatVolume* volume = &location->drive->volume;
     struct FatEntry entry;
     bool is_writing = linux_can_write(file) || (file->flags & FLAG_EMPTY);
+    bool is_new = false;
     enum FatResult result = permissions_check(location, ACCESS_READ);
 
     if (result == FAT_OK) {
@@ -100,6 +109,7 @@ static int64_t open_location(struct LinuxFile* file, const struct Location* loca
         result = permissions_check(location, ACCESS_WRITE);
         if (result == FAT_OK) {
             result = fat_write_whole(volume, location->path, NULL, 0);
+            is_new = true;
         }
         if (result == FAT_OK) {
             result = fat_find(volume, location->path, &entry);
@@ -117,6 +127,7 @@ static int64_t open_location(struct LinuxFile* file, const struct Location* loca
         }
         file->kind = LINUX_FOLDER;
         file->folder = *location;
+        fat_tell(volume, &entry, FAT_WAS_OPENED);
         return 0;
     }
     if (file->flags & FLAG_FOLDER) {
@@ -140,6 +151,9 @@ static int64_t open_location(struct LinuxFile* file, const struct Location* loca
     }
     if (file->flags & FLAG_EMPTY) {
         result = shared_file_cut(file->file, 0);
+        if (!is_new) {
+            fat_tell(volume, shared_file_entry(file->file), FAT_WAS_WRITTEN);
+        }
     }
     file->stream = result == FAT_OK ? stream_make_file(file->file) : NULL;
     if (file->stream == NULL) {
@@ -147,7 +161,10 @@ static int64_t open_location(struct LinuxFile* file, const struct Location* loca
         return result == FAT_OK ? LINUX_NO_MEMORY : linux_problem(result);
     }
     file->kind = LINUX_FILE;
+    file->folder = *location;
     file->stream->is_adding = file->flags & FLAG_APPEND;
+    file->stream->is_writer = linux_can_write(file);
+    stream_tell(file->stream, FAT_WAS_OPENED);
     return 0;
 }
 
@@ -221,6 +238,14 @@ static bool make_text(const char* name, struct LinuxFile* file) {
     return true;
 }
 
+void linux_tell_folder(const struct LinuxFile* file, enum FatChange change) {
+    struct FatEntry entry;
+
+    if (fat_has_listener() && linux_find_entry(&file->folder, &entry) == 0 && entry.is_folder) {
+        fat_tell(&file->folder.drive->volume, &entry, change);
+    }
+}
+
 static int64_t release(struct LinuxFile* file) {
     if (--file->users > 0) {
         return 0;
@@ -228,18 +253,63 @@ static int64_t release(struct LinuxFile* file) {
     linux_forget_watched(file);
     if (file->kind == LINUX_WATCH) {
         linux_close_watch(file->watch);
+    } else if (linux_is_event(file)) {
+        linux_close_event(file);
+    } else if (file->kind == LINUX_FOLDER) {
+        linux_tell_folder(file, FAT_READER_CLOSED);
     }
     enum FatResult result = stream_release(file->stream);
+    memory_free(file->made);
     memory_free(file);
     return linux_problem(result);
 }
 
+// Open something in /proc that isn't on a disk. If that is an open file, it gets one more
+// number.
+static int64_t open_proc(const char* name, int flags, struct LinuxFile* same) {
+    enum LinuxProcKind kind = linux_proc_kind(name);
+    struct LinuxFile* file = same;
+    int number = find_number(0);
+
+    if (same == NULL) {
+        if (kind != PROC_FOLDER && kind != PROC_FILE) {
+            return LINUX_NOT_FOUND;
+        }
+        if ((flags & FLAG_ACCESS) != FLAG_READ_ONLY) {
+            return kind == PROC_FOLDER ? LINUX_IS_A_FOLDER : LINUX_NO_PERMISSION;
+        }
+        if (kind == PROC_FILE && (flags & FLAG_FOLDER)) {
+            return LINUX_NOT_A_FOLDER;
+        }
+        file = make_file(kind == PROC_FOLDER ? LINUX_PROC_FOLDER : LINUX_TEXT, flags);
+        if (file == NULL) {
+            return LINUX_NO_MEMORY;
+        }
+        memcpy(file->text, name, LINUX_TEXT_SIZE);
+        file->is_proc = true;
+    } else {
+        file->users++;
+    }
+    program()->numbers[number] = file;
+    program()->close_on_start[number] = flags & FLAG_CLOSE_ON_START;
+    return number;
+}
+
 int64_t linux_open(int folder, uint64_t path, int flags) {
-    struct Location location;
+    struct Location location = { 0 };
     char start[48]; // enough for all special names
+    char name[LINUX_TEXT_SIZE];
 
     if (find_number(0) < 0) {
         return LINUX_TOO_MANY_FILES;
+    }
+
+    if (linux_proc_find(folder, path, true, name)) {
+        struct LinuxFile* same = linux_proc_follow(name, &location);
+
+        if (same != NULL || location.drive == NULL) {
+            return open_proc(name, flags, same);
+        }
     }
 
     enum LinuxFileKind device = user_memory_copy_text(path, start, sizeof(start)) ? find_device(start) : LINUX_NOTHING;
@@ -272,17 +342,20 @@ int64_t linux_open(int folder, uint64_t path, int flags) {
     return number;
 }
 
-int64_t linux_add_watch(struct LinuxWatch* watch, int flags) {
+int64_t linux_add_file(enum LinuxFileKind kind, void* data, int flags) {
     int number = find_number(0);
+    struct LinuxFile* file = number < 0 ? NULL : make_file(kind, flags);
 
-    if (flags & ~FLAG_CLOSE_ON_START) {
-        return LINUX_BAD_VALUE;
-    }
-    struct LinuxFile* file = number < 0 ? NULL : make_file(LINUX_WATCH, flags | FLAG_BOTH);
     if (file == NULL) {
         return number < 0 ? number : LINUX_NO_MEMORY;
     }
-    file->watch = watch;
+    if (kind == LINUX_WATCH) {
+        file->watch = data;
+    } else if (kind == LINUX_CHANGES) {
+        file->changes = data;
+    } else {
+        file->event = data;
+    }
     set_number(number, file);
     return number;
 }
@@ -374,6 +447,23 @@ int64_t linux_close(uint64_t number) {
     }
     program()->numbers[number] = NULL;
     return release(file);
+}
+
+#define RANGE_OWN_LIST 2 // nobody else has the same one here
+#define RANGE_ON_START 4
+
+int64_t linux_close_range(uint32_t first, uint32_t last, int flags) {
+    if (first > last || (flags & ~(RANGE_OWN_LIST | RANGE_ON_START))) {
+        return LINUX_BAD_VALUE;
+    }
+    for (uint32_t i = first; i <= last && i < LINUX_FILES; i++) {
+        if (flags & RANGE_ON_START) {
+            program()->close_on_start[i] = true;
+        } else {
+            linux_close(i);
+        }
+    }
+    return 0;
 }
 
 void linux_release_files(struct LinuxThread* thread) {
@@ -599,7 +689,7 @@ static int64_t read_any(uint64_t number, uint64_t address, uint64_t size, const 
     if (file == NULL || !linux_can_read(file)) {
         return LINUX_BAD_FILE;
     }
-    if (file->kind == LINUX_FOLDER) {
+    if (file->kind == LINUX_FOLDER || file->kind == LINUX_PROC_FOLDER) {
         return LINUX_IS_A_FOLDER;
     }
     if (file->kind == LINUX_WATCH) {
@@ -607,6 +697,9 @@ static int64_t read_any(uint64_t number, uint64_t address, uint64_t size, const 
     }
     if (!user_memory_check(address, size, true)) {
         return LINUX_BAD_ADDRESS;
+    }
+    if (linux_is_event(file)) {
+        return position != NULL ? LINUX_CANT_SEEK : linux_use_event(file, address, size, false);
     }
     if (size == 0) {
         return 0;
@@ -625,9 +718,19 @@ static int64_t read_any(uint64_t number, uint64_t address, uint64_t size, const 
 
     uint64_t* current = file->kind == LINUX_FILE ? &file->stream->position : &file->position;
     uint64_t start = position != NULL ? *position : *current;
+    if (file->is_proc && (start == 0 || file->made == NULL)) {
+        int64_t problem = linux_proc_fill(file); // programs read the same file again to see what is new
+
+        if (problem != 0) {
+            return problem;
+        }
+    }
     int64_t result = file->kind == LINUX_FILE ? read_file(file, start, (uint8_t*) address, size) : read_text(file, start, (uint8_t*) address, size);
     if (position == NULL && result > 0) {
         *current += result;
+    }
+    if (file->kind == LINUX_FILE && result > 0) {
+        stream_tell(file->stream, FAT_WAS_READ);
     }
     return result;
 }
@@ -643,6 +746,9 @@ static int64_t write_any(uint64_t number, uint64_t address, uint64_t size, const
     }
     if (!user_memory_check(address, size, false)) {
         return LINUX_BAD_ADDRESS;
+    }
+    if (linux_is_event(file)) {
+        return position != NULL ? LINUX_CANT_SEEK : linux_use_event(file, address, size, true);
     }
     if (position != NULL && (file->kind == LINUX_TERMINAL || is_flow(file))) {
         return LINUX_CANT_SEEK;
@@ -662,6 +768,9 @@ static int64_t write_any(uint64_t number, uint64_t address, uint64_t size, const
     int64_t result = write_file(file, start, (const uint8_t*) address, size);
     if (position == NULL && result > 0) {
         file->stream->position = start + result;
+    }
+    if (result > 0) {
+        stream_tell(file->stream, FAT_WAS_WRITTEN);
     }
     return result;
 }
@@ -777,7 +886,11 @@ int64_t linux_cut(uint64_t number, int64_t size) {
     if (size < 0 || file->kind != LINUX_FILE || !linux_can_write(file)) {
         return LINUX_BAD_VALUE;
     }
-    return set_size(file, size);
+    int64_t result = set_size(file, size);
+    if (result == 0) {
+        stream_tell(file->stream, FAT_WAS_WRITTEN);
+    }
+    return result;
 }
 
 int64_t linux_cut_path(uint64_t path, int64_t size) {
@@ -785,13 +898,35 @@ int64_t linux_cut_path(uint64_t path, int64_t size) {
         return LINUX_BAD_VALUE;
     }
 
-    int64_t number = linux_open(LINUX_CURRENT_FOLDER, path, FLAG_WRITE_ONLY);
-    if (number < 0) {
-        return number;
+    struct LinuxFile file = { .kind = LINUX_FILE };
+    struct Location location;
+    struct FatEntry entry;
+    enum FatResult problem;
+    int64_t result = linux_find_path(LINUX_CURRENT_FOLDER, path, &location);
+
+    if (result == 0) {
+        result = linux_find_entry(&location, &entry);
     }
-    int64_t result = linux_cut(number, size);
-    int64_t close_result = linux_close(number);
-    return result < 0 ? result : close_result;
+    if (result != 0) {
+        return result;
+    }
+    if (entry.is_folder) {
+        return LINUX_IS_A_FOLDER;
+    }
+    problem = entry.is_read_only ? FAT_READ_ONLY : permissions_check(&location, ACCESS_WRITE);
+    if (problem != FAT_OK) {
+        return linux_problem(problem);
+    }
+    file.file = shared_file_open(&location, &problem);
+    if (file.file == NULL) {
+        return problem == FAT_OK ? LINUX_NO_MEMORY : linux_problem(problem);
+    }
+    result = set_size(&file, size);
+    if (result == 0) {
+        fat_tell(&location.drive->volume, shared_file_entry(file.file), FAT_WAS_WRITTEN);
+    }
+    problem = shared_file_close(file.file);
+    return result < 0 ? result : linux_problem(problem);
 }
 
 int64_t linux_save(uint64_t number) {
@@ -854,11 +989,11 @@ int64_t linux_device_settings(uint64_t number, uint64_t command, uint64_t addres
         file->flags = *(const uint32_t*) address != 0 ? file->flags | FLAG_DONT_WAIT : file->flags & ~FLAG_DONT_WAIT;
         return 0;
     }
-    if (is_flow(file) && command == GET_WAITING) {
+    if ((is_flow(file) || file->kind == LINUX_CHANGES) && command == GET_WAITING) {
         if (!user_memory_check(address, sizeof(uint32_t), true)) {
             return LINUX_BAD_ADDRESS;
         }
-        *(uint32_t*) address = stream_waiting(file->stream);
+        *(uint32_t*) address = is_flow(file) ? stream_waiting(file->stream) : linux_changes_size(file->changes);
         return 0;
     }
     return file->kind == LINUX_TERMINAL ? linux_terminal_settings(command, address) : LINUX_NOT_A_TERMINAL;

@@ -16,6 +16,9 @@ struct BootFile {
 // Call first, with the address GRUB gave to the kernel.
 void boot_info_init(uint64_t address);
 
+// Put the information itself, without the files, in memory that the kernel can always reach.
+void boot_info_move();
+
 // Is this one of the words after the kernel's name on the multiboot2 line?
 bool boot_info_has_option(const char* option);
 

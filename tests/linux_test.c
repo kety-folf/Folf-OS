@@ -6,6 +6,7 @@
 #include "fat.h"
 #include "folder_call.h"
 #include "clock.h"
+#include "console.h"
 #include "linux_calls.h"
 #include "linux_program.h"
 #include "location.h"
@@ -118,7 +119,18 @@ const uint8_t* built_in_certificates(uint32_t* size) { *size = 12; return (const
 int64_t linux_get_priority(uint64_t a) { return a; }
 int64_t linux_get_user() { return 1000; }
 
+struct Console* console_current() { return NULL; }
+int console_number(const struct Console* console) { (void) console; return 0; }
+
 // not tested here
+bool linux_proc_find(int a, uint64_t b, bool c, char d[LINUX_TEXT_SIZE]) { (void) a; (void) b; (void) c; (void) d; return false; }
+enum LinuxProcKind linux_proc_kind(const char* name) { (void) name; return PROC_NOTHING; }
+int64_t linux_proc_get_info(const char* name, uint64_t a) { (void) name; return a; }
+int64_t linux_proc_read_link(const char* name, uint64_t a, uint64_t b) { (void) name; return a + b; }
+struct LinuxFile* linux_proc_follow(const char* name, struct Location* location) { (void) name; (void) location; return NULL; }
+int64_t linux_proc_fill(struct LinuxFile* file) { (void) file; return 0; }
+int64_t linux_proc_list(struct LinuxFile* file, uint64_t a, uint64_t b) { (void) file; return a + b; }
+int64_t linux_get_system(uint64_t a) { return a; }
 int64_t linux_set_memory_end(uint64_t a) { return a; }
 int64_t linux_map(uint64_t a, uint64_t b, int c, int d, uint64_t e, uint64_t f) { return a + b + c + d + e + f; }
 int64_t linux_unmap(uint64_t a, uint64_t b) { return a + b; }
@@ -144,6 +156,8 @@ int64_t linux_unblock_after_call(int64_t a) { return a; }
 int64_t linux_set_alarm(uint32_t a) { return a; }
 int64_t linux_set_timer(int a, uint64_t b, uint64_t c) { return a + b + c; }
 int64_t linux_get_timer(int a, uint64_t b) { return a + b; }
+int64_t linux_get_waiting_signals(uint64_t a, uint64_t b) { return a + b; }
+int64_t linux_wait_for_signals(uint64_t a, uint64_t b, uint64_t c, uint64_t d) { return a + b + c + d; }
 int64_t linux_end_signal(struct CpuState* state) { return state->rax; }
 void linux_run_signals(struct CpuState* state, int64_t call) { (void) state; (void) call; }
 int64_t linux_fork(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) { return a + b + c + d + e; }
@@ -425,6 +439,124 @@ static void check_all_files() {
         same(__LINE__, length, real(0, theirs, ADDRESS(b), sizeof(b), 0));
         CHECK(length < (int64_t) sizeof(a) && (length <= 0 || memcmp(a, b, length) == 0));
         OURS(3, ours); real(3, theirs, 0, 0, 0);
+    }
+}
+
+// ---- Watching folders (inotify), while the random things happen ----
+
+#define OUR_WATCH 100
+#define MAX_TOLD 200
+static int64_t real_watch;
+static bool is_watch_ended[100];
+static bool had_folder_move;
+
+struct Told { int number; uint32_t what; char name[40]; };
+
+static int compare_told(const void* a, const void* b) { return memcmp(a, b, sizeof(struct Told)); }
+
+static int read_told(bool is_ours, struct Told* told) {
+    static uint8_t data[40000];
+    int64_t size = is_ours ? OURS(0, OUR_WATCH, ADDRESS(data), sizeof(data)) : real(0, real_watch, ADDRESS(data), sizeof(data), 0);
+    uint32_t pair = 0;
+    int count = 0;
+    if (size == -11) return 0;
+    CHECK(size > 0);
+    for (int64_t i = 0; i < size;) {
+        uint32_t header[4];
+        memcpy(header, data + i, sizeof(header));
+        CHECK(header[3] % 16 == 0 && count < MAX_TOLD && strlen((char*) data + i + 16) < 40);
+        struct Told* next = &told[count];
+        memset(next, 0, sizeof(*next));
+        next->number = header[0];
+        next->what = header[1];
+        if (header[3] > 0) snprintf(next->name, sizeof(next->name), "%s", data + i + 16);
+        if (header[1] & 0x40) pair = header[2];
+        if (header[1] & 0x80) CHECK(header[2] != 0 && (pair == 0 || pair == header[2]));
+        i += 16 + header[3];
+        // a removed file that is still open can be watched on Linux until it is closed
+        if (is_ours && (header[1] & 0x8000)) is_watch_ended[header[0]] = true;
+        if (header[1] & 0x8400) { if (!is_ours) CHECK(is_watch_ended[header[0]]); continue; }
+        if (is_watch_ended[header[0]]) continue;
+        // we remember open folders by name
+        if (had_folder_move && (header[1] & 0x40000000) && (header[1] & 0x31)) continue;
+        count++;
+    }
+    qsort(told, count, sizeof(*told), compare_told);
+    int kept = 0;
+    for (int i = 0; i < count; i++) {
+        if (told[i].number > 0 && is_watch_ended[told[i].number]) continue;
+        if (kept == 0 || compare_told(&told[i], &told[kept - 1]) != 0) told[kept++] = told[i];
+    }
+    return kept;
+}
+
+static void compare_told_things(bool is_folder_replaced) {
+    static struct Told a[MAX_TOLD], b[MAX_TOLD];
+    int count = read_told(true, a), real_count = read_told(false, b);
+    int j = 0;
+    for (int i = 0; i < count || j < real_count; i++) {
+        if (i < count && is_folder_replaced && a[i].what == 0x40000200) continue; // it is removed first
+        if (i >= count || j >= real_count || compare_told(&a[i], &b[j]) != 0) {
+            for (int k = 0; k < count; k++) printf("ours %d %x %s\n", a[k].number, a[k].what, a[k].name);
+            for (int k = 0; k < real_count; k++) printf("Linux %d %x %s\n", b[k].number, b[k].what, b[k].name);
+            printf("FAILED: %s\n", step);
+            exit(1);
+        }
+        j++;
+    }
+}
+
+static void test_watching() {
+    static const uint32_t masks[] = { 0xFFF, 0xFFF, 0x3C0, 0x2, 0x80000FFF, 0x1000FFF, 0x20000008, 0x10000FFF, 0x30000001, 0, 0x8000, 0x100 };
+    for (int round = 0; round < 200; round++) {
+        srand(round);
+        new_disk();
+        memset(is_watch_ended, 0, sizeof(is_watch_ended));
+        had_folder_move = false;
+        char folder[16];
+        snprintf(folder, sizeof(folder), "w%d", round);
+        CHECK(real(83, ADDRESS(folder), 0755, 0, 0) == 0 && chdir(folder) == 0);
+        int64_t number = OURS(294, 04000);
+        real_watch = real(294, 04000, 0, 0, 0);
+        CHECK(number == 0 && real_watch >= 0 && OURS(33, 0, OUR_WATCH) == OUR_WATCH && OURS(3, 0) == 0);
+        CHECK(OURS(254, OUR_WATCH, ADDRESS("."), 0xFFF) == 1 && real(254, real_watch, ADDRESS("."), 0xFFF, 0) == 1);
+        int last = 1;
+        for (int i = 0; i < 300; i++) {
+            if (rand() % 6 == 0) {
+                const char* name = random_name();
+                uint32_t mask = masks[rand() % (sizeof(masks) / sizeof(masks[0]))];
+                if (is_special(name)) continue;
+                snprintf(step, sizeof(step), "round %d: watch %s for %x", round, name, mask);
+                int64_t result = OURS(254, OUR_WATCH, ADDRESS(name), mask);
+                same(__LINE__, result, real(254, real_watch, ADDRESS(name), mask, 0));
+                if (result > last) last = result;
+            } else if (rand() % 30 == 0) {
+                int old = 2 + rand() % last;
+                snprintf(step, sizeof(step), "round %d: don't watch %d", round, old);
+                if (is_watch_ended[old]) continue;
+                same(__LINE__, OURS(255, OUR_WATCH, old), real(255, real_watch, old, 0, 0));
+            } else {
+                static bool was[NUM_NAMES];
+                bool is_replaced = false;
+                for (size_t j = 0; j < NUM_NAMES; j++) was[j] = is_folder(names[j]);
+                random_step(3000);
+                for (size_t j = 0; j < NUM_NAMES; j++) had_folder_move |= was[j] && !is_folder(names[j]);
+                char to[40];
+                if (strstr(step, "14 ") == step) {
+                    for (size_t j = 0; j < NUM_NAMES; j++) {
+                        snprintf(to, sizeof(to), " %s file", names[j]);
+                        is_replaced |= was[j] && strstr(step, to) != NULL;
+                    }
+                }
+                compare_told_things(is_replaced);
+                continue;
+            }
+            compare_told_things(false);
+        }
+        close_real();
+        real(3, real_watch, 0, 0, 0);
+        CHECK(chdir("..") == 0);
+        end_program();
     }
 }
 
@@ -1080,7 +1212,7 @@ static void compare_lists(int ours, int theirs, const uint32_t* wanted) {
             printf("file %d: only we say %x\n", (int) a[i].data.u64, a[i].events); CHECK(false);
         }
     }
-    if (j != real_count) { printf("file %d: only Linux says %x\n", (int) b[j].data.u64, b[j].events); CHECK(false); }
+    if (j != real_count) { printf("%s: file %d: only Linux says %x\n", step, (int) b[j].data.u64, b[j].events); CHECK(false); }
 }
 
 static void test_lists() {
@@ -1137,6 +1269,255 @@ static void test_lists() {
         for (int i = 0; i < 200; i++) { now += 1000; net_poll(); }
         end_program();
     }
+}
+
+// ---- Counters, timers and signals as files ----
+
+static void test_counters() {
+    for (int round = 0; round < 300; round++) {
+        int64_t ours[4], theirs[4], list, real_list;
+        uint32_t wanted[8] = { 0 };
+        srand(round);
+        new_disk();
+        list = OURS(291, 0); real_list = real(291, 0, 0, 0, 0);
+        for (int i = 0; i < 4; i++) {
+            int flags = 04000 | (i & 1) | (i == 3 ? 02000000 : 0);
+            ours[i] = OURS(290, i * 3, flags); theirs[i] = real(290, i * 3, flags, 0, 0);
+            CHECK(ours[i] > 0 && theirs[i] > 0);
+            same(__LINE__, OURS(72, ours[i], 1), real(72, theirs[i], 1, 0, 0));
+            same(__LINE__, OURS(72, ours[i], 3), real(72, theirs[i], 3, 0, 0));
+        }
+        for (int i = 0; i < 150; i++) {
+            static const uint64_t numbers[] = { 0, 1, 2, 5, UINT64_MAX, UINT64_MAX - 1, UINT64_MAX - 7, 1ull << 63, 77 };
+            static const uint32_t some[] = { 1, 4, 5, 0, 0x1F, 0x41 };
+            int which = rand() % 4, call = rand() % 6;
+            uint64_t a[2] = { numbers[rand() % 9], 5 }, b[2] = { a[0], 5 }, size = rand() % 8 == 0 ? 1u + rand() % 16 : 8;
+            snprintf(step, sizeof(step), "counters, round %d, step %d: %d on %d with %lx, size %ld", round, i, call, which, a[0], size);
+            if (call < 2) {
+                same(__LINE__, OURS(1, ours[which], ADDRESS(a), size), real(1, theirs[which], ADDRESS(a), size, 0));
+            } else if (call < 4) {
+                same(__LINE__, OURS(0, ours[which], ADDRESS(a), size), real(0, theirs[which], ADDRESS(b), size, 0));
+                CHECK(a[0] == b[0] && a[1] == b[1]);
+            } else if (call == 4) {
+                uint32_t events = some[rand() % 6] | (rand() % 2 == 0 ? NEWS : rand() % 4 == 0 ? ONCE : 0);
+                struct epoll_event event = { .events = events, .data.u64 = which };
+                int command = 1 + rand() % 3;
+                int64_t result = OURS(233, list, command, ours[which], ADDRESS(&event));
+                same(__LINE__, result, real(233, real_list, command, theirs[which], ADDRESS(&event)));
+                if (result == 0) wanted[which] = command == 2 ? 0 : events;
+            }
+            if (getenv("SAY")) printf("%s\n", step);
+            struct pollfd c = { ours[which], 0x1FF, 0 }, d = { theirs[which], 0x1FF, 0 };
+            same(__LINE__, OURS(7, ADDRESS(&c), 1, 0), real(7, ADDRESS(&d), 1, 0, 0));
+            CHECK(c.revents == d.revents);
+            if (rand() % 3) compare_lists(list, real_list, wanted);
+        }
+        for (int i = 0; i < 4; i++) real(3, theirs[i], 0, 0, 0);
+        real(3, real_list, 0, 0, 0);
+        end_program();
+    }
+}
+
+static int64_t real_ms() {
+    struct timespec time;
+    clock_gettime(1, &time);
+    return time.tv_sec * 1000 + time.tv_nsec / 1000000;
+}
+
+// Time is real here, so the computer can be too late. Then that round doesn't count.
+#define TURN 30
+static bool test_timer_round(int round) {
+    struct { int64_t every[2], left[2]; } a = { 0 }, b = { 0 }, old[2];
+    struct epoll_event event = { .events = 1 | (round % 2 ? NEWS : 0) };
+    uint32_t wanted[1] = { event.events };
+    srand(round);
+    new_disk();
+    now = 100000;
+    int64_t start = real_ms(), ours = OURS(283, 1, 04000), theirs = real(283, 1, 04000, 0, 0);
+    int64_t list = OURS(291, 0), real_list = real(291, 0, 0, 0, 0);
+    OURS(233, list, 1, ours, ADDRESS(&event)); real(233, real_list, 1, theirs, ADDRESS(&event));
+    for (int i = 0; i < 12; i++) {
+        int call = i == 0 ? 0 : rand() % 5;
+        uint64_t rings[2] = { 0 };
+        int64_t result = 0, real_result = 0;
+        bool is_until = rand() % 3 == 0;
+        int64_t left = rand() % 5 * TURN, every = rand() % 3 * TURN;
+        snprintf(step, sizeof(step), "timers, round %d, step %d: %d, %ld then %ld", round, i, call, left, every);
+        if (call == 0) {
+            a.every[1] = b.every[1] = every * 1000000;
+            int64_t our_end = is_until ? (int64_t) now + left : left, real_end = is_until ? start + i * TURN + left : left;
+            a.left[0] = our_end / 1000; a.left[1] = our_end % 1000 * 1000000;
+            b.left[0] = real_end / 1000; b.left[1] = real_end % 1000 * 1000000;
+            result = OURS(286, ours, is_until, ADDRESS(&a), ADDRESS(&old[0]));
+            real_result = real(286, theirs, is_until, ADDRESS(&b), ADDRESS(&old[1]));
+            same(__LINE__, result, real_result);
+        }
+        // look in the middle between the times when something happens
+        now += TURN / 2;
+        struct timespec until = { (start + i * TURN + TURN / 2) / 1000, (start + i * TURN + TURN / 2) % 1000 * 1000000 };
+        clock_nanosleep(1, 1, &until, NULL);
+        if (call == 1) {
+            result = OURS(287, ours, ADDRESS(&old[0]));
+            real_result = real(287, theirs, ADDRESS(&old[1]), 0, 0);
+        } else if (call > 1 && call < 4) {
+            result = OURS(0, ours, ADDRESS(&rings[0]), 8);
+            real_result = real(0, theirs, ADDRESS(&rings[1]), 8, 0);
+        }
+        struct pollfd c = { ours, 0x1FF, 0 }, d = { theirs, 0x1FF, 0 };
+        OURS(7, ADDRESS(&c), 1, 0); real(7, ADDRESS(&d), 1, 0, 0);
+        if (real_ms() - (start + i * TURN) > TURN - 5) {
+            real(3, theirs, 0, 0, 0); real(3, real_list, 0, 0, 0);
+            end_program();
+            return false;
+        }
+        same(__LINE__, result, real_result);
+        same(__LINE__, rings[0], rings[1]);
+        if (call < 2) CHECK(memcmp(old[0].every, old[1].every, 16) == 0);
+        if (call == 1) {
+            int64_t difference = (old[0].left[0] - old[1].left[0]) * 1000 + (old[0].left[1] - old[1].left[1]) / 1000000;
+            if (difference < -TURN / 2 || difference > TURN / 2) { printf("%s: %ld ms\n", step, difference); CHECK(false); }
+        }
+        CHECK(c.revents == d.revents);
+        compare_lists(list, real_list, wanted);
+        now += TURN / 2;
+        until = (struct timespec) { (start + (i + 1) * TURN) / 1000, (start + (i + 1) * TURN) % 1000 * 1000000 + 999999 };
+        clock_nanosleep(1, 1, &until, NULL);
+    }
+    real(3, theirs, 0, 0, 0); real(3, real_list, 0, 0, 0);
+    end_program();
+    return true;
+}
+
+static void test_signals() {
+    uint64_t blocked = ~(1ull << 8 | 1ull << 18), before;
+    CHECK(real(14, 2, ADDRESS(&blocked), ADDRESS(&before), 8) == 0);
+    int id = real(39, 0, 0, 0, 0), thread = real(186, 0, 0, 0, 0);
+    for (int round = 0; round < 200; round++) {
+        srand(round);
+        new_disk();
+        uint64_t masks[2] = { 0x7FFFFFFF, rand() & 0x7FFFFFFF };
+        uint32_t wanted[2] = { 1, 1 | NEWS };
+        int64_t ours[2], theirs[2], list = OURS(291, 0), real_list = real(291, 0, 0, 0, 0);
+        for (int i = 0; i < 2; i++) {
+            struct epoll_event event = { .events = wanted[i], .data.u64 = i };
+            ours[i] = OURS(289, -1, ADDRESS(&masks[i]), 8, 04000); theirs[i] = real(289, -1, ADDRESS(&masks[i]), 8, 04000);
+            CHECK(ours[i] > 0 && theirs[i] > 0);
+            OURS(233, list, 1, ours[i], ADDRESS(&event)); real(233, real_list, 1, theirs[i], ADDRESS(&event));
+        }
+        for (int i = 0; i < 60; i++) {
+            int signal = 1 + rand() % 31, call = rand() % 7, which = rand() % 2;
+            uint32_t a[3][32] = { 0 }, b[3][32] = { 0 };
+            snprintf(step, sizeof(step), "signals, round %d, step %d: %d with %d", round, i, call, signal);
+            if (call < 2 && signal != 9 && signal != 19 && signal != 18 && (signal < 20 || signal > 22)) {
+                task.signals_for_any |= SIGNAL_BIT(signal); CHECK(real(62, id, signal, 0, 0) == 0);
+            } else if (call == 2 && signal != 9 && signal != 19 && signal != 18 && (signal < 20 || signal > 22)) {
+                task.signals_waiting |= SIGNAL_BIT(signal); CHECK(real(234, id, thread, signal, 0) == 0);
+            } else if (call < 5) {
+                uint64_t size = rand() % 5 == 0 ? 127 : 128u + rand() % 257;
+                int64_t result = OURS(0, ours[which], ADDRESS(a), size);
+                same(__LINE__, result, real(0, theirs[which], ADDRESS(b), size, 0));
+                for (int j = 0; j < 3; j++) same(__LINE__, a[j][0], b[j][0]);
+            } else if (call == 5 && rand() % 4 == 0) {
+                masks[1] = rand() & 0x7FFFFFFF;
+                same(__LINE__, OURS(289, ours[1], ADDRESS(&masks[1]), 8, 0) == ours[1], real(289, theirs[1], ADDRESS(&masks[1]), 8, 0) == theirs[1]);
+            }
+            if (getenv("SAY")) printf("%s\n", step);
+            struct pollfd c = { ours[which], 0x1FF, 0 }, d = { theirs[which], 0x1FF, 0 };
+            same(__LINE__, OURS(7, ADDRESS(&c), 1, 0), real(7, ADDRESS(&d), 1, 0, 0));
+            CHECK(c.revents == d.revents);
+            if (rand() % 3) compare_lists(list, real_list, wanted);
+        }
+        static uint8_t rest[128 * 40];
+        real(0, theirs[0], ADDRESS(rest), sizeof(rest), 0);
+        for (int i = 0; i < 2; i++) real(3, theirs[i], 0, 0, 0);
+        real(3, real_list, 0, 0, 0);
+        end_program();
+    }
+    real(14, 2, ADDRESS(&before), 0, 8);
+}
+
+static void test_event_cases() {
+    int64_t time[4] = { 0, 0, 1, 1000000000 };
+    uint64_t data[20] = { 0 };
+    struct stat info[2];
+    new_disk();
+    snprintf(step, sizeof(step), "events, special cases");
+    BOTH(290, 0, 0, 2, 0);
+    BOTH(283, 5, 5, 0, 0);
+    BOTH(283, 1, 1, 1, 0);
+    BOTH(294, 1, 1, 0, 0);
+    BOTH(289, -1, -1, ADDRESS(data), 4, 0);
+    BOTH(289, -1, -1, ADDRESS(data), 8, 1);
+    BOTH(289, 999, 999, ADDRESS(data), 8, 0);
+    BOTH(289, -1, -1, 0, 8, 0);
+    BOTH(287, 999, 999, ADDRESS(data), 0, 0);
+    BOTH(254, 999, 999, ADDRESS("."), 1, 0);
+    BOTH(255, 999, 999, 1, 0, 0);
+    int64_t ours[5] = { OURS(284, 5), OURS(283, 0, 0), OURS(282, -1, ADDRESS(data), 8), OURS(253), OURS(2, ADDRESS("/dev/null"), 0) };
+    int64_t theirs[5] = { real(284, 5, 0, 0, 0), real(283, 0, 0, 0, 0), real(282, -1, ADDRESS(data), 8, 0), real(253, 0, 0, 0, 0), real(2, ADDRESS("/dev/null"), 0, 0, 0) };
+    CHECK(real(83, ADDRESS("there"), 0755, 0, 0) == 0 && OURS(83, ADDRESS("there")) == 0);
+    for (int i = 0; i < 5; i++) {
+        snprintf(step, sizeof(step), "events, special cases of %d", i);
+        CHECK(ours[i] >= 0 && theirs[i] >= 0);
+        BOTH(72, ours[i], theirs[i], 1, 0);
+        if (i < 4) BOTH(72, ours[i], theirs[i], 3, 0);
+        if (i > 0 && i < 4) BOTH(1, ours[i], theirs[i], ADDRESS(data), 8);
+        if (i < 3) BOTH(0, ours[i], theirs[i], ADDRESS(data), 7);
+        if (i != 0) BOTH(17, ours[i], theirs[i], ADDRESS(data), 8, 0);
+        if (i < 3) BOTH(0, ours[i], theirs[i], ADDRESS(data), 0);
+        BOTH(286, ours[i], theirs[i], 0, ADDRESS(time), 0);
+        BOTH(286, ours[i], theirs[i], 9, ADDRESS(time), 0);
+        time[3] = 0;
+        BOTH(286, ours[i], theirs[i], 0, ADDRESS(time), 0);
+        BOTH(286, ours[i], theirs[i], 9, ADDRESS(time), 0);
+        BOTH(287, ours[i], theirs[i], ADDRESS(data), 0, 0);
+        time[3] = 1000000000;
+        if (i != 2) BOTH(289, ours[i], theirs[i], ADDRESS(data), 8, 0);
+        BOTH(255, ours[i], theirs[i], 5, 0, 0);
+        BOTH(254, ours[i], theirs[i], ADDRESS("there"), 0, 0);
+        BOTH(254, ours[i], theirs[i], ADDRESS("there"), 0x30000001, 0);
+        BOTH(254, ours[i], theirs[i], ADDRESS("none"), 1, 0);
+        CHECK(OURS(5, ours[i], ADDRESS(&info[0])) == 0 && real(5, theirs[i], ADDRESS(&info[1]), 0, 0) == 0);
+        if (i < 4) CHECK(info[0].st_mode == info[1].st_mode);
+    }
+
+    // a program that waits gets its turn when something happens, and a full list says so
+    memset(time, 0, sizeof(time)); time[3] = 20000000;
+    uint64_t start = now;
+    CHECK(OURS(286, ours[1], 0, ADDRESS(time), 0) == 0 && OURS(0, ours[1], ADDRESS(data), 8) == 8 && data[0] == 1 && now - start == 20);
+    clock_seconds++; // a time of the other clock
+    time[2] = clock_seconds + 2; time[3] = 0; start = now;
+    CHECK(OURS(286, ours[1], 1, ADDRESS(time), 0) == 0 && OURS(0, ours[1], ADDRESS(data), 8) == 8 && now - start == 2000);
+    clock_seconds--;
+    CHECK(OURS(254, ours[3], ADDRESS("there"), 0x300) == 1);
+    for (int i = 0; i < 5000; i++) CHECK(OURS(83 + i % 2, ADDRESS("there/a")) == 0);
+    uint32_t size = 0, first[4], last[4] = { 0 };
+    static uint8_t all[200000];
+    CHECK(OURS(16, ours[3], 0x541B, ADDRESS(&size)) == 0 && OURS(0, ours[3], ADDRESS(all), 20) == -22);
+    CHECK(OURS(0, ours[3], ADDRESS(all), sizeof(all)) == size && size == 4096 * 32 + 16);
+    memcpy(first, all, 16); memcpy(last, all + size - 16, 16);
+    CHECK(first[0] == 1 && first[1] == 0x40000100 && first[3] == 16 && last[0] == UINT32_MAX && last[1] == 0x4000 && last[3] == 0);
+
+    // closing many at once
+    int32_t pipes[2], theirs2[2];
+    OURS(293, ADDRESS(pipes), 0); real(293, ADDRESS(theirs2), 0, 0, 0);
+    BOTH(436, pipes[0], theirs2[0], pipes[0] - 1, 0);
+    BOTH(436, pipes[0], theirs2[0], UINT32_MAX, 8);
+    BOTH(436, pipes[0], theirs2[0], UINT32_MAX, 4);
+    BOTH(72, pipes[1], theirs2[1], 1, 0);
+    BOTH(436, pipes[0], theirs2[0], UINT32_MAX, 0);
+    BOTH(72, pipes[1], theirs2[1], 1, 0);
+    for (int i = 0; i < 5; i++) real(3, theirs[i], 0, 0, 0);
+    end_program();
+}
+
+static void test_events() {
+    int good = 0;
+    test_event_cases();
+    test_counters();
+    test_signals();
+    for (int round = 0; round < 60 && good < 25; round++) good += test_timer_round(round);
+    CHECK(good >= 10);
 }
 
 static void test_list_cases() {
@@ -1423,6 +1804,8 @@ int main() {
     test_socket_cases();
     test_lists();
     test_list_cases();
+    test_events();
+    test_watching();
     test_full();
     test_power_cuts();
     test_dates();

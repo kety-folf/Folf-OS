@@ -12,6 +12,9 @@
 
 #define MAX_ITEMS 1024 // in one list
 
+#define FLAG_BOTH 2 // open for reading and writing
+#define FLAG_CLOSE_ON_START 02000000
+
 #define COMMAND_ADD 1
 #define COMMAND_REMOVE 2
 #define COMMAND_CHANGE 3
@@ -54,12 +57,15 @@ static struct LinuxWatch* first_watch = NULL;
 // ---- Making and ending ----
 
 int64_t linux_make_watch(int flags) {
-    struct LinuxWatch* watch = memory_alloc(sizeof(*watch));
+    if (flags & ~FLAG_CLOSE_ON_START) {
+        return LINUX_BAD_VALUE;
+    }
 
+    struct LinuxWatch* watch = memory_alloc(sizeof(*watch));
     if (watch == NULL) {
         return LINUX_NO_MEMORY;
     }
-    int64_t number = linux_add_watch(watch, flags);
+    int64_t number = linux_add_file(LINUX_WATCH, watch, flags | FLAG_BOTH);
     if (number < 0) {
         memory_free(watch);
         return number;
@@ -199,7 +205,10 @@ int64_t linux_change_watch(uint64_t list_number, int command, uint64_t number, u
 
 // Something else for each thing that happens to a file. So nothing is missed between two
 // questions, even if it looks the same both times.
-static uint64_t get_news(const struct LinuxFile* file) {
+static uint64_t get_news(const struct LinuxFile* file, uint32_t wanted) {
+    if (linux_is_event(file)) {
+        return linux_event_news(file, wanted);
+    }
     return file->stream != NULL ? stream_news(file->stream) : linux_terminal_news();
 }
 
@@ -210,7 +219,7 @@ static uint32_t check_item(const struct WatchItem* item) {
     if (wanted == 0 && (item->wanted & ONCE) && item->was_told) {
         return 0; // it has to ask again
     }
-    if ((item->wanted & ONLY_NEWS) && item->was_told && item->file->kind != LINUX_WATCH && get_news(item->file) == item->news) {
+    if ((item->wanted & ONLY_NEWS) && item->was_told && item->file->kind != LINUX_WATCH && get_news(item->file, wanted) == item->news) {
         return 0;
     }
     return (uint16_t) linux_get_ready(item->file, wanted | ALWAYS_WANTED);
@@ -251,7 +260,7 @@ static int64_t tell(struct LinuxWatch* watch, uint64_t address, int count) {
 
         item->was_told = true;
         if (item->file->kind != LINUX_WATCH) {
-            item->news = get_news(item->file);
+            item->news = get_news(item->file, item->wanted);
         }
         if (item->wanted & ONCE) {
             item->wanted &= SETTINGS;

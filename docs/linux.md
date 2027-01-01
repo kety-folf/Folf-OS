@@ -20,13 +20,18 @@ both systems.
 | Option | Why |
 |---|---|
 | `-static` | Everything is in one file. |
-| `-pie` | The program can be put at any address. The one that older Linux programs have is where the kernel is. |
+| `-pie` | The program can be put at any address. Without it, there is less room: see [Programs with a fixed address](#programs-with-a-fixed-address). |
 
 With `musl-gcc` instead of `gcc` the files should be a lot smaller, but that isn't
 tested yet.
 
-`file hello` on Linux must say "static-pie linked", or "pie executable" if it uses
-shared libraries.
+## Programs with a fixed address
+
+Some programs, such as Python from Debian, can only be at the address 4 MB. Folf-OS keeps
+memory free there: 64 MB, or a quarter of the memory if the computer has less than 256 MB.
+A program that needs more, or another low address, can't start. With less than 64 MB in the
+computer, none of them can. `file` says "executable"
+for these, and "pie executable" or "static-pie linked" for the others.
 
 ## Shared libraries
 
@@ -106,7 +111,8 @@ The clock of the PC must be right, because certificates are only valid for some 
 | `vim.tiny`, `nano`, `less`, `whiptail`, `watch`, `tput`, `stty` from Debian 13 | Work |
 | `wget` and `openssl` from Debian 13 | Work, with http and https. They refuse servers with a wrong or old certificate. |
 | `make` and `touch` from Debian 13 | Work: `make` only makes what is older than its sources |
-| `top` from Debian 13 | Doesn't work: it needs `/proc`. Use `tasks`. |
+| `top`, `ps`, `free`, `uptime` and `pgrep` from Debian 13 | Work. They show users as numbers. |
+| Python 3.13 from Debian 13 | Works: files, threads, `json`, `zlib`, `hashlib`, `asyncio`, sockets and starting programs. It also needs the folder `/usr/lib/python3.13`. |
 | Perl 5.40 from Debian 13 | Works, with its modules for the network |
 | C++ with the standard library | Works: text, files, collections and exceptions, also between libraries |
 | Lua 5.4.9 | Works, with files and when you type commands. The same test gives the same results as on Linux. |
@@ -141,17 +147,16 @@ rustc -O --target x86_64-unknown-linux-musl hello.rs
 | Programs | Starting others (`fork`, `exec`, `wait`), pipes, groups of programs |
 | Signals | Sending them, and functions that are called when one comes |
 | Waiting | `poll`, `select`, `epoll`, and timers such as `alarm` |
+| Things to wait for | `eventfd`, `timerfd`, `signalfd`, and `inotify` for changes in folders |
+| Information | `/proc`, see below |
 | Time | The date and time, and waiting |
-| Devices | `/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom` and `/dev/tty` |
+| Devices | `/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`, `/dev/tty`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr` and `/dev/fd` |
 
 They have the same permissions as you, as all programs do. Ctrl+C, Ctrl+Z, `&` and
 windows work as usual. Ctrl+D ends what you type, as on Linux.
 
 ## What doesn't work yet
 
-- Programs with a fixed address, such as Python from Debian
-- `eventfd`, `timerfd`, `signalfd` and `inotify`. Some programs need them together with
-  `epoll`.
 - Its own stack for signals. They use the normal one.
 - Pausing: Ctrl+Z moves a program to the background, where it goes on. So `bg` of a
   Linux shell has nothing to do.
@@ -176,7 +181,8 @@ Other differences:
   protects a file from being changed or removed, and `chmod u+w` ends that. Everything
   else in `chmod` is accepted but changes nothing. Who can use a file depends on its
   folder, see [accounts.md](accounts.md).
-- There is no `/proc`.
+- `/proc` only has the files in the list below. Folf-OS doesn't count some things, and they
+  are 0 there.
 - `fork` copies all memory of the program, so it is slow for a program that uses a
   lot. A program can only start others while more than 8 places are free, and a thread needs a place too (see
   [multitasking.md](multitasking.md)).
@@ -187,6 +193,15 @@ Other differences:
 - `/` is the top of the drive you are on. `hd1:/notes.txt` also works.
 - Files only have the date of their last change, in steps of two seconds.
 - The clock of the PC is taken as it is, without a time zone.
+
+## /proc
+
+| | |
+|---|---|
+| The computer | `cpuinfo`, `loadavg`, `meminfo`, `mounts`, `stat`, `uptime`, `version`, and `hostname`, `osrelease`, `ostype` and `pid_max` in `sys/kernel` |
+| Each program, by its number or `self` | `cmdline`, `comm`, `cwd`, `exe`, `fd`, `maps`, `mounts`, `root`, `stat`, `statm` and `status` |
+
+Programs of Folf-OS are there too, without `cwd`, `exe`, `fd` and `root`. Nothing can be changed.
 
 ## How it works
 
@@ -223,6 +238,9 @@ updated when the last one closes it, or with `fsync`.
 | `kernel/linux_sockets.c` | The network |
 | `kernel/linux_wait.c` | Waiting until something can be read |
 | `kernel/linux_watch.c` | The same with lists that are kept (`epoll`) |
+| `kernel/linux_events.c` | `eventfd`, `timerfd` and `signalfd` |
+| `kernel/linux_changes.c` | What happens in folders (`inotify`) |
+| `kernel/linux_proc.c`, `linux_proc_text.c` | `/proc`, and what is in its files |
 | `kernel/linux_start.c` | `fork`, `exec` and waiting for other programs |
 | `kernel/linux_threads.c` | Threads, and waiting until a number in memory changes (`futex`) |
 | `kernel/linux_signals.c` | Signals |

@@ -124,6 +124,7 @@ static void start_screen(const char* reason) {
         }
     }
     processors_stop_others();
+    user_memory_switch(0); // it may cover what GRUB told us
 
     speaker_stop();
     console_start_crash();
