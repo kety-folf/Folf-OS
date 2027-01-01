@@ -90,15 +90,15 @@ static bool select_drive(uint32_t id, uint8_t value) {
     return wait_until_ready(id);
 }
 
-// Ask for one sector to be read or written.
-static bool start_transfer(struct BlockDevice* device, uint64_t sector, uint8_t command, uint8_t command_48) {
+// Ask for sectors to be read or written. Then the first one is ready.
+static bool start_transfer(struct BlockDevice* device, uint64_t sector, uint8_t count, uint8_t command, uint8_t command_48) {
     uint16_t port = base_port(device->id);
 
-    if (sector >= device->num_sectors) {
+    if (sector >= device->num_sectors || count > device->num_sectors - sector) {
         return false;
     }
 
-    if (sector < (1 << 28)) {
+    if (sector + count <= (1 << 28)) {
         if (!select_drive(device->id, 0xE0 | sector >> 24)) {
             return false;
         }
@@ -114,7 +114,7 @@ static bool start_transfer(struct BlockDevice* device, uint64_t sector, uint8_t 
         command = command_48;
     }
 
-    port_write(port + ATA_COUNT, 1);
+    port_write(port + ATA_COUNT, count);
     port_write(port + ATA_LBA_LOW, sector);
     port_write(port + ATA_LBA_MIDDLE, sector >> 8);
     port_write(port + ATA_LBA_HIGH, sector >> 16);
@@ -123,17 +123,26 @@ static bool start_transfer(struct BlockDevice* device, uint64_t sector, uint8_t 
     return wait_for_data(device->id);
 }
 
-static bool ata_read(struct BlockDevice* device, uint64_t sector, void* data) {
-    if (!start_transfer(device, sector, COMMAND_READ, COMMAND_READ_48)) {
+static bool ata_read_many(struct BlockDevice* device, uint64_t sector, uint32_t count, void* data) {
+    if (count == 0 || count > BLOCK_MOST_SECTORS || !start_transfer(device, sector, count, COMMAND_READ, COMMAND_READ_48)) {
         return false;
     }
 
-    port_read_words(base_port(device->id) + ATA_DATA, data, SECTOR_SIZE / 2);
+    for (uint32_t i = 0; i < count; i++) {
+        if (i > 0 && !wait_for_data(device->id)) {
+            return false;
+        }
+        port_read_words(base_port(device->id) + ATA_DATA, (uint8_t*) data + i * SECTOR_SIZE, SECTOR_SIZE / 2);
+    }
     return true;
 }
 
+static bool ata_read(struct BlockDevice* device, uint64_t sector, void* data) {
+    return ata_read_many(device, sector, 1, data);
+}
+
 static bool ata_write(struct BlockDevice* device, uint64_t sector, const void* data) {
-    if (!start_transfer(device, sector, COMMAND_WRITE, COMMAND_WRITE_48)) {
+    if (!start_transfer(device, sector, 1, COMMAND_WRITE, COMMAND_WRITE_48)) {
         return false;
     }
 
@@ -189,6 +198,7 @@ static bool identify(uint32_t id, struct BlockDevice* disk) {
     memset(disk, 0, sizeof(*disk));
     disk->id = id;
     disk->read = ata_read;
+    disk->read_many = ata_read_many;
     disk->write = ata_write;
     disk->flush = ata_flush;
     disk->num_sectors = info[60] | (uint32_t) info[61] << 16;

@@ -75,7 +75,7 @@ static uint32_t get_cpu_abilities() {
     return d;
 }
 
-static bool fill_stack(struct Task* task, const uint8_t* file, uint64_t base, int argc, char** argv) {
+static bool fill_stack(struct Task* task, const struct LinuxImage* image, int argc, char** argv) {
     struct Stack stack = { USER_STACK_END, USER_STACK_END - 4 * PAGE_SIZE, false };
     uint64_t list[1 + MAX_ARGUMENTS + 1 + 8 + 32];
     uint32_t count = 0;
@@ -101,15 +101,15 @@ static bool fill_stack(struct Task* task, const uint8_t* file, uint64_t base, in
     list[count++] = push_text(&stack, "TERM=", "dumb"); // promises the least
     list[count++] = 0;
 
-    uint64_t parts = elf_find_part_list(file, &num_parts);
+    uint64_t parts = elf_find_part_list(image->file, &num_parts);
     uint64_t user = linux_get_user();
     const uint64_t values[][2] = {
-        { START_PARTS, parts != 0 ? base + parts : 0 },
+        { START_PARTS, parts != 0 ? image->base + parts : 0 },
         { START_PART_SIZE, 56 },
         { START_NUM_PARTS, parts != 0 ? num_parts : 0 },
         { START_PAGE_SIZE, PAGE_SIZE },
-        { START_LOADER, 0 },
-        { START_ADDRESS, task->start },
+        { START_LOADER, image->loader },
+        { START_ADDRESS, image->start },
         { START_USER, user },
         { START_REAL_USER, user },
         { START_GROUP, user },
@@ -130,7 +130,7 @@ static bool fill_stack(struct Task* task, const uint8_t* file, uint64_t base, in
     return !stack.is_full;
 }
 
-const char* linux_program_init(struct Task* task, const uint8_t* file, uint64_t base, int argc, char** argv) {
+const char* linux_program_init(struct Task* task, const struct LinuxImage* image, int argc, char** argv) {
     struct LinuxProgram* program = memory_alloc(sizeof(*program));
 
     if (program == NULL) {
@@ -140,7 +140,7 @@ const char* linux_program_init(struct Task* task, const uint8_t* file, uint64_t 
     if (USER_LINUX_STACK_SIZE / PAGE_SIZE + PROGRAM_KEEP_FREE_PAGES > pages_available() || !add_stack()) {
         return "not enough memory";
     }
-    if (!fill_stack(task, file, base, argc, argv)) {
+    if (!fill_stack(task, image, argc, argv)) {
         return "too many arguments";
     }
 

@@ -125,6 +125,7 @@ struct FatChain {
 // Read or write one sector, counted from the start of the file. Before writing,
 // fat_chain_reserve must have made space for it and all sectors before it.
 enum FatResult fat_chain_read(struct FatChain* chain, uint32_t sector, uint8_t data[SECTOR_SIZE]);
+enum FatResult fat_chain_read_many(struct FatChain* chain, uint32_t sector, uint32_t count, uint8_t* data);
 enum FatResult fat_chain_write(struct FatChain* chain, uint32_t sector, const uint8_t data[SECTOR_SIZE]);
 enum FatResult fat_chain_reserve(struct FatChain* chain, uint32_t sector);
 

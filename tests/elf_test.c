@@ -66,9 +66,20 @@ static void test_movable() {
     put(file + 64 + 16, 0, 8); put(file + 64 + 112 + 16, 4096, 8);
     CHECK(elf_check(file, SIZE, true, 0, HIGH - LOW, &start) && start == 16);
     CHECK(!elf_check(file, SIZE, false, 0, HIGH - LOW, &start) && !elf_check(file, SIZE, true, 0, 4096, &start));
-    CHECK(!elf_needs_loader(file));
-    put(file + 64 + 56, 3, 4);
-    CHECK(elf_needs_loader(file));
+    const char* path;
+    CHECK(!elf_needs_loader(file, SIZE, &path));
+    put(file + 64 + 56, 3, 4); // the loader's path, as a part of the file
+    put(file + 64 + 56 + 8, SIZE - 6, 8); put(file + 64 + 56 + 32, 6, 8);
+    sprintf((char*) file + SIZE - 6, "/ld.a");
+    CHECK(elf_needs_loader(file, SIZE, &path) && path == (char*) file + SIZE - 6);
+    file[SIZE - 1] = 'x';
+    CHECK(elf_needs_loader(file, SIZE, &path) && path == NULL);
+    file[SIZE - 1] = 0;
+    uint64_t bad[][2] = { { SIZE - 6, 7 }, { SIZE - 6, 0 }, { SIZE, 1 }, { UINT64_MAX, 1 }, { 1, UINT64_MAX }, { UINT64_MAX, UINT64_MAX } };
+    for (int i = 0; i < 6; i++) {
+        put(file + 64 + 56 + 8, bad[i][0], 8); put(file + 64 + 56 + 32, bad[i][1], 8);
+        CHECK(elf_needs_loader(file, SIZE, &path) && path == NULL);
+    }
 
     // the list must be completely inside a part
     put(file + 64 + 8, 0, 8); put(file + 64 + 16, 0x1000, 8); put(file + 64 + 32, 64 + 3 * 56, 8);

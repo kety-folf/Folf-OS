@@ -1159,6 +1159,40 @@ enum FatResult fat_chain_read(struct FatChain* chain, uint32_t sector, uint8_t d
     return device->read(device, chain_sector(chain, sector), data) ? FAT_OK : FAT_DEVICE_ERROR;
 }
 
+enum FatResult fat_chain_read_many(struct FatChain* chain, uint32_t sector, uint32_t count, uint8_t* data) {
+    struct BlockDevice* device = chain->volume->device;
+
+    while (count > 0) {
+        enum FatResult result = move_to(chain, sector, false);
+        if (result != FAT_OK) {
+            return result;
+        }
+
+        // take as many as are next to each other on the disk
+        uint64_t start = chain_sector(chain, sector);
+        uint32_t length = 1;
+        while (device->read_many != NULL && length < count && length < BLOCK_MOST_SECTORS) {
+            result = move_to(chain, sector + length, false);
+            if (result != FAT_OK) {
+                return result;
+            }
+            if (chain_sector(chain, sector + length) != start + length) {
+                break;
+            }
+            length++;
+        }
+
+        if (!(length == 1 ? device->read(device, start, data) : device->read_many(device, start, length, data))) {
+            return FAT_DEVICE_ERROR;
+        }
+        sector += length;
+        count -= length;
+        data += length * SECTOR_SIZE;
+    }
+
+    return FAT_OK;
+}
+
 enum FatResult fat_chain_write(struct FatChain* chain, uint32_t sector, const uint8_t data[SECTOR_SIZE]) {
     enum FatResult result = move_to(chain, sector, false);
 

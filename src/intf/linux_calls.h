@@ -35,6 +35,7 @@ enum LinuxProblem {
     LINUX_NAME_TOO_LONG = -36,
     LINUX_UNKNOWN_CALL = -38,
     LINUX_NOT_EMPTY = -39,
+    LINUX_TIME_IS_UP = -110,
 };
 
 // Let others run after this much work
@@ -101,6 +102,7 @@ int64_t linux_set_memory_end(uint64_t address);
 int64_t linux_map(uint64_t address, uint64_t size, int access, int flags, uint64_t number, uint64_t position);
 int64_t linux_unmap(uint64_t address, uint64_t size);
 int64_t linux_protect(uint64_t address, uint64_t size, int access);
+int64_t linux_check_memory(uint64_t address, uint64_t size, uint64_t answer);
 
 // ---- linux_terminal.c ----
 
@@ -117,6 +119,10 @@ bool linux_terminal_has_keys();
 // Wait until one of the files is ready, for this many ms. Below 0 is forever.
 int64_t linux_wait(uint64_t address, uint64_t count, int64_t wait);
 int64_t linux_wait_time(uint64_t address, uint64_t count, uint64_t time_address);
+
+// Wait while a number in memory has this value, until another thread says that it
+// changed. There are no threads yet, so that never happens.
+int64_t linux_wait_number(uint64_t address, int command, uint32_t value, uint64_t time_address);
 
 // ---- linux_info.c ----
 

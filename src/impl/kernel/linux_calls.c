@@ -28,6 +28,7 @@ enum LinuxCall {
     CALL_writev = 20,
     CALL_access = 21,
     CALL_sched_yield = 24,
+    CALL_mincore = 27,
     CALL_dup = 32,
     CALL_dup2 = 33,
     CALL_nanosleep = 35,
@@ -68,8 +69,10 @@ enum LinuxCall {
     CALL_gettid = 186,
     CALL_tkill = 200,
     CALL_time = 201,
+    CALL_futex = 202,
     CALL_getdents64 = 217,
     CALL_set_tid_address = 218,
+    CALL_fadvise64 = 221,
     CALL_clock_gettime = 228,
     CALL_clock_nanosleep = 230,
     CALL_exit_group = 231,
@@ -140,6 +143,7 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_readlinkat: return linux_read_link(a, b);
         case CALL_chmod: return linux_set_access(HERE, a);
         case CALL_fchmodat: return linux_set_access(a, b);
+        case CALL_fadvise64: // only advice
         case CALL_fchmod: return linux_get_file(a) != NULL ? 0 : LINUX_BAD_FILE;
         case CALL_getdents64: return linux_list_folder(a, b, c);
         case CALL_mkdir: return linux_make_folder(HERE, a);
@@ -159,6 +163,7 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_mmap: return linux_map(a, b, c, d, e, f);
         case CALL_munmap: return linux_unmap(a, b);
         case CALL_mprotect: return linux_protect(a, b, c);
+        case CALL_mincore: return linux_check_memory(a, b, c);
 
         // time and other information
         case CALL_clock_gettime: return linux_get_time(a, b);
@@ -197,6 +202,7 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
             return 0;
 
         // these only matter with signals or threads, which don't work yet
+        case CALL_futex: return linux_wait_number(a, b, c, d);
         case CALL_rt_sigprocmask:
         case CALL_sigaltstack:
         case CALL_set_robust_list: return 0;

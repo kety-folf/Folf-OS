@@ -8,10 +8,13 @@
 // kernel's own memory is off limits to them.
 //
 //   USER_START         the program's code and data
+//   USER_LOADER_START  what adds shared libraries, for some Linux programs
 //   USER_HEAP_START    memory it asks for while running
 //   USER_STACK_END     its stack, which grows down from here
 #define USER_START 0x8000000000
 #define USER_IMAGE_END (USER_START + 0x4000000) // 64 MB
+#define USER_LOADER_START USER_IMAGE_END
+#define USER_LOADER_END (USER_LOADER_START + 0x1000000) // 16 MB
 #define USER_HEAP_START (USER_START + 0x10000000)
 #define USER_HEAP_END (USER_START + 0x50000000) // 1 GB
 #define USER_STACK_END (USER_START + 0x7FFFF000)

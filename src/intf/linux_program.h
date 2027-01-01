@@ -10,8 +10,7 @@
 // use the same CPU, but ask the kernel for other things, with "syscall". Everything
 // that is special about them is in the files that start with linux_.
 //
-// For now they must be in one file, without shared libraries, and can't start other
-// programs. See docs/linux.md.
+// For now they can't start other programs. See docs/linux.md.
 
 #define LINUX_FILES 32
 #define LINUX_LINE_SIZE 256
@@ -63,9 +62,21 @@ struct LinuxProgram {
     uint32_t escape_length;
 };
 
-// Make a new task a Linux program. Its parts are in memory already, from base on,
-// and its memory is the one in use. Returns what is wrong, or NULL.
-const char* linux_program_init(struct Task* task, const uint8_t* file, uint64_t base, int argc, char** argv);
+// A program that is in memory already
+struct LinuxImage {
+    const uint8_t* file;
+    uint64_t base; // where it was put
+    uint64_t start;
+    uint64_t loader; // where its loader was put, or 0
+};
+
+// Make a new task a Linux program. Its memory must be the one in use. Returns what is
+// wrong, or NULL.
+const char* linux_program_init(struct Task* task, const struct LinuxImage* image, int argc, char** argv);
+
+// Linux has shared libraries in several folders. Here they are all in /lib, on the
+// drive with Folf-OS. False if the path isn't in one of those folders.
+bool linux_find_library(const char* path, struct Location* location);
 
 // Close its files. Does nothing for other programs.
 void linux_program_end(struct Task* task);

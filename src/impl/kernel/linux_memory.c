@@ -142,6 +142,28 @@ int64_t linux_unmap(uint64_t address, uint64_t size) {
     return 0;
 }
 
+// Everything is always in memory, so this only tells if anything is there at all.
+int64_t linux_check_memory(uint64_t address, uint64_t size, uint64_t answer) {
+    if (address % PAGE_SIZE != 0) {
+        return LINUX_BAD_VALUE;
+    }
+    if (size > USER_STACK_END - USER_START || !is_good_place(address, round_up(size))) {
+        return LINUX_NO_MEMORY;
+    }
+
+    uint64_t num_pages = round_up(size) / PAGE_SIZE;
+    if (!user_memory_check(answer, num_pages, true)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    for (uint64_t i = 0; i < num_pages; i++) {
+        if (!user_memory_is_taken(address + i * PAGE_SIZE)) {
+            return LINUX_NO_MEMORY;
+        }
+        ((uint8_t*) answer)[i] = 1;
+    }
+    return 0;
+}
+
 int64_t linux_protect(uint64_t address, uint64_t size, int access) {
     if (address % PAGE_SIZE != 0) {
         return LINUX_BAD_VALUE;

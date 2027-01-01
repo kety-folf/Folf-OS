@@ -85,7 +85,6 @@ bool program_find(const char* name, struct Location* location) {
 static uint8_t* read_file(const struct Location* location, uint32_t* size, const char** problem) {
     struct FatVolume* volume = &location->drive->volume;
     struct FatEntry entry;
-    struct FatFile file;
     enum FatResult result = fat_find(volume, location->path, &entry);
 
     if (result != FAT_OK) {
@@ -97,25 +96,20 @@ static uint8_t* read_file(const struct Location* location, uint32_t* size, const
         return NULL;
     }
 
-    uint8_t* data = memory_alloc(entry.size);
+    // whole sectors are read, also at the end
+    uint32_t num_sectors = (entry.size + SECTOR_SIZE - 1) / SECTOR_SIZE;
+    uint8_t* data = memory_alloc(num_sectors * SECTOR_SIZE);
     if (data == NULL) {
         *problem = "not enough memory";
         return NULL;
     }
 
-    fat_open(volume, &entry, &file);
-    for (uint32_t done = 0; done < entry.size;) {
-        uint8_t sector[SECTOR_SIZE];
-        uint32_t length;
-
-        result = fat_read(&file, sector, &length);
-        if (result != FAT_OK || length == 0) {
-            memory_free(data);
-            *problem = fat_error(result == FAT_OK ? FAT_DAMAGED : result);
-            return NULL;
-        }
-        memcpy(data + done, sector, length);
-        done += length;
+    struct FatChain chain = { .volume = volume, .first_cluster = entry.cluster };
+    result = fat_chain_read_many(&chain, 0, num_sectors, data);
+    if (result != FAT_OK) {
+        memory_free(data);
+        *problem = fat_error(result);
+        return NULL;
     }
 
     *size = entry.size;
@@ -197,6 +191,53 @@ static const char* load_parts(const uint8_t* file, uint64_t base) {
     return NULL;
 }
 
+// Put the loader of a Linux program in memory. It starts first, and then reads the
+// shared libraries itself.
+static const char* load_loader(const char* path, uint64_t* start) {
+    struct Location location;
+    const char* problem = NULL;
+    const char* other_path;
+    uint32_t size;
+
+    if (path == NULL || !linux_find_library(path, &location)) {
+        return "not a program";
+    }
+    if (!is_file(&location)) {
+        return "the shared libraries for this Linux program aren't in /lib (see docs/linux.md)";
+    }
+
+    uint8_t* file = read_file(&location, &size, &problem);
+    if (file == NULL) {
+        return problem;
+    }
+    if (!elf_check(file, size, true, 0, USER_LOADER_END - USER_LOADER_START, start) || elf_needs_loader(file, size, &other_path)) {
+        problem = "its loader in /lib is not the right kind of file";
+    } else {
+        *start += USER_LOADER_START;
+        problem = load_parts(file, USER_LOADER_START);
+    }
+    memory_free(file);
+    return problem;
+}
+
+static const char* load_linux(struct Task* task, const uint8_t* file, uint32_t size, int argc, char** argv) {
+    const char* path;
+    uint64_t start = task->start + USER_START;
+    bool has_loader = elf_needs_loader(file, size, &path);
+    const char* problem = load_parts(file, USER_START);
+
+    task->start = start;
+    if (problem == NULL && has_loader) {
+        problem = load_loader(path, &task->start);
+    }
+    if (problem != NULL) {
+        return problem;
+    }
+
+    const struct LinuxImage image = { file, USER_START, start, has_loader ? USER_LOADER_START : 0 };
+    return linux_program_init(task, &image, argc, argv);
+}
+
 // Our own programs have a fixed address. Those for Linux must be movable, because the
 // kernel is at the address that they normally have.
 static const char* load_file(struct Task* task, const uint8_t* file, uint32_t size, int argc, char** argv) {
@@ -211,15 +252,10 @@ static const char* load_file(struct Task* task, const uint8_t* file, uint32_t si
     }
 
     if (elf_check(file, size, true, 0, USER_IMAGE_END - USER_START, &task->start)) {
-        if (elf_needs_loader(file)) {
-            return "this Linux program needs shared libraries (see docs/linux.md)";
-        }
-        task->start += USER_START;
-        problem = load_parts(file, USER_START);
-        return problem == NULL ? linux_program_init(task, file, USER_START, argc, argv) : problem;
+        return load_linux(task, file, size, argc, argv);
     }
     if (elf_check(file, size, false, 0, USER_START, &task->start)) {
-        return "this Linux program must be built with -static-pie (see docs/linux.md)";
+        return "this Linux program must be built with -pie or -static-pie (see docs/linux.md)";
     }
     return "not a program";
 }

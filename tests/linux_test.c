@@ -17,6 +17,7 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -58,8 +59,15 @@ static bool disk_write(struct BlockDevice* device, uint64_t sector, const void* 
     return true;
 }
 
+static bool disk_read_many(struct BlockDevice* device, uint64_t sector, uint32_t count, void* data) {
+    (void) device;
+    CHECK(count > 1 && count <= BLOCK_MOST_SECTORS && sector + count <= NUM_SECTORS);
+    memcpy(data, disk + sector * SECTOR_SIZE, count * SECTOR_SIZE);
+    return true;
+}
+
 static bool disk_flush(struct BlockDevice* device) { (void) device; return true; }
-static struct BlockDevice device = { .num_sectors = NUM_SECTORS, .read = disk_read, .write = disk_write, .flush = disk_flush };
+static struct BlockDevice device = { .num_sectors = NUM_SECTORS, .read = disk_read, .write = disk_write, .flush = disk_flush, .read_many = disk_read_many };
 
 static bool has_keys;
 static uint64_t now;
@@ -100,6 +108,7 @@ int64_t linux_set_memory_end(uint64_t a) { return a; }
 int64_t linux_map(uint64_t a, uint64_t b, int c, int d, uint64_t e, uint64_t f) { return a + b + c + d + e + f; }
 int64_t linux_unmap(uint64_t a, uint64_t b) { return a + b; }
 int64_t linux_protect(uint64_t a, uint64_t b, int c) { return a + b + c; }
+int64_t linux_check_memory(uint64_t a, uint64_t b, uint64_t c) { return a + b + c; }
 int64_t linux_get_time(int a, uint64_t b) { return a + b; }
 int64_t linux_get_time_of_day(uint64_t a) { return a; }
 int64_t linux_get_seconds(uint64_t a) { return a; }
@@ -453,6 +462,11 @@ static void test_special_cases() {
     CHECK(fat_find(&drive.volume, "/sub/new.txt", &entry) == FAT_OK && strcmp(entry.name, "NEW.txt") == 0);
     CHECK(fat_find(&drive.volume, "/sub", &entry) == FAT_OK && strcmp(entry.name, "sub") == 0);
 
+    // all shared libraries are in one folder
+    CHECK(run(83, ADDRESS("/lib"), 0, 0, 0) == 0 && run(3, run(2, ADDRESS("/lib64/ld-linux-x86-64.so.2"), 0101, 0, 0), 0, 0, 0) == 0);
+    CHECK(run(4, ADDRESS("/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"), ADDRESS(data), 0, 0) == 0 && run(4, ADDRESS("/usr/lib64//ld-linux-x86-64.so.2"), ADDRESS(data), 0, 0) == 0);
+    CHECK(run(4, ADDRESS("/library"), ADDRESS(data), 0, 0) == -2 && run(4, ADDRESS("/usr/lib/a"), ADDRESS(data), 0, 0) == -2 && run(4, ADDRESS("/lib/../sub"), ADDRESS(data), 0, 0) == 0);
+
     // temporary files
     CHECK(run(4, ADDRESS("/tmpx"), ADDRESS(data), 0, 0) == -2 && run(4, ADDRESS("/tmp"), ADDRESS(data), 0, 0) == 0);
     int64_t temporary = run(2, ADDRESS("/tmp/tmpfAb3xYz"), 0302, 0600, 0);
@@ -514,6 +528,25 @@ static void test_waiting() {
     CHECK(run(7, ADDRESS(ours), 1, -1, 0) == 1 && ours[0].revents == POLLOUT);
     time[1] = 1000000000;
     CHECK(run(271, ADDRESS(ours), 1, ADDRESS(time), 0) == -22);
+    // every device is a different one, as on Linux
+    const char* devices[] = { "/dev/null", "/dev/zero", "/dev/urandom", "/dev/tty" };
+    struct stat info[5], real_info;
+    CHECK(run(5, 1, ADDRESS(&info[4]), 0, 0) == 0);
+    for (int i = 0; i < 4; i++) {
+        CHECK(run(4, ADDRESS(devices[i]), ADDRESS(&info[i]), 0, 0) == 0 && S_ISCHR(info[i].st_mode));
+        for (int j = 0; j < i; j++) CHECK(info[i].st_ino != info[j].st_ino && info[i].st_rdev != info[j].st_rdev);
+        if (i < 3) CHECK(real(4, ADDRESS(devices[i]), ADDRESS(&real_info), 0, 0) == 0 && real_info.st_rdev == info[i].st_rdev);
+    }
+    CHECK(info[3].st_ino == info[4].st_ino);
+
+    // waiting for a number, without threads
+    uint32_t numbers[2] = { 5, 0 };
+    CHECK(run(202, ADDRESS(numbers), 1, 10, 0) == 0 && run(202, ADDRESS(numbers), 0x81, 10, 0) == 0);
+    CHECK(run(202, ADDRESS(numbers), 0x80, 6, 0) == -11 && run(202, ADDRESS(numbers), 0x189, 6, 0) == -11);
+    CHECK(run(202, ADDRESS(numbers) + 2, 0, 5, 0) == -22 && run(202, 8, 0, 5, 0) == -14 && run(202, ADDRESS(numbers), 77, 5, 0) == -38);
+    task.is_stop_wanted = true;
+    CHECK(run(202, ADDRESS(numbers), 0, 5, 0) == -4);
+    task.is_stop_wanted = false;
     CHECK(run(7, 1, 1, 0, 0) == -14 && run(7, ADDRESS(ours), 1000, 0, 0) == -22 && run(7, 0, UINT64_MAX / 8 + 2, 0, 0) == -22);
     end_program();
 }

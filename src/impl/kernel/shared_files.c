@@ -165,12 +165,26 @@ enum FatResult shared_file_read(struct SharedFile* file, uint32_t position, uint
     while (*done < size) {
         uint32_t offset = (position + *done) % SECTOR_SIZE;
         uint32_t length = SECTOR_SIZE - offset < size - *done ? SECTOR_SIZE - offset : size - *done;
-        enum FatResult result = load_sector(file, (position + *done) / SECTOR_SIZE);
+        uint32_t sector = (position + *done) / SECTOR_SIZE;
+        enum FatResult result;
+
+        if (offset == 0 && size - *done >= 2 * SECTOR_SIZE) {
+            // whole sectors can go straight to where they are wanted
+            length = (size - *done) / SECTOR_SIZE * SECTOR_SIZE;
+            result = write_sector(file);
+            if (result == FAT_OK) {
+                result = fat_chain_read_many(&file->chain, sector, length / SECTOR_SIZE, data + *done);
+            }
+        } else {
+            result = load_sector(file, sector);
+            if (result == FAT_OK) {
+                memcpy(data + *done, file->data + offset, length);
+            }
+        }
 
         if (result != FAT_OK) {
             return result;
         }
-        memcpy(data + *done, file->data + offset, length);
         *done += length;
     }
 

@@ -108,11 +108,18 @@ bool elf_next_part(const uint8_t* file, uint32_t* index, struct ElfPart* part) {
     return false;
 }
 
-bool elf_needs_loader(const uint8_t* file) {
+bool elf_needs_loader(const uint8_t* file, uint64_t size, const char** path) {
     struct Header header = get_header(file);
 
+    *path = NULL;
     for (uint32_t i = 0; i < header.num_parts; i++) {
-        if (get_part(file, &header, i).type == PART_LOADER) {
+        struct PartHeader part = get_part(file, &header, i);
+
+        if (part.type == PART_LOADER) {
+            bool is_inside = part.data_size > 0 && part.offset <= size && part.data_size <= size - part.offset;
+            if (is_inside && file[part.offset + part.data_size - 1] == '\0') {
+                *path = (const char*) file + part.offset;
+            }
             return true;
         }
     }

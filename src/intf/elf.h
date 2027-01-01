@@ -25,8 +25,9 @@ bool elf_next_part(const uint8_t* file, uint32_t* index, struct ElfPart* part);
 
 // ---- For Linux programs ----
 
-// Does a checked file want another program to load it, with shared libraries?
-bool elf_needs_loader(const uint8_t* file);
+// Does a checked file want another program, the loader, to add its shared libraries?
+// The path of the loader is NULL if it is damaged.
+bool elf_needs_loader(const uint8_t* file, uint64_t size, const char** path);
 
 // The address of the list of parts, once the program is in memory. Linux programs
 // want to read it. 0 if it isn't there.

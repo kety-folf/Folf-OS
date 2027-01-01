@@ -1,6 +1,6 @@
 # Linux programs
 
-Folf-OS can run simple programs that were made for 64-bit Linux. Nothing is
+Folf-OS can run many programs that were made for 64-bit Linux. Nothing is
 emulated: the CPU and the kind of file are the same, and Folf-OS answers what the
 program asks of Linux.
 
@@ -12,24 +12,55 @@ On Linux or WSL, with a normal compiler:
 gcc -O2 -static-pie hello.c -o hello
 ```
 
+This puts everything in one file, so it also works without shared libraries.
 Then get `hello` to Folf-OS, for example with `get` or on another drive, and type
 its name. [hello.c](../examples/linux/hello.c) is an example. The same file runs on
 both systems.
 
 | Option | Why |
 |---|---|
-| `-static` | Everything is in one file. Shared libraries don't work yet. |
-| `-pie` | The program can be put at any address. The one that Linux programs normally have is where the kernel is. |
+| `-static` | Everything is in one file. |
+| `-pie` | The program can be put at any address. The one that older Linux programs have is where the kernel is. |
 
 With `musl-gcc` instead of `gcc` the files should be a lot smaller, but that isn't
 tested yet.
 
-`file hello` on Linux must say "static-pie linked".
+`file hello` on Linux must say "static-pie linked", or "pie executable" if it uses
+shared libraries.
+
+## Shared libraries
+
+Most Linux programs need other files: the C library, and often more. Folf-OS doesn't
+come with them, but you can add them:
+
+1. On Linux, `ldd` lists what a program needs:
+
+   ```
+   ldd /usr/bin/sort
+   ```
+
+2. Copy those files to the folder `/lib` on the drive with Folf-OS, without folders
+   in it. Use the names on the left, such as `libc.so.6`, and also
+   `ld-linux-x86-64.so.2`, the loader. `linux-vdso.so.1` is not a file, so skip it.
+   Only admins can change `/lib`.
+3. Type the name of the program, as usual.
+
+Take all of them from the same Linux system, because the loader and the C library
+must fit together. The C library and the loader of Debian 13 are 2.2 MB.
+
+Programs look for libraries in several folders. All of these are `/lib` here:
+`/lib64`, `/usr/lib64`, `/lib/x86_64-linux-gnu` and `/usr/lib/x86_64-linux-gnu`.
+
+Every program gets its own copy in memory, which is read from the disk again each
+time it starts.
 
 ## Programs that were tried
 
 | Program | Result |
 |---|---|
+| `cat`, `date`, `grep`, `head`, `ls`, `mawk`, `sed`, `seq`, `sort` and `wc` from Debian 13 | Work, as they come with Debian |
+| Perl 5.40 from Debian 13 | Works with a small script. Its modules weren't tried. |
+| C++ with the standard library | Works: text, files, collections and exceptions, also between libraries |
 | Lua 5.4.9 | Works, with files and when you type commands. The same test gives the same results as on Linux. |
 | Rust, standard library | Works: collections, files, time, input and panics. Threads give an error that the program can handle. |
 
@@ -54,6 +85,7 @@ rustc -O --target x86_64-unknown-linux-musl hello.rs
 | Text | `printf`, `scanf`, colors, reading single keys, and waiting for one with `poll` |
 | Files | Everything usual, also changing a part, adding to the end, renaming and folders |
 | Memory | `malloc`, `mmap` and `mprotect` |
+| Libraries | Shared libraries, also when a program loads one later with `dlopen` |
 | Time | The date and time, and waiting |
 | Devices | `/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom` and `/dev/tty` |
 
@@ -62,7 +94,7 @@ windows work as usual. Ctrl+D ends what you type, as on Linux.
 
 ## What doesn't work yet
 
-- Shared libraries, so most programs that you can download for Linux
+- Programs with a fixed address, such as Python from Debian
 - Starting other programs, and threads
 - Signals that call a function of the program. It can only ignore them.
 - The network, and anything with its own windows
@@ -100,6 +132,11 @@ kernel. `linux_call_entry` does that, and then everything is as usual.
 When a program starts, it finds its arguments, some settings such as `HOME`, and
 information about itself on the stack. The C library in the program does the rest.
 
+A program with shared libraries contains the path of its loader, which is a program
+too. The kernel puts both in memory and starts the loader. That one finds the
+libraries, puts them in memory with `mmap`, and then starts the program. So Folf-OS
+knows almost nothing about libraries itself.
+
 Our own programs write new files, which appear when they are complete. Linux
 programs can change a file in place, and several can have it open at once.
 `shared_files.c` makes sure that they all see the same. The size on the disk is
@@ -109,6 +146,7 @@ updated when the last one closes it, or with `fsync`.
 |---|---|
 | `X86_64/boot/exceptions.asm` | `linux_call_entry`, where programs enter the kernel |
 | `kernel/linux_calls.c` | The list of calls |
+| `kernel/program.c` | Puts programs in memory, and the loader |
 | `kernel/linux_program.c` | Prepares a program to start |
 | `kernel/linux_files.c`, `linux_folders.c` | Files and folders |
 | `kernel/linux_memory.c` | Memory |

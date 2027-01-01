@@ -76,6 +76,31 @@ static void go_to_temporary() {
     }
 }
 
+bool linux_find_library(const char* path, struct Location* location) {
+    // the longer ones first
+    static const char* const folders[] = { "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib64", "/lib64", "/lib" };
+
+    for (size_t i = 0; i < sizeof(folders) / sizeof(folders[0]); i++) {
+        size_t length = strlen(folders[i]);
+
+        if (strlen(path) >= length && memcmp(path, folders[i], length) == 0 && (path[length] == '\0' || path[length] == '/')) {
+            struct Location start = *location_current();
+            const char* rest = path + length;
+
+            while (*rest == '/') {
+                rest++;
+            }
+            folder_find_home(location_current()); // for the drive
+            memcpy(location_current()->path, "/lib", 5);
+            bool is_found = location_find(rest, location) == NULL;
+            *location_current() = start;
+            return is_found;
+        }
+    }
+
+    return false;
+}
+
 int64_t linux_find_path(int folder, uint64_t path, struct Location* location) {
     char text[PATH_SIZE] = { 0 };
     const char* rest = text;
@@ -86,6 +111,10 @@ int64_t linux_find_path(int folder, uint64_t path, struct Location* location) {
     }
     if (text[0] == '\0') {
         return LINUX_NOT_FOUND;
+    }
+
+    if (linux_find_library(text, location)) {
+        return 0;
     }
 
     if (folder != LINUX_CURRENT_FOLDER && text[0] != '/') {
@@ -119,7 +148,18 @@ static uint64_t get_number(const struct FatEntry* entry) {
     return entry->is_folder ? (uint64_t) entry->cluster + 1 : 1ull << 48 | (uint64_t) entry->folder << 16 | entry->last_index;
 }
 
-static int64_t give_info(uint64_t address, const struct Drive* drive, const struct FatEntry* entry, uint32_t size) {
+// The same numbers as on Linux, since programs compare them
+static uint64_t get_device_type(enum LinuxFileKind kind) {
+    switch (kind) {
+        case LINUX_NULL: return 0x0103;
+        case LINUX_ZERO: return 0x0105;
+        case LINUX_RANDOM: return 0x0109;
+        default: return 0x0501; // what isatty and others expect of a terminal
+    }
+}
+
+// Without an entry, it is a device.
+static int64_t give_info(uint64_t address, enum LinuxFileKind kind, const struct Drive* drive, const struct FatEntry* entry, uint32_t size) {
     struct Info info = { 0 };
 
     if (!user_memory_check(address, sizeof(info), true)) {
@@ -132,8 +172,8 @@ static int64_t give_info(uint64_t address, const struct Drive* drive, const stru
     info.group = info.user;
     if (entry == NULL) {
         info.mode = TYPE_DEVICE | 0666;
-        info.device_type = 0x0501; // what isatty and others expect of a terminal
-        info.number = 1;
+        info.device_type = get_device_type(kind);
+        info.number = kind;
     } else {
         info.device = drive - drives_get(0) + 1;
         info.number = get_number(entry);
@@ -188,7 +228,7 @@ int64_t linux_get_info(int folder, uint64_t path, uint64_t address, int flags) {
         size = shared_file_size(file);
         shared_file_close(file);
     }
-    return give_info(address, location.drive, &entry, size);
+    return give_info(address, entry.is_folder ? LINUX_FOLDER : LINUX_FILE, location.drive, &entry, size);
 }
 
 int64_t linux_get_open_info(uint64_t number, uint64_t address) {
@@ -198,14 +238,14 @@ int64_t linux_get_open_info(uint64_t number, uint64_t address) {
         return LINUX_BAD_FILE;
     }
     if (file->kind == LINUX_FILE) {
-        return give_info(address, shared_file_drive(file->file), shared_file_entry(file->file), shared_file_size(file->file));
+        return give_info(address, file->kind, shared_file_drive(file->file), shared_file_entry(file->file), shared_file_size(file->file));
     }
     if (file->kind == LINUX_FOLDER) {
         struct FatEntry entry;
         int64_t result = find_entry(&file->folder, &entry);
-        return result == 0 ? give_info(address, file->folder.drive, &entry, 0) : result;
+        return result == 0 ? give_info(address, file->kind, file->folder.drive, &entry, 0) : result;
     }
-    return give_info(address, NULL, NULL, 0);
+    return give_info(address, file->kind, NULL, NULL, 0);
 }
 
 int64_t linux_check_access(int folder, uint64_t path, int access) {

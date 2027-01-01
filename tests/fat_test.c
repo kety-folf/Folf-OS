@@ -37,6 +37,16 @@ static bool disk_write(struct BlockDevice* device, uint64_t sector, const void* 
     return true;
 }
 
+static uint32_t most_at_once = 0;
+
+static bool disk_read_many(struct BlockDevice* device, uint64_t sector, uint32_t count, void* data) {
+    CHECK(count > 1 && count <= BLOCK_MOST_SECTORS);
+    if (count > most_at_once) most_at_once = count;
+    if (sector >= device->num_sectors || count > device->num_sectors - sector) return false;
+    memcpy(data, disk + sector * SECTOR_SIZE, count * SECTOR_SIZE);
+    return true;
+}
+
 static bool disk_flush(struct BlockDevice* device) {
     (void) device;
     return true;
@@ -273,6 +283,23 @@ static void check_file(const char* path, uint32_t size, uint32_t seed) {
         done += length;
     }
     CHECK(done == size);
+
+    // and the same with many sectors at once, starting anywhere
+    uint32_t num_sectors = (size + 511) / 512;
+    if (size == 0) return;
+    uint8_t* whole = malloc(num_sectors * 512);
+    for (int turn = 0; turn < 3; turn++) {
+        struct FatChain chain = { .volume = &volume, .first_cluster = entry.cluster };
+        device.read_many = turn == 2 ? NULL : disk_read_many;
+        for (uint32_t i = 0; i < num_sectors;) {
+            uint32_t count = turn == 0 ? num_sectors : 1 + rand() % (num_sectors - i);
+            CHECK(fat_chain_read_many(&chain, i, count, whole + i * 512) == FAT_OK);
+            i += count;
+        }
+        for (uint32_t i = 0; i < size; i++) CHECK(whole[i] == pattern(seed, i));
+    }
+    device.read_many = disk_read_many;
+    free(whole);
 }
 
 static enum FatResult remove_path(const char* path) {
@@ -672,6 +699,7 @@ int main(int argc, char** argv) {
         printf("%s: all tests passed\n", names[i]);
     }
 
+    CHECK(most_at_once == BLOCK_MOST_SECTORS);
     free(disk);
     return 0;
 }
