@@ -19,7 +19,7 @@
 
 // main.asm uses 2 MB pages. To change a single 4 KB page, its large page is
 // first split into 512 small ones, listed in one of these tables.
-#define NUM_TABLES 4
+#define NUM_TABLES 6
 static uint64_t tables[NUM_TABLES][512] __attribute__((aligned(PAGE_SIZE)));
 static int num_tables = 0;
 

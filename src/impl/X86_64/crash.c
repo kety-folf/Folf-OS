@@ -1,5 +1,6 @@
 #include "crash.h"
 #include "boot_info.h"
+#include "console.h"
 #include "cpu_state.h"
 #include "desktop.h"
 #include "input.h"
@@ -120,7 +121,10 @@ static void start_screen(const char* reason) {
     processors_stop_others();
 
     speaker_stop();
-    vga_end_game();
+    console_start_crash();
+    if (!desktop_is_running()) {
+        vga_end_game();
+    }
     print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_RED);
     print_clear();
     print_str("Folf-OS crashed\n\n");

@@ -1,5 +1,6 @@
 #include "program.h"
 #include "boot_info.h"
+#include "console.h"
 #include "elf.h"
 #include "game.h"
 #include "interrupts.h"
@@ -10,7 +11,7 @@
 #include "permissions.h"
 #include "print.h"
 #include "processors.h"
-#include "net.h"
+#include "net_user.h"
 #include "string.h"
 #include "tasks.h"
 #include "timer.h"
@@ -276,7 +277,9 @@ void program_wait(struct Task* task) {
     game_switch();
 
     while (task->state != TASK_ENDED) {
-        if (keyboard_take_background_key()) {
+        if (console_current()->is_closing) {
+            task->is_stop_wanted = true;
+        } else if (keyboard_take_background_key()) {
             task->is_background = true;
             tasks_set_foreground(tasks_current());
             game_switch();
@@ -284,7 +287,7 @@ void program_wait(struct Task* task) {
             program_print_background(task);
             return;
         }
-        net_poll();
+        net_idle();
         timer_rest();
     }
 
@@ -299,9 +302,13 @@ void program_print_background(const struct Task* task) {
     print_str(" is running in the background\n");
 }
 
+static bool is_here(const struct Task* task) {
+    return !task->is_system && task->console == console_current();
+}
+
 bool program_has_ended() {
     for (int i = 1; i < MAX_TASKS; i++) {
-        if (tasks_get(i)->state == TASK_ENDED && !tasks_get(i)->is_system) {
+        if (tasks_get(i)->state == TASK_ENDED && is_here(tasks_get(i))) {
             return true;
         }
     }
@@ -311,9 +318,7 @@ bool program_has_ended() {
 
 void program_report_ended() {
     for (int i = 1; i < MAX_TASKS; i++) {
-        if (tasks_get(i)->state == TASK_ENDED && tasks_get(i)->is_system) {
-            tasks_free(tasks_get(i));
-        } else if (tasks_get(i)->state == TASK_ENDED) {
+        if (tasks_get(i)->state == TASK_ENDED && is_here(tasks_get(i))) {
             finish(tasks_get(i));
         }
     }
@@ -321,6 +326,9 @@ void program_report_ended() {
 
 void program_stop_task(struct Task* task) {
     task->is_stop_wanted = true;
+    if (task->console != console_current()) {
+        return; // its own command line waits for it
+    }
     while (task->state != TASK_ENDED) {
         timer_rest();
     }
@@ -329,7 +337,7 @@ void program_stop_task(struct Task* task) {
 
 void program_stop_all() {
     for (int i = 1; i < MAX_TASKS; i++) {
-        if (tasks_get(i)->state != TASK_FREE && !tasks_get(i)->is_system) {
+        if (tasks_get(i)->state != TASK_FREE && is_here(tasks_get(i))) {
             program_stop_task(tasks_get(i));
         }
     }

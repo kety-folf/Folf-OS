@@ -1,9 +1,16 @@
 #include "desktop.h"
 #include "canvas.h"
-#include "game.h"
+#include "console.h"
+#include "fat.h"
 #include "graphics.h"
+#include "keyboard.h"
 #include "mouse.h"
+#include "net_user.h"
+#include "permissions.h"
 #include "print.h"
+#include "program.h"
+#include "shell.h"
+#include "speaker.h"
 #include "string.h"
 #include "tasks.h"
 #include "timer.h"
@@ -15,277 +22,1359 @@
 
 #define TEXT_TIME 15 // ms between looking for new text
 #define BLINK_TIME 500
+#define NOTICE_TIME 6000
 
 #define COLOR_DESKTOP 0x1F6F78
-#define COLOR_WINDOW 0xC0C0C0
+#define COLOR_FACE 0xC0C0C0
 #define COLOR_LIGHT 0xFFFFFF
 #define COLOR_SHADOW 0x707070
 #define COLOR_EDGE 0x000000
 #define COLOR_TITLE 0x8A3B12
+#define COLOR_OTHER_TITLE 0x808080
 #define COLOR_TITLE_TEXT 0xFFFFFF
 
-// The window around the command line
-#define BORDER 4
-#define TITLE_HEIGHT 24
-#define TEXT_WIDTH (VGA_WIDTH * FONT_WIDTH)
-#define TEXT_HEIGHT (VGA_HEIGHT * FONT_HEIGHT)
-#define WINDOW_WIDTH (TEXT_WIDTH + 2 * BORDER)
-#define WINDOW_HEIGHT (TEXT_HEIGHT + TITLE_HEIGHT + 2 * BORDER)
-#define BUTTON_SIZE 18
-#define BUTTON_MARGIN ((TITLE_HEIGHT - BUTTON_SIZE) / 2)
-
-static const uint32_t colors[16] = {
+static const uint32_t text_colors[16] = {
     0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
     0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
 };
 
+// A part of the screen
+struct Area {
+    int x;
+    int y;
+    int width;
+    int height;
+};
+
+static int limit(int value, int start, int end) {
+    return value < start ? start : value > end ? end : value;
+}
+
+// ---- Windows ----
+
+#define BORDER 4
+#define TITLE_HEIGHT 24
+#define FRAME_WIDTH (2 * BORDER) // what is around the text
+#define FRAME_HEIGHT (2 * BORDER + TITLE_HEIGHT)
+#define MIN_COLUMNS 40
+#define MIN_ROWS 12
+#define BUTTON_SIZE 18
+#define BUTTON_MARGIN ((TITLE_HEIGHT - BUTTON_SIZE) / 2)
+#define KEEP_VISIBLE 80 // pixels of a window that can't leave the screen
+#define CORNER 16 // pixels of an edge that also change the other size
+#define DOUBLE_CLICK_TIME 400
+#define DRAG_START 6 // pixels before a maximized window comes loose
+#define CASCADE 28 // between windows that were opened after each other
+
+#define MAX_WINDOWS (MAX_CONSOLES - 1)
+
+enum WindowState {
+    WINDOW_FREE,
+    WINDOW_OPEN,
+    WINDOW_CLOSING, // not visible, but its programs may still be stopping
+};
+
+enum WindowPart {
+    PART_NONE,
+    PART_TITLE,
+    PART_MINIMIZE,
+    PART_MAXIMIZE,
+    PART_CLOSE,
+    PART_TEXT,
+    PART_EDGE,
+};
+
+// The edges of a window, to add together for a corner
+#define EDGE_LEFT 1
+#define EDGE_RIGHT 2
+#define EDGE_TOP 4
+#define EDGE_BOTTOM 8
+
+struct Window {
+    enum WindowState state;
+    bool is_minimized;
+    bool is_maximized;
+    bool is_full_screen;
+    struct Console* console;
+    struct Task* task;
+    int x; // may be outside the screen
+    int y;
+    int width; // of the text. The frame is around it.
+    int height;
+    struct Area normal; // the same when it is not maximized or on the full screen
+    char title[TASK_NAME_SIZE];
+    char program[TASK_NAME_SIZE]; // what to start with, or empty
+
+    // What was drawn: each cell, and CELL_CURSOR if the cursor is there.
+    uint32_t cells[CONSOLE_MAX_ROWS][CONSOLE_MAX_COLUMNS];
+    int columns;
+    int rows;
+    bool is_game;
+    bool is_resized; // everything must be drawn
+    uint32_t font_version;
+};
+
+#define CELL_CURSOR (1 << 16)
+
+static struct Window windows[MAX_WINDOWS];
+static struct Window* order[MAX_WINDOWS]; // the open ones, and the last is on top
+static int num_open;
+static int num_started; // since the desktop started
+
 static bool is_running = false;
 static volatile bool is_end_wanted;
-static uint8_t normal_font[256][FONT_HEIGHT];
+static volatile enum DesktopEnd wanted_end;
 
-static int window_x;
-static int window_y;
 static int mouse_x;
 static int mouse_y;
-static bool is_button_down; // the mouse was pressed on the close button
+static struct Window* dragged; // or NULL
+static int drag_x; // where in the window it is held
+static int drag_y;
+static bool is_coming_loose; // it is maximized, and held where drag_x and drag_y are
+static struct Window* resized; // or NULL
+static int resized_edges;
+static struct Area old_size; // and where the mouse was
+static int old_mouse_x;
+static int old_mouse_y;
+static struct Window* clicked_title; // for double clicks
+static uint64_t clicked_time;
+static bool was_hint_shown; // how to leave the full screen
+static struct Window* pressed_window; // whose button is held down, or NULL
+static enum WindowPart pressed_part;
 
-// What is in the window now: each cell, and CELL_CURSOR if the cursor is there.
-#define CELL_CURSOR (1 << 16)
-#define CELL_UNKNOWN UINT32_MAX
-static uint32_t shown[VGA_HEIGHT][VGA_WIDTH];
-static uint32_t shown_font;
+// A short message on the bar
+static const char* notice;
+static uint64_t notice_end;
+
+// ---- The bar and menu ----
+
+#define BAR_HEIGHT 28
+#define BAR_MARGIN 3
+#define MENU_BUTTON_WIDTH 64
+#define TASK_BUTTON_WIDTH 150
+#define STATUS_WIDTH 112 // on the right side
+
+#define MENU_WIDTH 232
+#define ITEM_HEIGHT 22
+#define MAX_ITEMS 24
+#define NUM_FIXED_ITEMS 6 // besides the programs
+
+enum Action {
+    ACTION_OPEN,
+    ACTION_FULL_SCREEN,
+    ACTION_EXIT,
+    ACTION_SIGN_OUT,
+    ACTION_RESTART,
+    ACTION_SHUT_DOWN,
+};
+
+struct Item {
+    enum Action action;
+    const char* text; // NULL to show the program
+    char program[TASK_NAME_SIZE];
+};
+
+static struct Item items[MAX_ITEMS];
+static int num_items;
+static bool is_menu_open;
+static int selected_item; // -1 for none
+static int confirmed_item; // chosen once. These close everything, so ask again.
+
+// ---- Which parts of the screen must be drawn again ----
+
+#define MAX_DAMAGE 32
+#define MERGE_PIXELS 8192 // drawing this many too much is better than another area
+
+static struct Area damage[MAX_DAMAGE];
+static int num_damage;
+
+static bool is_inside(const struct Area* area, int x, int y) {
+    return x >= area->x && x < area->x + area->width && y >= area->y && y < area->y + area->height;
+}
+
+static bool overlaps(const struct Area* a, const struct Area* b) {
+    return a->x < b->x + b->width && b->x < a->x + a->width && a->y < b->y + b->height && b->y < a->y + a->height;
+}
+
+static bool contains(const struct Area* outer, const struct Area* inner) {
+    return inner->x >= outer->x && inner->x + inner->width <= outer->x + outer->width
+        && inner->y >= outer->y && inner->y + inner->height <= outer->y + outer->height;
+}
+
+static struct Area join(const struct Area* a, const struct Area* b) {
+    int left = a->x < b->x ? a->x : b->x;
+    int top = a->y < b->y ? a->y : b->y;
+    int right = a->x + a->width > b->x + b->width ? a->x + a->width : b->x + b->width;
+    int bottom = a->y + a->height > b->y + b->height ? a->y + a->height : b->y + b->height;
+
+    return (struct Area) { left, top, right - left, bottom - top };
+}
+
+// Only call this if they overlap.
+static struct Area intersect(const struct Area* a, const struct Area* b) {
+    int left = a->x > b->x ? a->x : b->x;
+    int top = a->y > b->y ? a->y : b->y;
+    int right = a->x + a->width < b->x + b->width ? a->x + a->width : b->x + b->width;
+    int bottom = a->y + a->height < b->y + b->height ? a->y + a->height : b->y + b->height;
+
+    return (struct Area) { left, top, right - left, bottom - top };
+}
+
+static int count_pixels(const struct Area* area) {
+    return area->width * area->height;
+}
+
+static void add_damage(struct Area area) {
+    for (int i = 0; i < num_damage; i++) {
+        struct Area both = join(&damage[i], &area);
+
+        if (num_damage == MAX_DAMAGE || count_pixels(&both) <= count_pixels(&damage[i]) + count_pixels(&area) + MERGE_PIXELS) {
+            damage[i] = both;
+            return;
+        }
+    }
+    damage[num_damage++] = area;
+}
+
+// ---- Where things are ----
+
+static struct Area window_area(const struct Window* window) {
+    // with a black line around it
+    return (struct Area) { window->x - 1, window->y - 1, window->width + FRAME_WIDTH + 2, window->height + FRAME_HEIGHT + 2 };
+}
+
+static struct Area title_area(const struct Window* window) {
+    return (struct Area) { window->x + BORDER, window->y + BORDER, window->width, TITLE_HEIGHT };
+}
+
+static struct Area text_area(const struct Window* window) {
+    return (struct Area) { window->x + BORDER, window->y + BORDER + TITLE_HEIGHT, window->width, window->height };
+}
+
+// The characters in it: where the first one is, and how big each one is. A game
+// always has the same number, so those grow with the window.
+static struct Area first_cell(const struct Window* window) {
+    struct Area text = text_area(window);
+    int width = FONT_WIDTH;
+
+    if (!window->is_game) {
+        return (struct Area) { text.x, text.y, FONT_WIDTH, FONT_HEIGHT };
+    }
+    while ((width + 1) * VGA_WIDTH <= text.width && (width + 1) * 2 * VGA_HEIGHT <= text.height) {
+        width++;
+    }
+    return (struct Area) { text.x + (text.width - width * VGA_WIDTH) / 2, text.y + (text.height - 2 * width * VGA_HEIGHT) / 2,
+        width, 2 * width };
+}
+
+static struct Area button_area(const struct Window* window, enum WindowPart part) {
+    int from_right = part == PART_CLOSE ? 1 : part == PART_MAXIMIZE ? 2 : 3;
+
+    return (struct Area) { window->x + BORDER + window->width - from_right * (BUTTON_MARGIN + BUTTON_SIZE),
+        window->y + BORDER + BUTTON_MARGIN, BUTTON_SIZE, BUTTON_SIZE };
+}
+
+static struct Area bar_area() {
+    return (struct Area) { 0, canvas_height() - BAR_HEIGHT, canvas_width(), BAR_HEIGHT };
+}
+
+static struct Area menu_button_area() {
+    return (struct Area) { BAR_MARGIN, canvas_height() - BAR_HEIGHT + BAR_MARGIN, MENU_BUTTON_WIDTH, BAR_HEIGHT - 2 * BAR_MARGIN };
+}
+
+// The bar has a button for each window, in the order of the list, so that they
+// don't change places all the time.
+static struct Area task_button_area(const struct Window* window) {
+    int space = canvas_width() - MENU_BUTTON_WIDTH - STATUS_WIDTH - 3 * BAR_MARGIN;
+    int width = num_open > 0 ? space / num_open : space;
+    int place = 0;
+
+    for (const struct Window* other = windows; other < window; other++) {
+        place += other->state == WINDOW_OPEN;
+    }
+    if (width > TASK_BUTTON_WIDTH) {
+        width = TASK_BUTTON_WIDTH;
+    }
+    return (struct Area) { MENU_BUTTON_WIDTH + 2 * BAR_MARGIN + place * width, canvas_height() - BAR_HEIGHT + BAR_MARGIN,
+        width - BAR_MARGIN, BAR_HEIGHT - 2 * BAR_MARGIN };
+}
+
+static struct Area menu_area() {
+    int height = num_items * ITEM_HEIGHT + 2 * BAR_MARGIN;
+
+    return (struct Area) { 0, canvas_height() - BAR_HEIGHT - height, MENU_WIDTH, height };
+}
+
+static struct Area item_area(int number) {
+    struct Area menu = menu_area();
+
+    return (struct Area) { menu.x + BAR_MARGIN, menu.y + BAR_MARGIN + number * ITEM_HEIGHT, MENU_WIDTH - 2 * BAR_MARGIN, ITEM_HEIGHT };
+}
+
+static struct Window* top_window() {
+    return num_open > 0 && !order[num_open - 1]->is_minimized ? order[num_open - 1] : NULL;
+}
+
+static bool is_bar_visible() {
+    return top_window() == NULL || !top_window()->is_full_screen || is_menu_open || notice != NULL;
+}
 
 // ---- Drawing ----
 
 // A box that seems to stand out, or to be pressed in.
-static void draw_box(int x, int y, int width, int height, bool is_pressed) {
+static void draw_box(struct Area area, bool is_pressed) {
     uint32_t top = is_pressed ? COLOR_SHADOW : COLOR_LIGHT;
     uint32_t bottom = is_pressed ? COLOR_LIGHT : COLOR_SHADOW;
 
-    canvas_fill(x, y, width, height, COLOR_WINDOW);
-    canvas_fill(x, y, width, 1, top);
-    canvas_fill(x, y, 1, height, top);
-    canvas_fill(x, y + height - 1, width, 1, bottom);
-    canvas_fill(x + width - 1, y, 1, height, bottom);
+    canvas_fill(area.x, area.y, area.width, area.height, COLOR_FACE);
+    canvas_fill(area.x, area.y, area.width, 1, top);
+    canvas_fill(area.x, area.y, 1, area.height, top);
+    canvas_fill(area.x, area.y + area.height - 1, area.width, 1, bottom);
+    canvas_fill(area.x + area.width - 1, area.y, 1, area.height, bottom);
 }
 
-static int button_x() {
-    return window_x + WINDOW_WIDTH - BORDER - BUTTON_MARGIN - BUTTON_SIZE;
+// Draw as much of a text as fits in an area.
+static void draw_label(struct Area area, int margin, const char* text, uint32_t color, uint32_t background) {
+    char part[64];
+    int room = (area.width - 2 * margin) / FONT_WIDTH;
+    int length = 0;
+
+    while (length < room && length < (int) sizeof(part) - 1 && text[length] != '\0') {
+        part[length] = text[length];
+        length++;
+    }
+    part[length] = '\0';
+    canvas_text(area.x + margin, area.y + (area.height - FONT_HEIGHT) / 2, part, vga_font(), color, background);
 }
 
-static int button_y() {
-    return window_y + BORDER + BUTTON_MARGIN;
-}
-
-static void draw_button(bool is_pressed) {
-    int x = button_x();
-    int y = button_y();
+static void draw_button(const struct Window* window, enum WindowPart part) {
+    struct Area area = button_area(window, part);
+    bool is_pressed = pressed_window == window && pressed_part == part;
     int move = is_pressed ? 1 : 0;
 
-    draw_box(x, y, BUTTON_SIZE, BUTTON_SIZE, is_pressed);
+    draw_box(area, is_pressed);
+    if (part == PART_MINIMIZE) {
+        canvas_fill(area.x + 5 + move, area.y + 12 + move, 8, 2, COLOR_EDGE);
+        return;
+    }
+    if (part == PART_MAXIMIZE) {
+        // a big window, or a small one to go back
+        int size = window->is_maximized ? 7 : 11;
+        int x = area.x + (BUTTON_SIZE - size) / 2 + move;
+        int y = area.y + (BUTTON_SIZE - size) / 2 + move;
+
+        canvas_fill(x, y, size, size, COLOR_EDGE);
+        canvas_fill(x + 1, y + 2, size - 2, size - 3, COLOR_FACE);
+        return;
+    }
     for (int i = 0; i < 8; i++) {
-        canvas_fill(x + 5 + i + move, y + 5 + i + move, 2, 1, COLOR_EDGE);
-        canvas_fill(x + 12 - i + move, y + 5 + i + move, 2, 1, COLOR_EDGE);
+        canvas_fill(area.x + 5 + i + move, area.y + 5 + i + move, 2, 1, COLOR_EDGE);
+        canvas_fill(area.x + 12 - i + move, area.y + 5 + i + move, 2, 1, COLOR_EDGE);
     }
 }
 
-static void draw_desktop() {
-    static const char hint[] = "To go back to the text screen, click the X or type: desktop";
-    int bar_y = canvas_height() - 28;
+static void draw_cell(struct Area place, uint32_t cell, Font font) {
+    uint32_t color = text_colors[cell >> 8 & 15];
+    uint32_t background = text_colors[cell >> 12 & 15];
 
-    canvas_fill(0, 0, canvas_width(), canvas_height(), COLOR_DESKTOP);
-
-    canvas_fill(window_x - 1, window_y - 1, WINDOW_WIDTH + 2, WINDOW_HEIGHT + 2, COLOR_EDGE);
-    draw_box(window_x, window_y, WINDOW_WIDTH, WINDOW_HEIGHT, false);
-    canvas_fill(window_x + BORDER, window_y + BORDER, TEXT_WIDTH, TITLE_HEIGHT, COLOR_TITLE);
-    canvas_text(window_x + BORDER + 8, window_y + BORDER + (TITLE_HEIGHT - FONT_HEIGHT) / 2, "Command line",
-        normal_font, COLOR_TITLE_TEXT, COLOR_TITLE);
-    draw_button(false);
-
-    draw_box(0, bar_y, canvas_width(), 28, false);
-    canvas_text(8, bar_y + 6, hint, normal_font, COLOR_EDGE, COLOR_WINDOW);
-    canvas_text(canvas_width() - 8 - (int) strlen("Folf-OS " SYSTEM_VERSION) * FONT_WIDTH, bar_y + 6, "Folf-OS " SYSTEM_VERSION,
-        normal_font, COLOR_EDGE, COLOR_WINDOW);
-}
-
-static void draw_cell(int column, int row, uint32_t cell, Font font) {
-    int x = window_x + BORDER + column * FONT_WIDTH;
-    int y = window_y + BORDER + TITLE_HEIGHT + row * FONT_HEIGHT;
-    uint32_t color = colors[cell >> 8 & 15];
-
-    canvas_char(x, y, font[cell & 0xFF], color, colors[cell >> 12 & 15]);
+    if (place.width == FONT_WIDTH) {
+        canvas_char(place.x, place.y, font[cell & 0xFF], color, background);
+    } else {
+        canvas_big_char(place.x, place.y, place.width, place.height, font[cell & 0xFF], color, background);
+    }
     if (cell & CELL_CURSOR) {
-        canvas_fill(x, y + FONT_HEIGHT - 3, FONT_WIDTH, 2, color);
+        canvas_fill(place.x, place.y + FONT_HEIGHT - 3, FONT_WIDTH, 2, color);
     }
 }
 
-// Draw the cells that changed since the last time.
-static void draw_text(bool is_cursor_visible) {
-    struct VgaPicture picture;
+static void draw_window_text(const struct Window* window, const struct Area* area) {
+    struct Area text = text_area(window);
+    struct Area cell = first_cell(window);
+    struct Area all = { cell.x, cell.y, window->columns * cell.width, window->rows * cell.height };
+    struct ConsolePicture picture;
+    int left = cell.x;
 
-    vga_get_picture(&picture);
-    if (picture.font_version != shown_font) {
-        memset(shown, 0xFF, sizeof(shown));
-        shown_font = picture.font_version;
+    // a game that just started may not fit yet
+    struct Area visible = intersect(&text, area);
+    canvas_set_clip(visible.x, visible.y, visible.width, visible.height);
+    if (!contains(&all, area)) {
+        canvas_fill(text.x, text.y, text.width, text.height, COLOR_EDGE);
+    }
+    console_get_picture(window->console, &picture);
+    for (int row = 0; row < window->rows; row++) {
+        for (int column = 0; column < window->columns; column++) {
+            cell.x = left + column * cell.width;
+            if (overlaps(&cell, area)) {
+                draw_cell(cell, window->cells[row][column], picture.font);
+            }
+        }
+        cell.y += cell.height;
+    }
+    canvas_set_clip(area->x, area->y, area->width, area->height);
+}
+
+static void draw_window(const struct Window* window, const struct Area* area) {
+    struct Area outside = window_area(window);
+    struct Area title = title_area(window);
+    struct Area text = text_area(window);
+
+    // most of the time, only some text has changed
+    if (!contains(&text, area)) {
+        uint32_t color = window == top_window() ? COLOR_TITLE : COLOR_OTHER_TITLE;
+        struct Area label = { title.x, title.y, title.width - 3 * (BUTTON_MARGIN + BUTTON_SIZE), title.height };
+
+        canvas_fill(outside.x, outside.y, outside.width, outside.height, COLOR_EDGE);
+        draw_box((struct Area) { window->x, window->y, window->width + FRAME_WIDTH, window->height + FRAME_HEIGHT }, false);
+        canvas_fill(title.x, title.y, title.width, title.height, color);
+        draw_label(label, 8, window->title, COLOR_TITLE_TEXT, color);
+        draw_button(window, PART_MINIMIZE);
+        draw_button(window, PART_MAXIMIZE);
+        draw_button(window, PART_CLOSE);
+    }
+    if (overlaps(&text, area)) {
+        draw_window_text(window, area);
+    }
+}
+
+static void draw_bar() {
+    struct Area bar = bar_area();
+    struct Area status = { bar.width - STATUS_WIDTH, bar.y, STATUS_WIDTH, bar.height };
+
+    draw_box(bar, false);
+    draw_box(menu_button_area(), is_menu_open);
+    draw_label(menu_button_area(), 16, "Menu", COLOR_EDGE, COLOR_FACE);
+    if (notice != NULL) {
+        draw_label((struct Area) { MENU_BUTTON_WIDTH + 2 * BAR_MARGIN, bar.y, bar.width - MENU_BUTTON_WIDTH, bar.height }, 8, notice,
+            COLOR_EDGE, COLOR_FACE);
+        return;
+    }
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        if (windows[i].state == WINDOW_OPEN) {
+            draw_box(task_button_area(&windows[i]), &windows[i] == top_window());
+            draw_label(task_button_area(&windows[i]), 8, windows[i].title, COLOR_EDGE, COLOR_FACE);
+        }
+    }
+    draw_label(status, 8, "Folf-OS " SYSTEM_VERSION, COLOR_EDGE, COLOR_FACE);
+}
+
+static void draw_menu() {
+    draw_box(menu_area(), false);
+    for (int i = 0; i < num_items; i++) {
+        struct Area area = item_area(i);
+        uint32_t background = i == selected_item ? COLOR_TITLE : COLOR_FACE;
+        uint32_t color = i == selected_item ? COLOR_TITLE_TEXT : COLOR_EDGE;
+
+        canvas_fill(area.x, area.y, area.width, area.height, background);
+        // a line above the first one that isn't a program
+        if (i > 0 && items[i].action != ACTION_OPEN && items[i - 1].action == ACTION_OPEN) {
+            canvas_fill(area.x, area.y, area.width, 1, COLOR_SHADOW);
+        }
+        draw_label(area, 10, i == confirmed_item ? "Sure? Choose it again" : items[i].text != NULL ? items[i].text : items[i].program,
+            color, background);
+    }
+}
+
+static void draw_area(struct Area area) {
+    struct Area bar = bar_area();
+    struct Area menu = menu_area();
+    int first = num_open;
+
+    canvas_set_clip(area.x, area.y, area.width, area.height);
+
+    // whatever is below a window that covers all of this can't be seen
+    for (int i = 0; i < num_open; i++) {
+        struct Area place = window_area(order[i]);
+
+        if (!order[i]->is_minimized && contains(&place, &area)) {
+            first = i;
+        }
+    }
+    if (first == num_open) {
+        canvas_fill(area.x, area.y, area.width, area.height, COLOR_DESKTOP);
+        first = 0;
+    }
+    for (int i = first; i < num_open; i++) {
+        struct Area place = window_area(order[i]);
+
+        if (!order[i]->is_minimized && overlaps(&place, &area)) {
+            draw_window(order[i], &area);
+        }
+    }
+    if (is_bar_visible() && overlaps(&bar, &area)) {
+        draw_bar();
+    }
+    if (is_menu_open && overlaps(&menu, &area)) {
+        draw_menu();
     }
 
-    for (int row = 0; row < VGA_HEIGHT; row++) {
-        int first = VGA_WIDTH;
+    canvas_show(area.x, area.y, area.width, area.height);
+}
+
+static void draw_damage() {
+    for (int i = 0; i < num_damage; i++) {
+        draw_area(damage[i]);
+    }
+    num_damage = 0;
+}
+
+static void show_notice(const char* text) {
+    notice = text;
+    notice_end = timer_ms() + NOTICE_TIME;
+    add_damage(bar_area());
+}
+
+// ---- Keeping windows up to date ----
+
+static void copy_name(char to[TASK_NAME_SIZE], const char* from) {
+    size_t length = strlen(from);
+
+    if (length > TASK_NAME_SIZE - 1) {
+        length = TASK_NAME_SIZE - 1;
+    }
+    memcpy(to, from, length);
+    to[length] = '\0';
+}
+
+static void update_title(struct Window* window) {
+    const struct Task* task = window->console->foreground;
+    const char* title = task != window->task ? task->name : window->program[0] != '\0' ? window->program : "Command line";
+
+    if (strcmp(window->title, title) != 0) {
+        copy_name(window->title, title);
+        add_damage(title_area(window));
+        add_damage(task_button_area(window));
+    }
+}
+
+// Find the cells that changed since the last time.
+static void update_text(struct Window* window, bool is_cursor_visible) {
+    struct ConsolePicture picture;
+
+    console_get_picture(window->console, &picture);
+    bool is_all_new = window->is_resized || picture.columns != window->columns || picture.rows != window->rows
+        || picture.is_game != window->is_game || picture.font_version != window->font_version;
+    window->is_resized = false;
+    window->columns = picture.columns;
+    window->rows = picture.rows;
+    window->is_game = picture.is_game;
+    window->font_version = picture.font_version;
+    if (is_all_new && !window->is_minimized) {
+        add_damage(text_area(window));
+    }
+
+    struct Area size = first_cell(window);
+    for (int row = 0; row < window->rows; row++) {
+        int first = window->columns;
         int last = -1;
 
-        for (int column = 0; column < VGA_WIDTH; column++) {
-            int place = row * VGA_WIDTH + column;
+        for (int column = 0; column < window->columns; column++) {
+            int place = row * picture.stride + column;
             uint32_t cell = picture.cells[place] | (is_cursor_visible && place == picture.cursor ? CELL_CURSOR : 0);
 
-            if (cell != shown[row][column]) {
-                shown[row][column] = cell;
-                draw_cell(column, row, cell, picture.font);
+            if (is_all_new || cell != window->cells[row][column]) {
+                window->cells[row][column] = cell;
                 first = first < column ? first : column;
                 last = column;
             }
         }
-        if (last >= first) {
-            canvas_show(window_x + BORDER + first * FONT_WIDTH, window_y + BORDER + TITLE_HEIGHT + row * FONT_HEIGHT,
-                (last - first + 1) * FONT_WIDTH, FONT_HEIGHT);
+        if (last >= first && !is_all_new && !window->is_minimized) {
+            add_damage((struct Area) { size.x + first * size.width, size.y + row * size.height, (last - first + 1) * size.width, size.height });
         }
+    }
+}
+
+static void make_room_for_game(struct Window* window);
+
+static void update_windows(uint64_t now) {
+    bool is_blink_on = now / BLINK_TIME % 2 == 0;
+
+    for (int i = 0; i < num_open; i++) {
+        update_title(order[i]);
+        update_text(order[i], is_blink_on && order[i] == top_window() && !is_menu_open);
+        if (order[i]->is_game) {
+            make_room_for_game(order[i]);
+        }
+    }
+    if (notice != NULL && now >= notice_end) {
+        notice = NULL;
+        add_damage(bar_area());
+    }
+}
+
+// ---- Opening, closing and choosing windows ----
+
+// Give the keys to the window on top. Call after every change of the order.
+static void update_focus() {
+    struct Window* window = top_window();
+    struct Console* console = window != NULL && !is_menu_open ? window->console : NULL;
+
+    if (console_focused() != console) {
+        console_focus(console);
+        speaker_stop(); // the game that started it is not in front any more
+    }
+    keyboard_set_desktop(true, is_menu_open);
+}
+
+static int find_place(const struct Window* window) {
+    int place = 0;
+
+    while (order[place] != window) {
+        place++;
+    }
+    return place;
+}
+
+// Put a window at a place in the order.
+static void move_in_order(struct Window* window, int to) {
+    int from = find_place(window);
+
+    for (; from < to; from++) {
+        order[from] = order[from + 1];
+    }
+    for (; from > to; from--) {
+        order[from] = order[from - 1];
+    }
+    order[to] = window;
+}
+
+static void raise(struct Window* window) {
+    struct Window* old = top_window();
+
+    if (old == window) {
+        return;
+    }
+    window->is_minimized = false;
+    move_in_order(window, num_open - 1);
+    add_damage(window_area(window));
+    if (old != NULL) {
+        add_damage(title_area(old)); // it gets another color
+    }
+    add_damage(bar_area());
+    update_focus();
+}
+
+static void minimize(struct Window* window) {
+    window->is_minimized = true;
+    move_in_order(window, 0);
+    add_damage(window_area(window));
+    add_damage(bar_area());
+    if (top_window() != NULL) {
+        add_damage(title_area(top_window()));
+    }
+    update_focus();
+}
+
+static void forget(const struct Window* window) {
+    dragged = dragged == window ? NULL : dragged;
+    resized = resized == window ? NULL : resized;
+    clicked_title = clicked_title == window ? NULL : clicked_title;
+    pressed_window = pressed_window == window ? NULL : pressed_window;
+}
+
+// ---- Sizes ----
+
+// Put a window where it belongs now, and give its console the right size.
+static void place_window(struct Window* window) {
+    struct Area place = window->normal;
+
+    if (window->is_full_screen) {
+        // so that only the text is on the screen, and not the frame around it
+        place = (struct Area) { -BORDER, -BORDER - TITLE_HEIGHT, canvas_width(), canvas_height() };
+    } else if (window->is_maximized) {
+        place = (struct Area) { 0, 0, canvas_width() - FRAME_WIDTH, canvas_height() - BAR_HEIGHT - FRAME_HEIGHT };
+    }
+
+    add_damage(window_area(window));
+    window->x = place.x;
+    window->y = place.y;
+    if (place.width != window->width || place.height != window->height) {
+        window->width = place.width;
+        window->height = place.height;
+        window->is_resized = true;
+        console_resize(window->console, limit(place.width / FONT_WIDTH, MIN_COLUMNS, CONSOLE_MAX_COLUMNS),
+            limit(place.height / FONT_HEIGHT, MIN_ROWS, CONSOLE_MAX_ROWS));
+        update_text(window, false); // or the old rows and columns would be drawn
+    }
+    add_damage(window_area(window));
+    add_damage(bar_area());
+}
+
+static void toggle_maximized(struct Window* window) {
+    if (window->is_full_screen) {
+        window->is_full_screen = false;
+    } else {
+        window->is_maximized = !window->is_maximized;
+    }
+    forget(window);
+    place_window(window);
+}
+
+static void toggle_full_screen(struct Window* window) {
+    window->is_full_screen = !window->is_full_screen;
+    forget(window);
+    place_window(window);
+    if (window->is_full_screen && !was_hint_shown) {
+        was_hint_shown = true;
+        show_notice("Press Alt+Enter to leave the full screen.");
+    }
+}
+
+static int min_width(const struct Window* window) {
+    return (window->is_game ? VGA_WIDTH : MIN_COLUMNS) * FONT_WIDTH;
+}
+
+static int min_height(const struct Window* window) {
+    return (window->is_game ? VGA_HEIGHT : MIN_ROWS) * FONT_HEIGHT;
+}
+
+// A game started in a window that is too small for it.
+static void make_room_for_game(struct Window* window) {
+    struct Area* normal = &window->normal;
+
+    if (normal->width >= min_width(window) && normal->height >= min_height(window)) {
+        return;
+    }
+    normal->width = normal->width > min_width(window) ? normal->width : min_width(window);
+    normal->height = normal->height > min_height(window) ? normal->height : min_height(window);
+    normal->x = limit(normal->x, 0, canvas_width() - normal->width - FRAME_WIDTH);
+    normal->y = limit(normal->y, 0, canvas_height() - BAR_HEIGHT - normal->height - FRAME_HEIGHT);
+    resized = resized == window ? NULL : resized;
+    place_window(window);
+}
+
+// Make a window disappear. What runs in it still has to end.
+static void hide(struct Window* window) {
+    add_damage(window_area(window));
+    forget(window);
+    move_in_order(window, num_open - 1);
+    num_open--;
+    window->state = WINDOW_CLOSING;
+    add_damage(bar_area());
+    if (top_window() != NULL) {
+        add_damage(title_area(top_window()));
+    }
+    update_focus();
+}
+
+static void close_window(struct Window* window) {
+    window->console->is_closing = true;
+    hide(window);
+}
+
+// Clean up after windows whose command line has ended. Returns how many are left.
+static int collect_ended() {
+    int count = 0;
+
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        struct Window* window = &windows[i];
+
+        if (window->state != WINDOW_FREE && window->task->state == TASK_ENDED) {
+            if (window->state == WINDOW_OPEN) {
+                hide(window);
+            }
+            tasks_free(window->task);
+            console_release(window->console);
+            window->state = WINDOW_FREE;
+        }
+        count += window->state != WINDOW_FREE;
+    }
+
+    return count;
+}
+
+// The task of each window starts here.
+static void run_window() {
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        if (windows[i].state != WINDOW_FREE && windows[i].task == tasks_current()) {
+            shell_run_window(windows[i].program);
+            return;
+        }
+    }
+}
+
+static void open_window(const char* program) {
+    struct Window* window = windows;
+
+    while (window < windows + MAX_WINDOWS && window->state != WINDOW_FREE) {
+        window++;
+    }
+    struct Console* console = window < windows + MAX_WINDOWS ? console_open() : NULL;
+    if (console == NULL) {
+        show_notice("There are too many windows. Close one first.");
+        return;
+    }
+    struct Task* task = tasks_new();
+    if (task == NULL) {
+        console_release(console);
+        show_notice("Too many programs are running. Stop one first.");
+        return;
+    }
+
+    int step = num_started++ % 6;
+    memset(window, 0, sizeof(*window));
+    window->state = WINDOW_OPEN;
+    window->console = console;
+    window->task = task;
+    window->normal.width = VGA_WIDTH * FONT_WIDTH;
+    window->normal.height = VGA_HEIGHT * FONT_HEIGHT;
+    window->normal.x = (canvas_width() - window->normal.width - FRAME_WIDTH) / 4 + step * CASCADE;
+    window->normal.y = 24 + step * CASCADE;
+    window->x = window->normal.x;
+    window->y = window->normal.y;
+    window->width = window->normal.width;
+    window->height = window->normal.height;
+    window->is_resized = true;
+    copy_name(window->program, program);
+    copy_name(window->title, program[0] != '\0' ? program : "Command line");
+
+    memcpy(task->name, "window", sizeof("window"));
+    task->is_system = true;
+    tasks_start(task, run_window);
+    task->console = console;
+    console->owner = task;
+    console->foreground = task;
+
+    if (top_window() != NULL) {
+        add_damage(title_area(top_window()));
+    }
+    order[num_open++] = window;
+    update_text(window, false);
+    add_damage(window_area(window));
+    add_damage(bar_area());
+    update_focus();
+}
+
+// ---- The menu ----
+
+static void add_item(enum Action action, const char* text, const char* program) {
+    items[num_items].action = action;
+    items[num_items].text = text;
+    copy_name(items[num_items].program, program);
+    num_items++;
+}
+
+static void add_programs() {
+    struct Drive* drive = permissions_is_portable() ? drives_get(0) : permissions_installed_drive();
+    struct FatEntry entry;
+    uint32_t index = 0;
+    int room = (canvas_height() - BAR_HEIGHT) / ITEM_HEIGHT - NUM_FIXED_ITEMS - 1;
+
+    if (room > MAX_ITEMS - NUM_FIXED_ITEMS) {
+        room = MAX_ITEMS - NUM_FIXED_ITEMS;
+    }
+    if (fat_find(&drive->volume, "/programs", &entry) != FAT_OK || !entry.is_folder) {
+        return;
+    }
+    uint32_t folder = entry.cluster;
+    while (room > 0 && fat_next_entry(&drive->volume, folder, &index, &entry) == FAT_OK) {
+        if (!entry.is_folder) {
+            add_item(ACTION_OPEN, NULL, entry.name);
+            room--;
+        }
+    }
+}
+
+static void open_menu() {
+    num_items = 0;
+    add_item(ACTION_OPEN, "Command line", "");
+    add_programs();
+    if (top_window() != NULL) {
+        add_item(ACTION_FULL_SCREEN, top_window()->is_full_screen ? "Leave full screen" : "Full screen", "");
+    }
+    add_item(ACTION_EXIT, "Exit to the text screen", "");
+    if (!permissions_is_portable()) {
+        add_item(ACTION_SIGN_OUT, "Sign out", "");
+    }
+    add_item(ACTION_RESTART, "Restart", "");
+    add_item(ACTION_SHUT_DOWN, "Shut down", "");
+
+    is_menu_open = true;
+    selected_item = -1;
+    confirmed_item = -1;
+    add_damage(menu_area());
+    add_damage(bar_area());
+    update_focus();
+}
+
+static void close_menu() {
+    is_menu_open = false;
+    add_damage(menu_area());
+    add_damage(bar_area());
+    update_focus();
+}
+
+static void select_item(int number) {
+    if (number != selected_item) {
+        selected_item = number;
+        confirmed_item = -1;
+        add_damage(menu_area());
+    }
+}
+
+static void choose_item() {
+    if (selected_item < 0) {
+        return;
+    }
+    const struct Item* item = &items[selected_item];
+
+    if (item->action == ACTION_OPEN) {
+        close_menu();
+        open_window(item->program);
+        return;
+    }
+    if (item->action == ACTION_FULL_SCREEN) {
+        close_menu();
+        toggle_full_screen(top_window());
+        return;
+    }
+    if (confirmed_item != selected_item && num_open > 0) {
+        confirmed_item = selected_item;
+        add_damage(menu_area());
+        return;
+    }
+    close_menu();
+    desktop_end(item->action == ACTION_SIGN_OUT ? DESKTOP_SIGN_OUT : item->action == ACTION_RESTART ? DESKTOP_RESTART
+        : item->action == ACTION_SHUT_DOWN ? DESKTOP_SHUT_DOWN : DESKTOP_EXIT);
+}
+
+static int find_item(int x, int y) {
+    for (int i = 0; i < num_items; i++) {
+        struct Area area = item_area(i);
+
+        if (is_inside(&area, x, y)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// ---- The keyboard ----
+
+static void handle_key(int key) {
+    if (key == KEY_MENU) {
+        if (is_menu_open) {
+            close_menu();
+        } else {
+            open_menu();
+            select_item(0);
+        }
+    } else if (key == KEY_NEXT_WINDOW && !is_menu_open && num_open > 0) {
+        raise(order[0]); // so that pressing it again and again shows each one
+    } else if (key == KEY_CLOSE_WINDOW && !is_menu_open && top_window() != NULL) {
+        close_window(top_window());
+    } else if (key == KEY_FULL_SCREEN && !is_menu_open && top_window() != NULL) {
+        toggle_full_screen(top_window());
+    } else if (key == KEY_MAXIMIZE && !is_menu_open && top_window() != NULL) {
+        toggle_maximized(top_window());
+    } else if (key == KEY_MINIMIZE && !is_menu_open && top_window() != NULL) {
+        minimize(top_window());
+    } else if (!is_menu_open) {
+        return;
+    } else if (key == KEY_UP) {
+        select_item(selected_item <= 0 ? num_items - 1 : selected_item - 1);
+    } else if (key == KEY_DOWN) {
+        select_item(selected_item == num_items - 1 ? 0 : selected_item + 1);
+    } else if (key == '\n') {
+        choose_item();
+    } else if (key == 27) {
+        close_menu();
     }
 }
 
 // ---- The mouse ----
 
-static int limit(int value, int end) {
-    return value < 0 ? 0 : value >= end ? end - 1 : value;
+// Which edges can be held here. Near a corner, that is two of them.
+static int find_edges(const struct Window* window, int x, int y) {
+    int from_left = x - window->x;
+    int from_top = y - window->y;
+    int from_right = window->x + window->width + FRAME_WIDTH - 1 - x;
+    int from_bottom = window->y + window->height + FRAME_HEIGHT - 1 - y;
+
+    if (window->is_maximized || window->is_full_screen
+        || (from_left >= BORDER && from_top >= BORDER && from_right >= BORDER && from_bottom >= BORDER)) {
+        return 0;
+    }
+    return (from_left < CORNER ? EDGE_LEFT : from_right < CORNER ? EDGE_RIGHT : 0)
+        | (from_top < CORNER ? EDGE_TOP : from_bottom < CORNER ? EDGE_BOTTOM : 0);
 }
 
-static bool is_on_button() {
-    return mouse_x >= button_x() && mouse_x < button_x() + BUTTON_SIZE && mouse_y >= button_y() && mouse_y < button_y() + BUTTON_SIZE;
+static enum WindowPart find_part(const struct Window* window, int x, int y) {
+    struct Area outside = window_area(window);
+    struct Area title = title_area(window);
+    struct Area minimize_button = button_area(window, PART_MINIMIZE);
+    struct Area maximize_button = button_area(window, PART_MAXIMIZE);
+    struct Area close_button = button_area(window, PART_CLOSE);
+
+    return !is_inside(&outside, x, y) ? PART_NONE
+        : find_edges(window, x, y) != 0 ? PART_EDGE
+        : is_inside(&minimize_button, x, y) ? PART_MINIMIZE
+        : is_inside(&maximize_button, x, y) ? PART_MAXIMIZE
+        : is_inside(&close_button, x, y) ? PART_CLOSE
+        : is_inside(&title, x, y) ? PART_TITLE : PART_TEXT;
 }
 
-static void handle_mouse() {
+static void press_title(struct Window* window) {
+    uint64_t now = timer_ms();
+
+    if (clicked_title == window && now - clicked_time < DOUBLE_CLICK_TIME) {
+        toggle_maximized(window);
+        return;
+    }
+    clicked_title = window;
+    clicked_time = now;
+    dragged = window;
+    is_coming_loose = window->is_maximized;
+    drag_x = mouse_x - window->x;
+    drag_y = mouse_y - window->y;
+}
+
+static void press_bar() {
+    struct Area menu_button = menu_button_area();
+
+    if (is_inside(&menu_button, mouse_x, mouse_y)) {
+        open_menu();
+        return;
+    }
+    for (int i = 0; i < MAX_WINDOWS; i++) {
+        struct Area area = task_button_area(&windows[i]);
+
+        if (windows[i].state == WINDOW_OPEN && is_inside(&area, mouse_x, mouse_y)) {
+            if (&windows[i] == top_window()) {
+                minimize(&windows[i]);
+            } else {
+                raise(&windows[i]);
+            }
+            return;
+        }
+    }
+}
+
+static void press_window() {
+    for (int i = num_open - 1; i >= 0; i--) {
+        struct Window* window = order[i];
+        enum WindowPart part = window->is_minimized ? PART_NONE : find_part(window, mouse_x, mouse_y);
+
+        if (part == PART_NONE) {
+            continue;
+        }
+        raise(window);
+        if (part == PART_TITLE) {
+            press_title(window);
+        } else if (part == PART_EDGE) {
+            resized = window;
+            resized_edges = find_edges(window, mouse_x, mouse_y);
+            old_size = window->normal;
+            old_mouse_x = mouse_x;
+            old_mouse_y = mouse_y;
+        } else if (part == PART_MINIMIZE || part == PART_MAXIMIZE || part == PART_CLOSE) {
+            pressed_window = window;
+            pressed_part = part;
+            add_damage(button_area(window, part));
+        }
+        return;
+    }
+}
+
+static void press() {
+    struct Area bar = bar_area();
+
+    if (is_menu_open) {
+        select_item(find_item(mouse_x, mouse_y));
+        if (selected_item >= 0) {
+            choose_item();
+        } else {
+            close_menu();
+        }
+    } else if (is_bar_visible() && is_inside(&bar, mouse_x, mouse_y)) {
+        press_bar();
+    } else {
+        press_window();
+    }
+}
+
+static void release() {
+    struct Window* window = pressed_window;
+
+    dragged = NULL;
+    resized = NULL;
+    if (window == NULL) {
+        return;
+    }
+
+    // like everywhere, it only counts if the button is also released there
+    pressed_window = NULL;
+    add_damage(button_area(window, pressed_part));
+    if (find_part(window, mouse_x, mouse_y) == pressed_part) {
+        if (pressed_part == PART_CLOSE) {
+            close_window(window);
+        } else if (pressed_part == PART_MAXIMIZE) {
+            toggle_maximized(window);
+        } else {
+            minimize(window);
+        }
+    }
+}
+
+static int distance(int a, int b) {
+    return a > b ? a - b : b - a;
+}
+
+static void drag() {
+    if (is_coming_loose) {
+        if (distance(mouse_x, drag_x) < DRAG_START && distance(mouse_y, drag_y) < DRAG_START) {
+            return;
+        }
+        // back to its normal size, with the mouse in the middle of the title
+        is_coming_loose = false;
+        dragged->is_maximized = false;
+        drag_x = (dragged->normal.width + FRAME_WIDTH) / 2;
+        dragged->normal.x = mouse_x - drag_x;
+        dragged->normal.y = limit(mouse_y - drag_y, 0, canvas_height());
+        place_window(dragged);
+    }
+
+    int x = limit(mouse_x - drag_x, KEEP_VISIBLE - dragged->width - FRAME_WIDTH, canvas_width() - KEEP_VISIBLE);
+    int y = limit(mouse_y - drag_y, 0, canvas_height() - BAR_HEIGHT - TITLE_HEIGHT - BORDER);
+
+    if (x != dragged->x || y != dragged->y) {
+        add_damage(window_area(dragged));
+        dragged->normal.x = x;
+        dragged->normal.y = y;
+        dragged->x = x;
+        dragged->y = y;
+        add_damage(window_area(dragged));
+    }
+}
+
+// One size of a window that is being resized: whole characters, and within the
+// limits.
+static int choose_size(int old, int change, int step, int min, int max) {
+    return limit((old + change + step / 2) / step, min / step, max / step) * step;
+}
+
+static void resize() {
+    struct Area size = old_size;
+    int right = mouse_x - old_mouse_x;
+    int down = mouse_y - old_mouse_y;
+    int max_width = limit(canvas_width() - FRAME_WIDTH, 0, CONSOLE_MAX_COLUMNS * FONT_WIDTH);
+    int max_height = limit(canvas_height() - BAR_HEIGHT - FRAME_HEIGHT, 0, CONSOLE_MAX_ROWS * FONT_HEIGHT);
+
+    if (resized_edges & (EDGE_LEFT | EDGE_RIGHT)) {
+        size.width = choose_size(old_size.width, resized_edges & EDGE_LEFT ? -right : right, FONT_WIDTH, min_width(resized), max_width);
+    }
+    if (resized_edges & EDGE_TOP) {
+        // the title must stay on the screen
+        int room = old_size.y + old_size.height;
+        max_height = max_height < room ? max_height : room;
+    }
+    if (resized_edges & (EDGE_TOP | EDGE_BOTTOM)) {
+        size.height = choose_size(old_size.height, resized_edges & EDGE_TOP ? -down : down, FONT_HEIGHT, min_height(resized), max_height);
+    }
+
+    // the other edge stays where it is
+    if (resized_edges & EDGE_LEFT) {
+        size.x = old_size.x + old_size.width - size.width;
+    }
+    if (resized_edges & EDGE_TOP) {
+        size.y = old_size.y + old_size.height - size.height;
+    }
+    if (size.width != resized->width || size.height != resized->height) {
+        resized->normal = size;
+        place_window(resized);
+    }
+}
+
+static enum PointerShape get_shape(int edges) {
+    switch (edges) {
+        case EDGE_LEFT:
+        case EDGE_RIGHT:
+            return POINTER_LEFT_RIGHT;
+        case EDGE_TOP:
+        case EDGE_BOTTOM:
+            return POINTER_UP_DOWN;
+        case EDGE_LEFT | EDGE_TOP:
+        case EDGE_RIGHT | EDGE_BOTTOM:
+            return POINTER_FALLING;
+        case EDGE_RIGHT | EDGE_TOP:
+        case EDGE_LEFT | EDGE_BOTTOM:
+            return POINTER_RISING;
+    }
+    return POINTER_ARROW;
+}
+
+// Show where a window can be resized.
+static enum PointerShape find_shape() {
+    struct Area bar = bar_area();
+
+    if (resized != NULL) {
+        return get_shape(resized_edges);
+    }
+    if (dragged != NULL || is_menu_open || (is_bar_visible() && is_inside(&bar, mouse_x, mouse_y))) {
+        return POINTER_ARROW;
+    }
+    for (int i = num_open - 1; i >= 0; i--) {
+        enum WindowPart part = order[i]->is_minimized ? PART_NONE : find_part(order[i], mouse_x, mouse_y);
+
+        if (part != PART_NONE) {
+            return part == PART_EDGE ? get_shape(find_edges(order[i], mouse_x, mouse_y)) : POINTER_ARROW;
+        }
+    }
+    return POINTER_ARROW;
+}
+
+// True if the mouse did something.
+static bool handle_mouse() {
     struct MouseChange change;
 
     if (!mouse_take_change(&change)) {
-        return;
+        return false;
     }
-    mouse_x = limit(mouse_x + change.x, canvas_width());
-    mouse_y = limit(mouse_y + change.y, canvas_height());
-    canvas_move_pointer(mouse_x, mouse_y);
+    mouse_x = limit(mouse_x + change.x, 0, canvas_width() - 1);
+    mouse_y = limit(mouse_y + change.y, 0, canvas_height() - 1);
 
-    // like everywhere, it only counts if the button is also released there
-    if (change.was_clicked && is_on_button()) {
-        is_button_down = true;
-        draw_button(true);
-        canvas_show(button_x(), button_y(), BUTTON_SIZE, BUTTON_SIZE);
+    if (dragged != NULL) {
+        drag();
     }
-    if (is_button_down && !change.is_down) {
-        is_button_down = false;
-        draw_button(false);
-        canvas_show(button_x(), button_y(), BUTTON_SIZE, BUTTON_SIZE);
-        is_end_wanted |= is_on_button();
+    if (resized != NULL) {
+        resize();
     }
+    if (is_menu_open && !change.was_clicked && find_item(mouse_x, mouse_y) >= 0) {
+        select_item(find_item(mouse_x, mouse_y));
+    }
+    if (change.was_clicked) {
+        press();
+    }
+    if (!change.is_down) {
+        release();
+    }
+    return true;
 }
 
 // ---- Starting and ending ----
 
-// The desktop's own task
 static void run() {
     uint64_t text_time = 0;
+    int key;
 
     while (!is_end_wanted) {
         uint64_t now = timer_ms();
 
-        handle_mouse();
+        net_idle();
+        collect_ended();
+        while ((key = keyboard_next_desktop_key()) != 0) {
+            handle_key(key);
+        }
+        bool is_moved = handle_mouse();
         if (now - text_time >= TEXT_TIME) {
             text_time = now;
-            draw_text(now / BLINK_TIME % 2 == 0);
+            update_windows(now);
+        }
+        draw_damage();
+        if (is_moved) {
+            canvas_move_pointer(mouse_x, mouse_y, find_shape());
         }
         timer_rest();
     }
-
-    mouse_stop();
-    graphics_end();
-    vga_use_memory(false);
-    canvas_end();
-    is_running = false;
-    game_switch(); // a game may have been in the window
 }
 
-// Returns what is wrong, or NULL.
+static void close_all() {
+    while (num_open > 0) {
+        close_window(order[num_open - 1]);
+    }
+    draw_damage();
+    while (collect_ended() > 0) {
+        timer_rest();
+    }
+}
+
 static const char* start() {
     struct Graphics graphics;
-    struct Task* task = tasks_new();
 
-    if (task == NULL) {
-        return "too many programs are running";
-    }
-
-    vga_read_font(normal_font);
-    vga_use_memory(true);
+    vga_read_font();
+    console_move_main(true);
     if (!graphics_start(&graphics)) {
-        vga_use_memory(false);
+        console_move_main(false);
         return "this computer has no suitable graphics mode";
     }
     if (!canvas_start(&graphics)) {
         graphics_end();
-        vga_use_memory(false);
+        console_move_main(false);
         return "not enough memory";
     }
 
     is_running = true;
-    window_x = (canvas_width() - WINDOW_WIDTH) / 2;
-    window_y = (canvas_height() - WINDOW_HEIGHT) / 3;
+    is_end_wanted = false;
+    is_menu_open = false;
+    num_open = 0;
+    num_started = 0;
+    num_damage = 0;
+    num_items = 0;
+    notice = NULL;
+    dragged = NULL;
+    resized = NULL;
+    clicked_title = NULL;
+    was_hint_shown = false;
+    pressed_window = NULL;
     mouse_x = canvas_width() / 2;
     mouse_y = canvas_height() / 2;
-    is_button_down = false;
-    is_end_wanted = false;
-    memset(shown, 0xFF, sizeof(shown));
-    draw_desktop();
-    canvas_show(0, 0, canvas_width(), canvas_height());
-    if (mouse_start()) {
-        canvas_move_pointer(mouse_x, mouse_y);
-    } else {
-        print_str("No mouse was found, but the keyboard works.\n");
-    }
-
-    memcpy(task->name, "desktop", sizeof("desktop"));
-    task->is_system = true;
-    tasks_start(task, run);
     return NULL;
 }
 
-void command_desktop(char* unused1, char* unused2) {
-    (void) unused1;
-    (void) unused2;
-
-    if (is_running) {
-        is_end_wanted = true;
-        while (is_running) {
-            timer_rest();
-        }
-        return;
-    }
-
+const char* desktop_run(enum DesktopEnd* end) {
     const char* problem = start();
+
     if (problem != NULL) {
-        print_set_color(PRINT_COLOR_LIGHT_RED, PRINT_COLOR_BLACK);
-        print_str("Can't start the desktop: ");
-        print_str(problem);
-        print_newline();
-        print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_BLACK);
+        return problem;
     }
+
+    tasks_set_urgent(tasks_current());
+    add_damage((struct Area) { 0, 0, canvas_width(), canvas_height() });
+    open_window("");
+    if (mouse_start()) {
+        canvas_move_pointer(mouse_x, mouse_y, POINTER_ARROW);
+    } else {
+        show_notice("No mouse was found. Ctrl+Esc opens the menu, and Ctrl+Tab changes windows.");
+    }
+
+    run();
+
+    close_all();
+    mouse_stop();
+    keyboard_set_desktop(false, false);
+    tasks_set_urgent(NULL);
+    graphics_end();
+    is_running = false;
+    console_move_main(false);
+    canvas_end();
+    console_focus(console_main());
+    *end = wanted_end;
+    return NULL;
+}
+
+bool desktop_is_running() {
+    return is_running;
+}
+
+void desktop_end(enum DesktopEnd end) {
+    wanted_end = end;
+    is_end_wanted = true;
 }
 
 void desktop_show_crash() {
-    struct VgaPicture picture;
+    struct ConsolePicture picture;
+    int left = (canvas_width() - VGA_WIDTH * FONT_WIDTH) / 2;
+    int top = (canvas_height() - VGA_HEIGHT * FONT_HEIGHT) / 2;
 
     if (!is_running) {
         return;
     }
-    vga_get_picture(&picture);
+    console_get_picture(console_main(), &picture);
     canvas_hide_pointer();
-    canvas_fill(0, 0, canvas_width(), canvas_height(), colors[PRINT_COLOR_RED]);
+    canvas_set_clip(0, 0, canvas_width(), canvas_height());
+    canvas_fill(0, 0, canvas_width(), canvas_height(), text_colors[PRINT_COLOR_RED]);
     for (int place = 0; place < VGA_WIDTH * VGA_HEIGHT; place++) {
-        draw_cell(place % VGA_WIDTH, place / VGA_WIDTH, picture.cells[place], normal_font);
+        struct Area area = { left + place % VGA_WIDTH * FONT_WIDTH, top + place / VGA_WIDTH * FONT_HEIGHT, FONT_WIDTH, FONT_HEIGHT };
+        draw_cell(area, picture.cells[place], vga_font());
     }
     canvas_show(0, 0, canvas_width(), canvas_height());
 }

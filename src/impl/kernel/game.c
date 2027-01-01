@@ -1,4 +1,5 @@
 #include "game.h"
+#include "console.h"
 #include "keyboard.h"
 #include "memory.h"
 #include "open_files.h"
@@ -7,7 +8,6 @@
 #include "tasks.h"
 #include "timer.h"
 #include "user_memory.h"
-#include "vga.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -43,13 +43,13 @@ static struct Game* get_game() {
 }
 
 static void show_everything(const struct Game* game) {
-    vga_start_game();
+    console_start_game();
     for (int i = 0; i < NUM_CHARACTERS; i++) {
         if (game->is_changed[i]) {
-            vga_set_character(i, game->characters[i]);
+            console_set_character(i, game->characters[i]);
         }
     }
-    vga_show(game->cells);
+    console_show_game(game->cells);
 }
 
 int64_t game_show(uint64_t address) {
@@ -71,13 +71,13 @@ int64_t game_show(uint64_t address) {
 
     if (address == 0) {
         game->has_screen = false;
-        vga_end_game();
+        console_end_game();
         return 0;
     }
 
     memcpy(game->cells, (const void*) address, sizeof(game->cells));
     if (game->has_screen) {
-        vga_show(game->cells);
+        console_show_game(game->cells);
     } else {
         game->has_screen = true;
         show_everything(game);
@@ -102,7 +102,7 @@ int64_t game_set_characters(uint64_t first, uint64_t count, uint64_t address) {
     for (uint64_t i = first; i < first + count; i++) {
         game->is_changed[i] = true;
         if (game->has_screen && is_foreground()) {
-            vga_set_character(i, game->characters[i]);
+            console_set_character(i, game->characters[i]);
         }
     }
     return 0;
@@ -123,7 +123,7 @@ int64_t game_beep(uint64_t frequency, uint64_t milliseconds) {
     if (frequency < MIN_FREQUENCY || frequency > MAX_FREQUENCY || milliseconds > MAX_BEEP) {
         return PROBLEM_BAD_CALL;
     }
-    if (is_foreground()) {
+    if (is_foreground() && console_current() == console_focused()) {
         speaker_play(frequency, milliseconds);
     }
     return 0;
@@ -139,7 +139,7 @@ void game_switch() {
     if (game != NULL && game->has_screen) {
         show_everything(game);
     } else {
-        vga_end_game();
+        console_end_game();
     }
 }
 
@@ -149,7 +149,7 @@ void game_end() {
     if (is_foreground()) {
         speaker_stop();
         if (task->game != NULL) {
-            vga_end_game();
+            console_end_game();
             keyboard_forget_typed(); // the shell must not get the game's keys
         }
     }

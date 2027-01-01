@@ -22,12 +22,9 @@ enum {
 	PRINT_COLOR_WHITE = 15,
 };
 
-// Move the whole screen to other memory, 80 x 25 cells like in vga.h, and use
-// that from now on. NULL is the real text screen.
-void print_move(uint16_t* memory);
-const uint16_t* print_get_cells();
-int print_get_cursor(); // the number of the cell
+// Everything is printed on the console of the current task (see console.h).
 
+void print_show_cursor(); // after the text screen is back
 void print_clear();
 void print_char(char character);
 void print_str(const char* string);

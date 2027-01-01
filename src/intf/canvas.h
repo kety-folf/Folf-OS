@@ -24,13 +24,27 @@ void canvas_end();
 int canvas_width();
 int canvas_height();
 
+// Only draw in this part of the picture from now on. At first, that is all of it.
+void canvas_set_clip(int x, int y, int width, int height);
+
 void canvas_fill(int x, int y, int width, int height, uint32_t color);
 void canvas_char(int x, int y, const uint8_t rows[FONT_HEIGHT], uint32_t color, uint32_t background);
+// The same in another size
+void canvas_big_char(int x, int y, int width, int height, const uint8_t rows[FONT_HEIGHT], uint32_t color, uint32_t background);
+
 void canvas_text(int x, int y, const char* text, Font font, uint32_t color, uint32_t background);
 
 // Copy a part of the picture to the screen.
 void canvas_show(int x, int y, int width, int height);
 
+enum PointerShape {
+    POINTER_ARROW,
+    POINTER_LEFT_RIGHT,
+    POINTER_UP_DOWN,
+    POINTER_FALLING, // from left top to right bottom
+    POINTER_RISING,
+};
+
 // These also show the change.
-void canvas_move_pointer(int x, int y);
+void canvas_move_pointer(int x, int y, enum PointerShape shape);
 void canvas_hide_pointer();

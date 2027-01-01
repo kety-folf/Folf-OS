@@ -1,4 +1,5 @@
 #include "input.h"
+#include "console.h"
 #include "keyboard.h"
 #include "print.h"
 #include "timer.h"
@@ -8,53 +9,56 @@
 
 #define QUIET_TIME 50 // ms without printing before the prompt comes back
 
-// The command being typed. There is only one, since only the shell asks for
-// commands.
-static void (*prompt)() = NULL; // NULL if there is none
-static const char* typed;
-static size_t typed_length;
-static bool is_covered = false; // by something from the background
-static uint64_t covered_time;
-
 void input_make_room() {
-    if (prompt == NULL) {
+    struct Input* input = &console_current()->input;
+
+    if (input->prompt == NULL) {
         return;
     }
 
-    if (!is_covered) {
+    if (!input->is_covered) {
         print_erase_line();
-        is_covered = true;
+        input->is_covered = true;
     }
-    covered_time = timer_ms();
+    input->covered_time = timer_ms();
 }
 
-static void show_again() {
-    is_covered = false;
+static void show_again(struct Input* input) {
+    input->is_covered = false;
     print_start_line();
-    prompt();
-    for (size_t i = 0; i < typed_length; i++) {
-        print_char(typed[i]);
+    input->prompt();
+    input->start_column = console_current()->column;
+    for (size_t i = 0; i < input->length; i++) {
+        print_char(input->typed[i]);
     }
 }
 
 void input_idle() {
-    if (is_covered && timer_ms() - covered_time >= QUIET_TIME) {
-        show_again();
+    struct Input* input = &console_current()->input;
+
+    if (input->is_covered && timer_ms() - input->covered_time >= QUIET_TIME) {
+        show_again(input);
     }
 }
 
 static void read_line(char* line, size_t size, bool is_hidden) {
+    struct Input* input = &console_current()->input;
     size_t length = 0;
 
-    typed = line;
-    typed_length = 0;
+    input->typed = line;
+    input->length = 0;
+    input->start_column = console_current()->column;
     while (1) {
         char character = keyboard_read_char();
 
-        if (is_covered) {
-            show_again();
+        if (input->is_covered) {
+            show_again(input);
         }
 
+        if (console_current()->is_closing) {
+            line[0] = '\0';
+            return;
+        }
         if (character == '\n') {
             print_newline();
             line[length] = '\0';
@@ -70,7 +74,7 @@ static void read_line(char* line, size_t size, bool is_hidden) {
             print_char(is_hidden ? '*' : character);
             line[length++] = character;
         }
-        typed_length = length;
+        input->length = length;
     }
 }
 
@@ -84,7 +88,7 @@ void input_read_password(char* line, size_t size) {
 
 void input_read_command(char* line, size_t size, void (*print_prompt)()) {
     print_prompt();
-    prompt = print_prompt;
+    console_current()->input.prompt = print_prompt;
     read_line(line, size, false);
-    prompt = NULL;
+    console_current()->input.prompt = NULL;
 }

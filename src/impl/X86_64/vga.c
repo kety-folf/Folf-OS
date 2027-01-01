@@ -1,9 +1,9 @@
 #include "vga.h"
 #include "bios.h"
 #include "port.h"
-#include "print.h"
 #include "string.h"
 
+#include <stdbool.h>
 #include <stddef.h>
 
 #define MISC_READ 0x3CC
@@ -48,13 +48,7 @@
 static bool is_started = false;
 static int page;
 
-// Used instead of the video card while the desktop runs
-static bool is_in_memory = false;
-static uint16_t normal_cells[VGA_WIDTH * VGA_HEIGHT];
-static uint16_t game_cells[VGA_WIDTH * VGA_HEIGHT];
 static uint8_t normal_font[256][VGA_CHARACTER_SIZE];
-static uint8_t game_font[256][VGA_CHARACTER_SIZE];
-static uint32_t font_version = 0;
 
 // The normal settings
 static uint8_t old_misc;
@@ -118,13 +112,6 @@ static void close_fonts() {
 void vga_start_game() {
     volatile uint8_t* fonts = (volatile uint8_t*) FONT_MEMORY;
 
-    if (is_in_memory) {
-        memcpy(game_font, normal_font, sizeof(game_font));
-        memset(game_cells, 0, sizeof(game_cells));
-        font_version++;
-        is_started = true;
-        return;
-    }
 
     if (!is_started) {
         old_misc = port_read(MISC_READ);
@@ -158,11 +145,6 @@ void vga_end_game() {
     if (!is_started) {
         return;
     }
-    if (is_in_memory) {
-        is_started = false;
-        font_version++;
-        return;
-    }
 
     close_fonts(); // in case of a crash while they were open
     set_page(0);
@@ -174,11 +156,6 @@ void vga_end_game() {
 }
 
 void vga_show(const uint16_t cells[VGA_WIDTH * VGA_HEIGHT]) {
-    if (is_in_memory) {
-        memcpy(game_cells, cells, sizeof(game_cells));
-        return;
-    }
-
     page = page == FIRST_GAME_PAGE ? FIRST_GAME_PAGE + 1 : FIRST_GAME_PAGE;
     volatile uint16_t* memory = (volatile uint16_t*) (TEXT_MEMORY + page * PAGE_SIZE);
 
@@ -190,12 +167,6 @@ void vga_show(const uint16_t cells[VGA_WIDTH * VGA_HEIGHT]) {
 
 void vga_set_character(uint8_t character, const uint8_t rows[VGA_CHARACTER_SIZE]) {
     volatile uint8_t* font = (volatile uint8_t*) (FONT_MEMORY + GAME_FONT + character * FONT_ROWS);
-
-    if (is_in_memory) {
-        memcpy(game_font[character], rows, VGA_CHARACTER_SIZE);
-        font_version++;
-        return;
-    }
 
     open_fonts();
     for (int i = 0; i < VGA_CHARACTER_SIZE; i++) {
@@ -221,7 +192,7 @@ static bool read_bios_font() {
     return memcmp(normal_font['A'], empty, sizeof(empty)) != 0 && memcmp(normal_font[' '], empty, sizeof(empty)) == 0;
 }
 
-void vga_read_font(uint8_t font[256][VGA_CHARACTER_SIZE]) {
+void vga_read_font() {
     const volatile uint8_t* fonts = (const volatile uint8_t*) FONT_MEMORY;
 
     if (!read_bios_font()) {
@@ -233,20 +204,8 @@ void vga_read_font(uint8_t font[256][VGA_CHARACTER_SIZE]) {
         }
         close_fonts();
     }
-    memcpy(font, normal_font, sizeof(normal_font));
 }
 
-void vga_use_memory(bool use) {
-    is_in_memory = use;
-    is_started = false;
-    print_move(use ? normal_cells : NULL);
-}
-
-void vga_get_picture(struct VgaPicture* picture) {
-    *picture = (struct VgaPicture) {
-        .cells = is_started ? game_cells : print_get_cells(),
-        .font = is_started ? game_font : normal_font,
-        .font_version = font_version,
-        .cursor = is_started ? -1 : print_get_cursor(),
-    };
+const uint8_t (*vga_font())[VGA_CHARACTER_SIZE] {
+    return normal_font;
 }

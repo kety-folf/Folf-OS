@@ -9,15 +9,18 @@
 | `fg 2` | Bring program 2 back to the foreground |
 | `stop 2` | Stop program 2 |
 
-Up to 15 programs can run at once. Only the one in the foreground gets what you
-type; others wait if they need the keyboard. Logging out stops all of them, so
-that they don't keep running with your permissions.
+Up to 23 programs can run at once, but each window of the
+[desktop](desktop.md) counts as one. `tasks` only shows those of its own window.
+
+Only the one in the foreground gets what you type; others wait if they need the
+keyboard. Logging out stops all of them, so that they don't keep running with your
+permissions.
 
 ## How it works
 
 Every program is a task, with its own memory, registers, stack in the kernel,
 open files, current folder and text color. Task 0 is the kernel's own, and runs
-the shell. When more tasks want to run than there are processors, they take turns
+the shell. On the desktop, each window has another task with a shell. When more tasks want to run than there are processors, they take turns
 of 10 ms.
 
 **Only programs are interrupted, never the kernel.** Kernel code can change files

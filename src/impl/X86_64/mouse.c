@@ -40,6 +40,7 @@
 #define PACKET_TIME 50 // ms. Bytes further apart don't belong together.
 
 static volatile bool is_on = false;
+static volatile bool is_answering = false;
 static uint8_t packet[PACKET_SIZE];
 static int packet_length = 0;
 static uint64_t last_byte_time = 0;
@@ -116,9 +117,23 @@ static bool set_up() {
     return is_ready && tell_mouse(MOUSE_NORMAL) && tell_mouse(MOUSE_ON);
 }
 
+bool mouse_is_answering() {
+    return is_answering;
+}
+
+static void end_answers() {
+    is_answering = false;
+
+    // a key that was left alone would block everything after it
+    for (int i = 0; i < 16 && (port_read(STATUS) & STATUS_HAS_DATA); i++) {
+        port_read(DATA);
+    }
+}
+
 bool mouse_start() {
     // the answers must not go to the interrupt handler
     bool were_enabled = interrupts_disable();
+    is_answering = true;
 
     packet_length = 0;
     moved_x = 0;
@@ -127,6 +142,7 @@ bool mouse_start() {
     was_clicked = false;
     is_down = false;
     is_on = set_up();
+    end_answers();
 
     if (were_enabled) {
         interrupts_enable();
@@ -139,7 +155,9 @@ void mouse_stop() {
 
     if (is_on) {
         is_on = false;
+        is_answering = true;
         tell_mouse(MOUSE_OFF);
+        end_answers();
     }
     if (were_enabled) {
         interrupts_enable();

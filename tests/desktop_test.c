@@ -67,16 +67,29 @@ static void check_screen() {
         for (int x = 0; x < ROW; x++) {
             uint32_t color = x < WIDTH ? wanted[y][x] : 0xDEADBEEF;
             int px = x - pointer_x, py = y - pointer_y;
-            if (x < WIDTH && has_pointer && px >= 0 && px < POINTER_WIDTH && py >= 0 && py < POINTER_HEIGHT && pointer[py][px] != ' ')
-                color = pointer[py][px] == 'X' ? 0 : 0xFFFFFF;
+            if (x < WIDTH && has_pointer && px >= 0 && px < shape->width && py >= 0 && py < shape->height && shape->rows[py][px] != ' ')
+                color = shape->rows[py][px] == 'X' ? 0 : 0xFFFFFF;
             CHECK(memory[y * ROW + x] == color);
         }
     }
 }
 
+static int clip_x1, clip_y1, clip_x2 = WIDTH, clip_y2 = HEIGHT;
+static void draw(int x, int y, uint32_t color) {
+    if (x >= clip_x1 && x < clip_x2 && y >= clip_y1 && y < clip_y2) wanted[y][x] = color;
+}
+
 static int pick(int size) { return rand() % (size + 60) - 30; }
 
+static void test_shapes() {
+    for (int i = 0; i < 5; i++) {
+        CHECK(shapes[i].height <= MAX_POINTER_HEIGHT);
+        for (int row = 0; row < shapes[i].height; row++) CHECK((int) strlen(shapes[i].rows[row]) == shapes[i].width);
+    }
+}
+
 static void test_canvas() {
+    test_shapes();
     static uint8_t font[256][FONT_HEIGHT];
     memory = malloc(ROW * HEIGHT * 4); // exactly, so that the sanitizer sees anything outside
     for (int i = 0; i < ROW * HEIGHT; i++) memory[i] = 0xDEADBEEF;
@@ -89,11 +102,26 @@ static void test_canvas() {
     for (int round = 0; round < 20000; round++) {
         int x = pick(WIDTH), y = pick(HEIGHT), width = pick(WIDTH), height = pick(HEIGHT);
         uint32_t color = rand() & 0xFFFFFF;
-        switch (rand() % 5) {
+        switch (rand() % 7) {
+            case 6: {
+                const uint8_t* rows = font[rand() % 256];
+                width = 8 + rand() % 20; height = 16 + rand() % 40;
+                canvas_big_char(x, y, width, height, rows, color, 7);
+                for (int i = 0; i < height; i++) for (int j = 0; j < width; j++)
+                    draw(x + j, y + i, rows[i * 16 / height] >> (7 - j * 8 / width) & 1 ? color : 7);
+                canvas_show(x, y, width, height);
+                break;
+            }
+            case 5:
+                canvas_set_clip(x, y, width, height);
+                clip_x1 = x < 0 ? 0 : x; clip_y1 = y < 0 ? 0 : y;
+                clip_x2 = x + width > WIDTH ? WIDTH : x + width; clip_y2 = y + height > HEIGHT ? HEIGHT : y + height;
+                if (rand() % 2) { canvas_set_clip(0, 0, WIDTH, HEIGHT); clip_x1 = clip_y1 = 0; clip_x2 = WIDTH; clip_y2 = HEIGHT; }
+                break;
             case 0:
                 canvas_fill(x, y, width, height, color);
                 for (int i = 0; i < HEIGHT; i++) for (int j = 0; j < WIDTH; j++)
-                    if (j >= x && j < x + width && i >= y && i < y + height) wanted[i][j] = color;
+                    if (j >= x && j < x + width && i >= y && i < y + height) draw(j, i, color);
                 canvas_show(x, y, width, height);
                 break;
             case 1: {
@@ -101,15 +129,14 @@ static void test_canvas() {
                 canvas_text(x, y, text, font, color, 7);
                 for (int c = 0; c < 2; c++) {
                     int left = x + 8 * c;
-                    if (left < 0 || y < 0 || left + 8 > WIDTH || y + 16 > HEIGHT) continue;
                     for (int i = 0; i < 16; i++) for (int j = 0; j < 8; j++)
-                        wanted[y + i][left + j] = font[(uint8_t) text[c]][i] >> (7 - j) & 1 ? color : 7;
+                        draw(left + j, y + i, font[(uint8_t) text[c]][i] >> (7 - j) & 1 ? color : 7);
                 }
                 canvas_show(x, y, 16, 16);
                 break;
             }
             case 2: canvas_hide_pointer(); break;
-            default: canvas_move_pointer(rand() % WIDTH, rand() % HEIGHT);
+            default: canvas_move_pointer(rand() % WIDTH, rand() % HEIGHT, rand() % 5);
         }
         if (round % 10 == 0) check_screen();
     }

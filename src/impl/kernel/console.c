@@ -1,0 +1,192 @@
+#include "console.h"
+#include "print.h"
+#include "string.h"
+#include "tasks.h"
+
+#define TEXT_SCREEN ((uint16_t*) 0xB8000ull)
+
+static struct Console consoles[MAX_CONSOLES];
+static struct Console* volatile focused = &consoles[0];
+static bool is_crashing = false;
+
+#define EMPTY_CELL (' ' | PRINT_COLOR_WHITE << 8)
+
+void console_init() {
+    struct Console* console = &consoles[0];
+
+    console->is_used = true;
+    console->cells = TEXT_SCREEN;
+    console->stride = VGA_WIDTH;
+    console->columns = VGA_WIDTH;
+    console->rows = VGA_HEIGHT;
+}
+
+struct Console* console_main() {
+    return &consoles[0];
+}
+
+struct Console* console_current() {
+    const struct Task* task = tasks_current();
+
+    return is_crashing || task == NULL || task->console == NULL ? &consoles[0] : task->console;
+}
+
+struct Console* console_open() {
+    for (int i = 1; i < MAX_CONSOLES; i++) {
+        struct Console* console = &consoles[i];
+
+        if (!console->is_used) {
+            memset(console, 0, sizeof(*console));
+            console->is_used = true;
+            console->cells = console->memory;
+            console->stride = CONSOLE_MAX_COLUMNS;
+            console->columns = VGA_WIDTH;
+            console->rows = VGA_HEIGHT;
+            for (int cell = 0; cell < CONSOLE_MAX_COLUMNS * CONSOLE_MAX_ROWS; cell++) {
+                console->cells[cell] = EMPTY_CELL;
+            }
+            return console;
+        }
+    }
+
+    return NULL;
+}
+
+void console_release(struct Console* console) {
+    console->is_used = false;
+}
+
+static void clear_rows(struct Console* console, int start, int end) {
+    for (int cell = start * console->stride; cell < end * console->stride; cell++) {
+        console->cells[cell] = EMPTY_CELL;
+    }
+}
+
+// Remove a command that is being typed. It comes back at once, so that it breaks
+// into lines at the new place.
+static void remove_command(struct Console* console) {
+    struct Input* input = &console->input;
+    int rows_above = (input->start_column + (int) input->length) / console->columns;
+
+    if (input->prompt == NULL || input->is_covered) {
+        return;
+    }
+    int start = console->row > rows_above ? console->row - rows_above : 0;
+    clear_rows(console, start, console->row + 1);
+    console->row = start;
+    console->column = 0;
+    input->is_covered = true;
+    input->covered_time = 0;
+}
+
+void console_resize(struct Console* console, int columns, int rows) {
+    if (columns != console->columns) {
+        remove_command(console);
+    }
+    if (console->column >= columns) {
+        console->column = 0;
+        console->row++;
+    }
+
+    int lost = console->row - rows + 1;
+    if (lost > 0) {
+        for (int cell = 0; cell < (console->rows - lost) * console->stride; cell++) {
+            console->cells[cell] = console->cells[cell + lost * console->stride];
+        }
+        clear_rows(console, console->rows - lost, console->rows);
+        console->row -= lost;
+    }
+    if (rows < console->rows) {
+        clear_rows(console, rows, console->rows);
+    }
+    console->columns = columns;
+    console->rows = rows;
+}
+
+struct Console* console_focused() {
+    return focused;
+}
+
+void console_focus(struct Console* console) {
+    focused = console;
+}
+
+static bool is_on_video_card(const struct Console* console) {
+    return console->cells == TEXT_SCREEN;
+}
+
+void console_move_main(bool to_memory) {
+    struct Console* console = &consoles[0];
+    uint16_t* old = console->cells;
+
+    console->cells = to_memory ? console->memory : TEXT_SCREEN;
+    for (int i = 0; i < VGA_WIDTH * VGA_HEIGHT; i++) {
+        console->cells[i] = old[i];
+    }
+    print_show_cursor();
+}
+
+void console_start_crash() {
+    is_crashing = true;
+}
+
+void console_get_picture(const struct Console* console, struct ConsolePicture* picture) {
+    *picture = (struct ConsolePicture) {
+        .cells = console->is_game_shown ? console->game_cells : console->cells,
+        .stride = console->is_game_shown ? VGA_WIDTH : console->stride,
+        .columns = console->is_game_shown ? VGA_WIDTH : console->columns,
+        .rows = console->is_game_shown ? VGA_HEIGHT : console->rows,
+        .is_game = console->is_game_shown,
+        .font = console->is_game_shown ? console->game_font : vga_font(),
+        .font_version = console->font_version,
+        .cursor = console->is_game_shown ? -1 : console->column + console->stride * console->row,
+    };
+}
+
+// ---- Games ----
+
+void console_start_game() {
+    struct Console* console = console_current();
+
+    console->had_game = true;
+    if (is_on_video_card(console)) {
+        vga_start_game();
+        return;
+    }
+    memcpy(console->game_font, vga_font(), sizeof(console->game_font));
+    memset(console->game_cells, 0, sizeof(console->game_cells));
+    console->font_version++;
+    console->is_game_shown = true;
+}
+
+void console_end_game() {
+    struct Console* console = console_current();
+
+    if (is_on_video_card(console)) {
+        vga_end_game();
+    } else if (console->is_game_shown) {
+        console->is_game_shown = false;
+        console->font_version++;
+    }
+}
+
+void console_show_game(const uint16_t cells[VGA_WIDTH * VGA_HEIGHT]) {
+    struct Console* console = console_current();
+
+    if (is_on_video_card(console)) {
+        vga_show(cells);
+    } else {
+        memcpy(console->game_cells, cells, sizeof(console->game_cells));
+    }
+}
+
+void console_set_character(uint8_t character, const uint8_t rows[VGA_CHARACTER_SIZE]) {
+    struct Console* console = console_current();
+
+    if (is_on_video_card(console)) {
+        vga_set_character(character, rows);
+    } else {
+        memcpy(console->game_font[character], rows, VGA_CHARACTER_SIZE);
+        console->font_version++;
+    }
+}

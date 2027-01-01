@@ -1,4 +1,5 @@
 #include "keyboard.h"
+#include "console.h"
 #include "interrupts.h"
 #include "keyboard_map.h"
 #include "mouse.h"
@@ -26,18 +27,16 @@
 #define KEY_CAPS_LOCK 0x3A
 #define KEY_ENTER 0x1C
 #define KEY_SLASH 0x35
+#define KEY_ALT 0x38
+#define KEY_TAB 0x0F
+#define KEY_F4 0x3E
+#define KEY_F9 0x43
+#define KEY_F10 0x44
+#define KEY_ENTER 0x1C
+#define KEY_ESC 0x01
+#define KEY_LEFT_LOGO 0x5B // these two are extended
+#define KEY_RIGHT_LOGO 0x5C
 
-// Characters typed but not read yet. The interrupt handler only moves
-// write_index and keyboard_read_char only moves read_index.
-#define BUFFER_SIZE 128
-static volatile char key_buffer[BUFFER_SIZE];
-static volatile size_t read_index = 0;
-static volatile size_t write_index = 0;
-
-// The same keys for games, without repeating when held
-static volatile uint8_t pressed_keys[BUFFER_SIZE];
-static volatile size_t pressed_read = 0;
-static volatile size_t pressed_write = 0;
 static volatile bool is_down[256];
 
 static void (*idle_function)() = NULL;
@@ -47,17 +46,25 @@ static bool right_shift = false;
 static bool caps_lock = false;
 static bool left_control = false;
 static bool right_control = false;
-static volatile bool is_background_wanted = false;
-static volatile bool is_stop_pressed = false;
+static bool alt = false;
 static bool extended = false;
 
-static void add_to_buffer(char character) {
-    size_t next = (write_index + 1) % BUFFER_SIZE;
+// For the desktop: its own keys, or all of them
+#define DESKTOP_KEYS 16
+static volatile bool has_desktop = false;
+static volatile bool is_all_for_desktop = false;
+static volatile uint8_t desktop_keys[DESKTOP_KEYS];
+static volatile size_t desktop_start = 0;
+static volatile size_t desktop_end = 0;
+
+static void add_typed(char character) {
+    struct Console* console = console_focused();
+    size_t next = console != NULL ? (console->typed_end + 1) % CONSOLE_KEYS : 0;
 
     // drop the key if the buffer is full
-    if (next != read_index) {
-        key_buffer[write_index] = character;
-        write_index = next;
+    if (console != NULL && next != console->typed_start) {
+        console->typed[console->typed_end] = character;
+        console->typed_end = next;
     }
 }
 
@@ -84,13 +91,54 @@ static int get_game_key(uint8_t key, bool was_extended) {
 }
 
 static void handle_game_key(int key, bool pressed) {
-    size_t next = (pressed_write + 1) % BUFFER_SIZE;
+    struct Console* console = console_focused();
 
-    if (key != 0 && pressed && !is_down[key] && next != pressed_read) {
-        pressed_keys[pressed_write] = key;
-        pressed_write = next;
+    if (key != 0 && pressed && !is_down[key] && console != NULL) {
+        size_t next = (console->pressed_end + 1) % CONSOLE_KEYS;
+
+        if (next != console->pressed_start) {
+            console->pressed[console->pressed_end] = key;
+            console->pressed_end = next;
+        }
     }
     is_down[key] = pressed && key != 0;
+}
+
+static void add_desktop_key(uint8_t key) {
+    size_t next = (desktop_end + 1) % DESKTOP_KEYS;
+
+    if (key != 0 && next != desktop_start) {
+        desktop_keys[desktop_end] = key;
+        desktop_end = next;
+    }
+}
+
+// True if nobody else may see this key.
+static bool handle_desktop_key(uint8_t key, bool was_extended, bool pressed) {
+    bool control = left_control || right_control;
+    bool is_modifier = key == KEY_CONTROL || key == KEY_LEFT_SHIFT || key == KEY_RIGHT_SHIFT || key == KEY_ALT || key == KEY_CAPS_LOCK;
+
+    if (!has_desktop || !pressed) {
+        return false;
+    }
+    if (key == KEY_TAB && (alt || control)) {
+        add_desktop_key(KEY_NEXT_WINDOW);
+    } else if (key == KEY_F4 && alt) {
+        add_desktop_key(KEY_CLOSE_WINDOW);
+    } else if (key == KEY_ENTER && alt) {
+        add_desktop_key(KEY_FULL_SCREEN);
+    } else if (key == KEY_F10 && alt) {
+        add_desktop_key(KEY_MAXIMIZE);
+    } else if (key == KEY_F9 && alt) {
+        add_desktop_key(KEY_MINIMIZE);
+    } else if ((key == KEY_ESC && control) || (was_extended && (key == KEY_LEFT_LOGO || key == KEY_RIGHT_LOGO))) {
+        add_desktop_key(KEY_MENU);
+    } else if (is_all_for_desktop && !is_modifier) {
+        add_desktop_key(get_game_key(key, was_extended));
+    } else {
+        return false;
+    }
+    return true;
 }
 
 static void handle_scancode(uint8_t scancode) {
@@ -105,7 +153,15 @@ static void handle_scancode(uint8_t scancode) {
     bool pressed = !(scancode & KEY_RELEASED);
     uint8_t key = scancode & ~KEY_RELEASED;
 
+    if (handle_desktop_key(key, was_extended, pressed)) {
+        return;
+    }
     handle_game_key(get_game_key(key, was_extended), pressed);
+
+    if (key == KEY_ALT) {
+        alt = pressed;
+        return;
+    }
 
     if (key == KEY_CONTROL) {
         if (was_extended) {
@@ -142,19 +198,24 @@ static void handle_scancode(uint8_t scancode) {
     }
 
     if (left_control || right_control) {
+        struct Console* console = console_focused();
+
+        if (console == NULL) {
+            return;
+        }
         if (key == KEY_C) {
             // Ask only once: another processor can change it at any moment.
-            struct Task* task = tasks_foreground();
+            struct Task* task = console->foreground;
 
-            // the shell itself can't be stopped, but it can see the key
-            if (task == tasks_get(0)) {
-                add_to_buffer(KEY_STOP);
-                is_stop_pressed = true;
+            // the command line itself can't be stopped, but it can see the key
+            if (task == console->owner) {
+                add_typed(KEY_STOP);
+                console->is_stop_pressed = true;
             } else {
                 task->is_stop_wanted = true;
             }
         } else if (key == KEY_Z) {
-            is_background_wanted = true;
+            console->is_background_wanted = true;
         }
         return;
     }
@@ -169,13 +230,16 @@ static void handle_scancode(uint8_t scancode) {
     }
 
     if (character != 0) {
-        add_to_buffer(character);
+        add_typed(character);
     }
 }
 
 // The keyboard and mouse share a controller, so either interrupt can find data
 // from the other one.
 static void read_controller() {
+    if (mouse_is_answering()) {
+        return;
+    }
     for (int i = 0; i < 16; i++) {
         uint8_t status = port_read(KEYBOARD_STATUS);
 
@@ -219,56 +283,88 @@ void keyboard_forget() {
 
 bool keyboard_take_background_key() {
     // in one step, so that a key pressed right now isn't lost
-    return __atomic_exchange_n(&is_background_wanted, false, __ATOMIC_SEQ_CST);
+    return __atomic_exchange_n(&console_current()->is_background_wanted, false, __ATOMIC_SEQ_CST);
 }
 
 bool keyboard_take_stop_key() {
-    bool was_pressed = __atomic_exchange_n(&is_stop_pressed, false, __ATOMIC_SEQ_CST);
+    struct Console* console = console_current();
+    bool was_pressed = __atomic_exchange_n(&console->is_stop_pressed, false, __ATOMIC_SEQ_CST);
 
     if (was_pressed) {
-        read_index = write_index;
+        console->typed_start = console->typed_end;
     }
-    return was_pressed;
+    return was_pressed || console->is_closing;
 }
 
 int keyboard_next_key() {
-    read_index = write_index;
-    if (pressed_read == pressed_write) {
+    struct Console* console = console_current();
+
+    console->typed_start = console->typed_end;
+    if (console->pressed_start == console->pressed_end) {
         return 0;
     }
 
-    int key = pressed_keys[pressed_read];
-    pressed_read = (pressed_read + 1) % BUFFER_SIZE;
+    int key = console->pressed[console->pressed_start];
+    console->pressed_start = (console->pressed_start + 1) % CONSOLE_KEYS;
     return key;
 }
 
 bool keyboard_is_down(int key) {
-    return is_down[key];
+    return is_down[key] && console_current() == console_focused();
 }
 
 void keyboard_forget_typed() {
-    read_index = write_index;
-    pressed_read = pressed_write;
+    struct Console* console = console_current();
+
+    console->typed_start = console->typed_end;
+    console->pressed_start = console->pressed_end;
+}
+
+void keyboard_set_desktop(bool is_running, bool wants_all) {
+    if (!is_running) {
+        desktop_start = desktop_end;
+    }
+    is_all_for_desktop = wants_all;
+    has_desktop = is_running;
+}
+
+int keyboard_next_desktop_key() {
+    if (desktop_start == desktop_end) {
+        return 0;
+    }
+
+    int key = desktop_keys[desktop_start];
+    desktop_start = (desktop_start + 1) % DESKTOP_KEYS;
+    return key;
 }
 
 void keyboard_set_idle(void (*idle)()) {
     idle_function = idle;
 }
 
+bool keyboard_has_typed() {
+    return console_current()->typed_start != console_current()->typed_end;
+}
+
 char keyboard_read_char() {
     struct Task* task = tasks_current();
+    struct Console* console = console_current();
+    bool is_owner = task == console->owner;
 
-    while (tasks_foreground() != task || read_index == write_index) {
-        if (task->is_stop_wanted) {
+    while (1) {
+        if (task->is_stop_wanted || (is_owner && console->is_closing)) {
             return KEY_STOP;
         }
-        if (idle_function != NULL && task == tasks_get(0)) {
+        if (console->foreground == task && keyboard_has_typed()) {
+            break;
+        }
+        if (idle_function != NULL && is_owner) {
             idle_function();
         }
         timer_rest();
     }
 
-    char character = key_buffer[read_index];
-    read_index = (read_index + 1) % BUFFER_SIZE;
+    char character = console->typed[console->typed_start];
+    console->typed_start = (console->typed_start + 1) % CONSOLE_KEYS;
     return character;
 }

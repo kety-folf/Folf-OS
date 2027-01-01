@@ -34,6 +34,9 @@ void program_print_background(const struct Task* task);
 void program_report_ended();
 bool program_has_ended(); // is there anything to report?
 
+// These are about the programs of this console. Stopping one of another console
+// doesn't wait for it.
+
 void program_stop_task(struct Task* task);
 void program_stop_all();
 

@@ -13,6 +13,23 @@
 #define ENTRY_IRQ 2
 #define PROCESSOR_ENABLED 1
 
+// Places in the table about power ("FACP")
+#define POWER_CODE 40 // the address of another table
+#define POWER_ENABLE_PORT 48
+#define POWER_ENABLE_VALUE 52
+#define POWER_PORT_1 64
+#define POWER_PORT_2 68
+#define POWER_FLAGS 112
+#define POWER_OTHER_WAY (1 << 20) // has no such ports
+#define POWER_TABLE_SIZE 116
+
+// That other table is code for a small computer language. We only need this.
+#define CODE_NAME 0x08
+#define CODE_PACKAGE 0x12
+#define CODE_BYTE 0x0A
+#define CODE_ZERO 0x00
+#define CODE_ONE 0x01
+
 // Where to start. The last part only exists in version 2.
 struct Pointer {
     char name[8];
@@ -73,8 +90,8 @@ static const struct Table* get_table(uint64_t address, const char* name) {
     return sum == 0 ? table : NULL;
 }
 
-// Look through a list of tables for the one about processors.
-static const struct Table* find_in_list(const struct Table* list, size_t address_size) {
+// Look through a list of tables for one of them.
+static const struct Table* find_in_list(const struct Table* list, size_t address_size, const char* name) {
     if (list == NULL) {
         return NULL;
     }
@@ -83,13 +100,26 @@ static const struct Table* find_in_list(const struct Table* list, size_t address
         uint64_t address = 0;
 
         memcpy(&address, (const uint8_t*) list + i, address_size);
-        const struct Table* table = get_table(address, "APIC");
+        const struct Table* table = get_table(address, name);
         if (table != NULL) {
             return table;
         }
     }
 
     return NULL;
+}
+
+static const struct Table* find_table(const char* name) {
+    const struct Pointer* pointer = boot_info_acpi();
+    const struct Table* table = NULL;
+
+    if (pointer == NULL) {
+        return NULL;
+    }
+    if (pointer->version >= 2) {
+        table = find_in_list(get_table(pointer->long_list, "XSDT"), 8, name);
+    }
+    return table != NULL ? table : find_in_list(get_table(pointer->list, "RSDT"), 4, name);
 }
 
 static void add_entry(struct AcpiMachine* machine, const uint8_t* data, uint8_t size) {
@@ -118,23 +148,13 @@ static void add_entry(struct AcpiMachine* machine, const uint8_t* data, uint8_t 
 }
 
 bool acpi_find(struct AcpiMachine* machine) {
-    const struct Pointer* pointer = boot_info_acpi();
-    const struct Table* table = NULL;
+    const struct Table* table = find_table("APIC");
 
     memset(machine, 0, sizeof(*machine));
     for (int i = 0; i < NUM_OLD_IRQS; i++) {
         machine->irqs[i].line = i; // unless an entry says otherwise
     }
 
-    if (pointer == NULL) {
-        return false;
-    }
-    if (pointer->version >= 2) {
-        table = find_in_list(get_table(pointer->long_list, "XSDT"), 8);
-    }
-    if (table == NULL) {
-        table = find_in_list(get_table(pointer->list, "RSDT"), 4);
-    }
     if (table == NULL) {
         return false;
     }
@@ -148,4 +168,62 @@ bool acpi_find(struct AcpiMachine* machine) {
     }
 
     return true;
+}
+
+static uint32_t read32(const struct Table* table, uint32_t place) {
+    uint32_t value;
+
+    memcpy(&value, (const uint8_t*) table + place, sizeof(value));
+    return value;
+}
+
+// Read a small number of the code. False if it is something else.
+static bool read_code_number(const uint8_t* code, uint32_t size, uint32_t* place, uint8_t* value) {
+    if (*place < size && (code[*place] == CODE_ZERO || code[*place] == CODE_ONE)) {
+        *value = code[(*place)++];
+        return true;
+    }
+    if (*place + 1 < size && code[*place] == CODE_BYTE) {
+        *value = code[*place + 1];
+        *place += 2;
+        return true;
+    }
+    return false;
+}
+
+// "Off" is called state 5. It is a list of numbers with the name _S5_, and the
+// first two are what to write to the ports.
+static bool find_off_values(const uint8_t* code, uint32_t size, uint8_t values[2]) {
+    for (uint32_t i = 1; i + 7 < size; i++) {
+        if (memcmp(code + i, "_S5_", 4) != 0 || code[i + 4] != CODE_PACKAGE
+            || (code[i - 1] != CODE_NAME && !(code[i - 1] == '\\' && i >= 2 && code[i - 2] == CODE_NAME))) {
+            continue;
+        }
+
+        // its size takes 1 to 4 bytes, then comes how many there are
+        uint32_t place = i + 5 + 1 + (code[i + 5] >> 6) + 1;
+        if (read_code_number(code, size, &place, &values[0]) && read_code_number(code, size, &place, &values[1])) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool acpi_find_power_off(struct AcpiPowerOff* power_off) {
+    const struct Table* table = find_table("FACP");
+
+    if (table == NULL || table->size < POWER_TABLE_SIZE || (read32(table, POWER_FLAGS) & POWER_OTHER_WAY)) {
+        return false;
+    }
+    const struct Table* code = get_table(read32(table, POWER_CODE), "DSDT");
+    if (code == NULL || !find_off_values((const uint8_t*) code + sizeof(*code), code->size - sizeof(*code), power_off->values)) {
+        return false;
+    }
+
+    power_off->ports[0] = read32(table, POWER_PORT_1);
+    power_off->ports[1] = read32(table, POWER_PORT_2);
+    power_off->enable_port = read32(table, POWER_ENABLE_PORT);
+    power_off->enable_value = ((const uint8_t*) table)[POWER_ENABLE_VALUE];
+    return power_off->ports[0] != 0;
 }

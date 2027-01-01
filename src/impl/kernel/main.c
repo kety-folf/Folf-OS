@@ -1,3 +1,4 @@
+#include "console.h"
 #include "accounts.h"
 #include "boot_info.h"
 #include "crash.h"
@@ -10,6 +11,7 @@
 #include "layout.h"
 #include "login.h"
 #include "net.h"
+#include "net_user.h"
 #include "pages.h"
 #include "paging.h"
 #include "permissions.h"
@@ -86,7 +88,7 @@ static void run_installed() {
 
 // Things to do while waiting for keys
 static void idle() {
-    net_poll(); // answer the network
+    net_idle(); // answer the network
     shell_idle();
 }
 
@@ -124,6 +126,7 @@ static void boot_menu() {
 }
 
 void kernel_main(uint64_t boot_info_address) {
+    console_init();
     print_clear();
     print_set_color(PRINT_COLOR_YELLOW, PRINT_COLOR_BLACK);
     print_str("Welcome to the Furry OS 64bit kernel\n");

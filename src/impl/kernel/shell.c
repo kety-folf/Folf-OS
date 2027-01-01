@@ -1,10 +1,12 @@
 #include "shell.h"
+#include "console.h"
 #include "download_command.h"
 #include "drives.h"
 #include "debug_commands.h"
 #include "desktop.h"
 #include "input.h"
 #include "keyboard.h"
+#include "net_user.h"
 #include "network_commands.h"
 #include "open_files.h"
 #include "location.h"
@@ -16,9 +18,10 @@
 #include "program.h"
 #include "string.h"
 #include "system_update.h"
+#include "timer.h"
 
 #define LINE_SIZE 256
-#define LINES_PER_PAGE 23
+#define DESKTOP_WAIT 1500 // ms to choose the command line instead
 
 // Take the next word from a line. Names with spaces can be in "quotes".
 static bool next_word(char** line, char** word) {
@@ -154,6 +157,18 @@ static void command_ls(char* path, char* unused) {
     }
 }
 
+// Leaves room for the question and the line before.
+static int lines_per_page() {
+    return console_current()->rows - 2;
+}
+
+static bool ask_for_more() {
+    print_str("-- any key for more, q to stop --");
+    char key = keyboard_read_char();
+    print_newline();
+    return key != 'q' && key != KEY_STOP;
+}
+
 static void command_cat(char* path, char* unused) {
     (void) unused;
     struct Location location;
@@ -185,17 +200,14 @@ static void command_cat(char* path, char* unused) {
                 column = 0;
             } else {
                 print_char(data[i] == '\t' ? ' ' : data[i] >= ' ' && data[i] < 127 ? data[i] : '.');
-                if (++column == 80) {
+                if (++column == console_current()->columns) {
                     line++;
                     column = 0;
                 }
             }
 
-            if (line == LINES_PER_PAGE) {
-                print_str("-- any key for more, q to stop --");
-                char key = keyboard_read_char();
-                print_newline();
-                if (key == 'q') {
+            if (line == lines_per_page()) {
+                if (!ask_for_more()) {
                     return;
                 }
                 line = 0;
@@ -420,6 +432,79 @@ static void command_clear(char* unused1, char* unused2) {
 
 static bool is_logged_out = false;
 
+// Save everything, and end what is running.
+static void stop_everything() {
+    program_stop_all();
+    for (int i = 0; i < drives_disk_count(); i++) {
+        struct BlockDevice* disk = drives_get_disk(i);
+        disk->flush(disk);
+    }
+}
+
+static void shut_down() {
+    stop_everything();
+    print_str("Shutting down...\n");
+    power_off();
+
+    print_clear();
+    print_str("It is now safe to switch off your computer.\n\nOr press any key to restart. ");
+    keyboard_forget_typed();
+    keyboard_read_char();
+    power_reboot();
+}
+
+// What to do once no windows are left.
+static void leave(enum DesktopEnd end) {
+    if (end == DESKTOP_SIGN_OUT) {
+        // or they would keep this person's permissions
+        program_stop_all();
+        is_logged_out = true;
+    } else if (end == DESKTOP_RESTART) {
+        stop_everything();
+        power_reboot();
+    } else if (end == DESKTOP_SHUT_DOWN) {
+        shut_down();
+    }
+}
+
+// In a window, the desktop has to end first.
+static void leave_from_here(enum DesktopEnd end) {
+    if (desktop_is_running()) {
+        desktop_end(end);
+        console_current()->is_closing = true;
+    } else {
+        leave(end);
+    }
+}
+
+static void command_desktop(char* unused1, char* unused2) {
+    (void) unused1;
+    (void) unused2;
+    enum DesktopEnd end;
+
+    if (desktop_is_running()) {
+        print_str("This is already on the desktop. To leave it, use its menu.\n");
+        return;
+    }
+    const char* problem = desktop_run(&end);
+    if (problem != NULL) {
+        print_error("Can't start the desktop", problem);
+    } else {
+        leave(end);
+    }
+}
+
+static void command_exit(char* unused1, char* unused2) {
+    (void) unused1;
+    (void) unused2;
+
+    if (desktop_is_running()) {
+        console_current()->is_closing = true;
+    } else {
+        print_str("This only closes windows of the desktop. See also: logout, shutdown\n");
+    }
+}
+
 static void command_logout(char* unused1, char* unused2) {
     (void) unused1;
     (void) unused2;
@@ -428,21 +513,32 @@ static void command_logout(char* unused1, char* unused2) {
         print_str("There is nobody to log out in portable mode.\n");
         return;
     }
-    // or they would keep this person's permissions
-    program_stop_all();
-    is_logged_out = true;
+    leave_from_here(DESKTOP_SIGN_OUT);
+}
+
+static bool is_sure(const char* question) {
+    print_str(question);
+
+    char key = keyboard_read_char();
+    print_newline();
+    return key == 'y' || key == 'Y';
 }
 
 static void command_reboot(char* unused1, char* unused2) {
     (void) unused1;
     (void) unused2;
 
-    print_str("Files on ram: will be lost. Restart? (y/n) ");
-    char key = keyboard_read_char();
-    print_newline();
-    if (key == 'y' || key == 'Y') {
-        program_stop_all();
-        power_reboot();
+    if (is_sure("Files on ram: will be lost. Restart? (y/n) ")) {
+        leave_from_here(DESKTOP_RESTART);
+    }
+}
+
+static void command_shutdown(char* unused1, char* unused2) {
+    (void) unused1;
+    (void) unused2;
+
+    if (is_sure("Files on ram: will be lost. Shut down? (y/n) ")) {
+        leave_from_here(DESKTOP_SHUT_DOWN);
     }
 }
 
@@ -452,51 +548,56 @@ struct Command {
     const char* description;
     int min_words;
     void (*run)(char* first, char* second);
+    bool uses_network;
 };
 
 static const struct Command commands[] = {
-    { "help", "", "show this list", 0, command_help },
-    { "ls", "[folder]", "list files", 0, command_ls },
-    { "cat", "<file>", "show a file", 1, command_cat },
-    { "write", "<file> <text>", "make a text file", 2, command_write },
-    { "rm", "<name>", "delete a file or empty folder", 1, command_rm },
-    { "mkdir", "<folder>", "make a folder", 1, command_mkdir },
-    { "cd", "<folder>", "go to a folder or drive, like hd0:", 1, command_cd },
-    { "cp", "<file> <to>", "copy a file to a folder or drive", 2, command_cp },
-    { "mv", "<file> <to>", "move a file to a folder or drive", 2, command_mv },
-    { "desktop", "", "start the desktop, or go back to text", 0, command_desktop },
-    { "tasks", "", "list running programs", 0, command_tasks },
-    { "stop", "<number>", "stop a program", 1, command_stop },
-    { "fg", "<number>", "bring a program to the foreground", 1, command_fg },
-    { "whoami", "", "show who is logged in", 0, command_whoami },
-    { "logout", "", "let someone else log in", 0, command_logout },
-    { "passwd", "[name]", "change a password", 0, command_passwd },
-    { "users", "", "list accounts", 0, command_users },
-    { "adduser", "<name>", "make an account (admin only)", 1, command_adduser },
-    { "deluser", "<name>", "delete an account (admin only)", 1, command_deluser },
-    { "drives", "", "list drives", 0, command_drives },
-    { "net", "", "show network settings", 0, command_net },
-    { "ping", "<address>", "check a computer answers, like github.com", 1, command_ping },
-    { "get", "<url> [file]", "download a file from the web", 1, command_get },
-    { "pkg", "<what> [name]", "get more programs (type pkg to see how)", 0, command_pkg },
-    { "update", "[back]", "get a newer Folf-OS, or the old one back", 0, command_update },
-    { "hardware", "", "list PCI devices", 0, command_hardware },
-    { "memory", "", "show how much memory is used", 0, command_memory },
-    { "crash", "<how>", "test the crash screen", 0, command_crash },
-    { "clear", "", "clear the screen", 0, command_clear },
-    { "reboot", "", "restart the computer", 0, command_reboot },
+    { "help", "", "show this list", 0, command_help, false },
+    { "ls", "[folder]", "list files", 0, command_ls, false },
+    { "cat", "<file>", "show a file", 1, command_cat, false },
+    { "write", "<file> <text>", "make a text file", 2, command_write, false },
+    { "rm", "<name>", "delete a file or empty folder", 1, command_rm, false },
+    { "mkdir", "<folder>", "make a folder", 1, command_mkdir, false },
+    { "cd", "<folder>", "go to a folder or drive, like hd0:", 1, command_cd, false },
+    { "cp", "<file> <to>", "copy a file to a folder or drive", 2, command_cp, false },
+    { "mv", "<file> <to>", "move a file to a folder or drive", 2, command_mv, false },
+    { "desktop", "", "start the desktop", 0, command_desktop, false },
+    { "tasks", "", "list running programs", 0, command_tasks, false },
+    { "stop", "<number>", "stop a program", 1, command_stop, false },
+    { "fg", "<number>", "bring a program to the foreground", 1, command_fg, false },
+    { "whoami", "", "show who is logged in", 0, command_whoami, false },
+    { "logout", "", "let someone else log in", 0, command_logout, false },
+    { "passwd", "[name]", "change a password", 0, command_passwd, false },
+    { "users", "", "list accounts", 0, command_users, false },
+    { "adduser", "<name>", "make an account (admin only)", 1, command_adduser, false },
+    { "deluser", "<name>", "delete an account (admin only)", 1, command_deluser, false },
+    { "drives", "", "list drives", 0, command_drives, false },
+    { "net", "", "show network settings", 0, command_net, true },
+    { "ping", "<address>", "check a computer answers, like github.com", 1, command_ping, true },
+    { "get", "<url> [file]", "download a file from the web", 1, command_get, true },
+    { "pkg", "<what> [name]", "get more programs (type pkg to see how)", 0, command_pkg, true },
+    { "update", "[back]", "get a newer Folf-OS, or the old one back", 0, command_update, true },
+    { "hardware", "", "list PCI devices", 0, command_hardware, false },
+    { "memory", "", "show how much memory is used", 0, command_memory, false },
+    { "crash", "<how>", "test the crash screen", 0, command_crash, false },
+    { "clear", "", "clear the screen", 0, command_clear, false },
+    { "exit", "", "close this window", 0, command_exit, false },
+    { "reboot", "", "restart the computer", 0, command_reboot, false },
+    { "shutdown", "", "switch the computer off", 0, command_shutdown, false },
 };
 #define NUM_COMMANDS (sizeof(commands) / sizeof(commands[0]))
 
 static void command_help(char* unused1, char* unused2) {
     (void) unused1;
     (void) unused2;
+    int line = 1; // the command itself
 
     for (size_t i = 0; i < NUM_COMMANDS; i++) {
-        if (i == LINES_PER_PAGE - 1) {
-            print_str("-- any key for more --");
-            keyboard_read_char();
-            print_newline();
+        if (line++ == lines_per_page()) {
+            if (!ask_for_more()) {
+                return;
+            }
+            line = 2;
         }
         print_str(commands[i].name);
         print_padding(strlen(commands[i].name), 10);
@@ -579,7 +680,14 @@ static void run_line(char* line) {
             return;
         }
 
+        if (command->uses_network && !net_take()) {
+            print_error(command->name, "another window is using the network");
+            return;
+        }
         command->run(words[0], words[1]);
+        if (command->uses_network) {
+            net_release();
+        }
         return;
     }
 
@@ -606,24 +714,67 @@ void shell_idle() {
     input_idle();
 }
 
-void shell_run(struct Drive* start) {
-    char line[LINE_SIZE];
-
-    location_current()->drive = start;
+static void go_home(struct Drive* drive) {
+    location_current()->drive = drive;
     memcpy(location_current()->path, "/", 2);
     if (!permissions_is_portable()) {
         struct FatEntry entry;
-        struct Location home = { .drive = start, .path = "/home" };
+        struct Location home = { .drive = drive, .path = "/home" };
 
         location_add(home.path, permissions_user(), strlen(permissions_user()));
-        if (fat_find(&start->volume, home.path, &entry) == FAT_OK && entry.is_folder) {
+        if (fat_find(&drive->volume, home.path, &entry) == FAT_OK && entry.is_folder) {
             *location_current() = home;
         }
     }
+}
 
-    is_logged_out = false;
-    while (!is_logged_out) {
+// The desktop opens by itself, but not everyone can use it: some computers show
+// nothing in graphics mode. What is typed now isn't lost.
+static void offer_desktop() {
+    uint64_t start = timer_ms();
+
+    print_str("Starting the desktop. To stay here, press any key now.\n");
+    while (timer_ms() - start < DESKTOP_WAIT) {
+        if (keyboard_has_typed()) {
+            print_newline();
+            return;
+        }
+        timer_rest();
+    }
+    print_newline();
+    command_desktop(NULL, NULL);
+}
+
+static void run_lines() {
+    char line[LINE_SIZE];
+
+    while (!is_logged_out && !console_current()->is_closing) {
         input_read_command(line, LINE_SIZE, print_prompt);
         run_line(line);
     }
+}
+
+void shell_run(struct Drive* start) {
+    go_home(start);
+    is_logged_out = false;
+    offer_desktop();
+    run_lines();
+}
+
+void shell_run_window(const char* program) {
+    char line[LINE_SIZE];
+
+    go_home(permissions_is_portable() ? drives_get(0) : permissions_installed_drive());
+    if (program[0] != '\0') {
+        memcpy(line, program, strlen(program) + 1);
+        run_line(line);
+    } else {
+        print_str("Type help for a list of commands.\n\n");
+    }
+
+    // a game is over, but other programs leave something to read
+    if (!console_current()->had_game) {
+        run_lines();
+    }
+    program_stop_all();
 }

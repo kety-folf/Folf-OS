@@ -7,7 +7,7 @@ accounts, and everything is allowed.
 | Command | What it does |
 |---|---|
 | `whoami` | Show who is logged in |
-| `logout` | Let someone else log in |
+| `logout` | Let someone else log in. On the desktop: **Sign out** |
 | `passwd` | Change your password. Admins can also change someone else's: `passwd bob` |
 | `users` | List the accounts |
 | `adduser bob` | Make an account (admin only) |

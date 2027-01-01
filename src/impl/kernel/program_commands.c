@@ -1,3 +1,4 @@
+#include "console.h"
 #include "print.h"
 #include "processors.h"
 #include "program.h"
@@ -62,7 +63,9 @@ void command_fg(char* number, char* unused) {
     (void) unused;
     struct Task* task = find_task(number);
 
-    if (task != NULL) {
+    if (task != NULL && task->console != console_current()) {
+        print_str("That program is in another window\n");
+    } else if (task != NULL) {
         program_wait(task);
     }
 }

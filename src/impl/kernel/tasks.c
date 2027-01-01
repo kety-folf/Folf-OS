@@ -1,4 +1,5 @@
 #include "tasks.h"
+#include "console.h"
 #include "gdt.h"
 #include "interrupts.h"
 #include "layout.h"
@@ -13,7 +14,7 @@
 #include <stddef.h>
 
 #define PAGE 4096
-#define STACK_SIZE (4 * PAGE)
+#define STACK_SIZE (8 * PAGE)
 #define TICKS_PER_TURN 10 // how long a program may run before the next one
 
 struct Stack {
@@ -25,7 +26,7 @@ extern void task_switch(uint64_t* old_stack, uint64_t new_stack, uint8_t* old_fl
 
 static struct Stack stacks[MAX_TASKS - 1] __attribute__((aligned(PAGE)));
 static struct Task tasks[MAX_TASKS];
-static struct Task* foreground = &tasks[0];
+static struct Task* volatile urgent = NULL;
 
 // What each processor is doing. When there is nothing, it runs its own idle
 // task, which only rests.
@@ -85,6 +86,9 @@ static bool can_run(const struct Task* task) {
 static struct Task* find_next() {
     static int last = 0;
 
+    if (urgent != NULL && can_run(urgent)) {
+        return urgent;
+    }
     for (int i = 1; i <= MAX_TASKS; i++) {
         int number = (last + i) % MAX_TASKS;
 
@@ -175,7 +179,8 @@ void tasks_tick(bool was_in_program) {
     if (processor->ticks_left > 0) {
         processor->ticks_left--;
     }
-    if (!was_in_program || (processor->ticks_left > 0 && !processor->current->is_stop_wanted)) {
+    bool is_urgent_waiting = urgent != NULL && can_run(urgent);
+    if (!was_in_program || (processor->ticks_left > 0 && !processor->current->is_stop_wanted && !is_urgent_waiting)) {
         return; // never interrupt the kernel
     }
 
@@ -210,6 +215,9 @@ void tasks_init() {
     tasks[0].stack_top = (uint64_t) stack_top;
     tasks[0].color = PRINT_COLOR_WHITE | PRINT_COLOR_BLACK << 4;
     memcpy(tasks[0].name, "shell", 6);
+    tasks[0].console = console_main();
+    console_main()->owner = &tasks[0];
+    console_main()->foreground = &tasks[0];
 
     for (int i = 1; i < MAX_TASKS; i++) {
         tasks[i].stack_bottom = (uint64_t) stacks[i - 1].space;
@@ -245,6 +253,7 @@ struct Task* tasks_new() {
 }
 
 static void begin() {
+    interrupts_enable(); // they are off while switching
     tasks_current()->run();
     tasks_end();
 }
@@ -253,14 +262,15 @@ void tasks_start(struct Task* task, void (*run)()) {
     prepare_stack(task, begin);
     task->run = run;
     task->folder = *location_current();
+    task->console = console_current();
     task->color = PRINT_COLOR_WHITE | PRINT_COLOR_BLACK << 4;
     task->state = TASK_READY;
 }
 
 void tasks_end() {
     interrupts_disable();
-    if (foreground == tasks_current()) {
-        foreground = &tasks[0];
+    if (tasks_foreground() == tasks_current()) {
+        tasks_set_foreground(console_current()->owner);
     }
     tasks_current()->state = TASK_ENDED;
     run_next(); // nothing ever switches back
@@ -272,11 +282,15 @@ void tasks_free(struct Task* task) {
 }
 
 void tasks_set_foreground(struct Task* task) {
-    foreground = task;
+    console_current()->foreground = task;
 }
 
 struct Task* tasks_foreground() {
-    return foreground;
+    return console_current()->foreground;
+}
+
+void tasks_set_urgent(struct Task* task) {
+    urgent = task;
 }
 
 bool tasks_is_guard(uint64_t address) {

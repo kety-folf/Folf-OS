@@ -15,11 +15,12 @@
 // switches where it calls tasks_yield or timer_rest. So kernel code never has
 // to worry about another task changing something halfway.
 
-#define MAX_TASKS 16
+#define MAX_TASKS 24
 #define TASK_NAME_SIZE 24
 
 struct OpenFile; // see open_files.c
 struct Game; // see game.c
+struct Console; // see console.h
 
 enum TaskState {
     TASK_FREE,
@@ -39,11 +40,12 @@ struct Task {
     uint64_t rest_end;
     int processor; // where it runs, or ran last
 
+    struct Console* console; // where it prints
     struct Location folder;
     uint8_t color;
     uint64_t user_memory; // while another task runs
 
-    bool is_system; // part of Folf-OS, not a program (see desktop.c)
+    bool is_system; // the command line of a window, not a program
 
     // the rest is for program.c
     char name[TASK_NAME_SIZE];
@@ -67,7 +69,8 @@ struct Task* tasks_current();
 struct Task* tasks_get(int number);
 int tasks_number(const struct Task* task);
 
-// Get an unused task, or NULL. It starts at tasks_start, in the same folder.
+// Get an unused task, or NULL. It starts at tasks_start, in the same folder and
+// on the same console.
 struct Task* tasks_new();
 void tasks_start(struct Task* task, void (*run)());
 
@@ -85,9 +88,13 @@ void tasks_tick(bool was_in_program);
 // For processors after the first: run programs forever.
 __attribute__((noreturn)) void tasks_run_idle();
 
-// Only one task gets what is typed.
+// Only one task on each console gets what is typed. This is about the current
+// console.
 void tasks_set_foreground(struct Task* task);
 struct Task* tasks_foreground();
+
+// This one runs as soon as it can, before all others. NULL for none.
+void tasks_set_urgent(struct Task* task);
 
 // Is this in a page that is only there to notice a full stack?
 bool tasks_is_guard(uint64_t address);

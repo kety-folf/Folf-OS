@@ -1,7 +1,7 @@
 #include "login.h"
 #include "input.h"
 #include "keyboard.h"
-#include "net.h"
+#include "net_user.h"
 #include "permissions.h"
 #include "print.h"
 #include "string.h"
@@ -72,7 +72,7 @@ static void wait(uint64_t time) {
     uint64_t start = timer_ms();
 
     while (timer_ms() - start < time) {
-        net_poll();
+        net_idle();
         timer_rest();
     }
 }

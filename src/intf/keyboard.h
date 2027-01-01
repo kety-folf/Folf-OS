@@ -28,9 +28,24 @@ bool keyboard_is_down(int key);
 // Throw away everything that was typed but not read yet.
 void keyboard_forget_typed();
 
+// ---- For the desktop ----
+#define KEY_NEXT_WINDOW 134 // Alt+Tab or Ctrl+Tab
+#define KEY_CLOSE_WINDOW 135 // Alt+F4
+#define KEY_MENU 136 // Ctrl+Esc, or the key with a logo
+#define KEY_FULL_SCREEN 137 // Alt+Enter
+#define KEY_MAXIMIZE 138 // Alt+F10
+#define KEY_MINIMIZE 139 // Alt+F9
+
+// Keep these keys for the desktop, or all keys while its menu is open.
+void keyboard_set_desktop(bool is_running, bool wants_all);
+int keyboard_next_desktop_key(); // or 0
+
 // ---- For typing ----
 
-// Set a function to call again and again while the shell waits for a key.
+// Is there something to read?
+bool keyboard_has_typed();
+
+// Set a function to call again and again while a command line waits for a key.
 void keyboard_set_idle(void (*idle)());
 
 // Was Ctrl+Z pressed since the last call?
@@ -41,5 +56,6 @@ bool keyboard_take_background_key();
 bool keyboard_take_stop_key();
 
 // Wait for a key press and return its character. Tasks in the background wait
-// until they are in the foreground. KEY_STOP means Ctrl+C.
+// until they are in the foreground. KEY_STOP means Ctrl+C, or that the window is
+// closing.
 char keyboard_read_char();

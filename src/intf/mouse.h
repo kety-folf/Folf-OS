@@ -11,6 +11,10 @@ void mouse_stop();
 
 // keyboard.c calls this for each byte that came from the mouse. They share a
 // controller.
+// Is someone waiting for answers of the mouse? Then the interrupt handler must
+// leave them alone. It may run on another processor.
+bool mouse_is_answering();
+
 void mouse_handle_byte(uint8_t byte);
 
 struct MouseChange {

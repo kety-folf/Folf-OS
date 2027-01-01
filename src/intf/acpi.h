@@ -26,3 +26,14 @@ struct AcpiMachine {
 
 // False if there are no such tables.
 bool acpi_find(struct AcpiMachine* machine);
+
+// How to switch the computer off: write these values to these ports.
+struct AcpiPowerOff {
+    uint16_t ports[2]; // the second can be 0, for none
+    uint8_t values[2];
+    uint16_t enable_port; // write this first, unless it is 0
+    uint8_t enable_value;
+};
+
+// False if this computer doesn't say how, or only in a way we don't know.
+bool acpi_find_power_off(struct AcpiPowerOff* power_off);

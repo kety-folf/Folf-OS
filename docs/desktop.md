@@ -1,13 +1,45 @@
 # The desktop
 
-Type `desktop` to start it, and again to go back to the text screen. Clicking the
-X in the corner does the same.
+It opens by itself after you log in. To stay on the text screen instead, press any
+key while it says so. Type `desktop` to open it later.
 
 It works like the first versions of Windows did on DOS: Folf-OS starts with the
-command line, and the desktop runs on top of it. Everything that works on the
-command line also works in its window, including games, without any change.
+command line, and the desktop runs on top of it. Every window has its own command
+line, so everything that works there also works in a window, including games,
+without any change.
 
-For now there is one window, which can't be moved yet.
+## Using it
+
+| To do this | With the mouse | With the keyboard |
+|---|---|---|
+| Open the menu | **Menu** in the corner | Ctrl+Esc, or the Windows key |
+| Choose in the menu | Click | Arrow keys and Enter, or Esc to close it |
+| Go to another window | Click it, or its button on the bar | Alt+Tab or Ctrl+Tab |
+| Move a window | Drag its title | |
+| Resize a window | Drag an edge or corner | |
+| Maximize it, and back | The box next to the X, or double-click the title | Alt+F10 |
+| Full screen, and back | **Full screen** in the menu | Alt+Enter |
+| Minimize a window | **_**, or its button on the bar | Alt+F9 |
+| Close a window | **X** | Alt+F4, or type `exit` |
+
+A bigger window shows more lines and longer ones. The smallest is 40 x 12
+characters, and the biggest is the screen, up to 160 x 64 characters. Games always
+have 80 x 25, so they get bigger characters instead, and the window can't be
+smaller than that.
+
+There can be 8 windows. Closing one also stops the programs in it, and those in
+its background. Only one window can use the network at a time.
+
+The menu has a command line, every program in `/programs`, and:
+
+| | |
+|---|---|
+| Exit to the text screen | Close the desktop, but stay logged in |
+| Sign out | Stop everything and let someone else log in. Also: `logout` |
+| Restart | Stop everything and restart. Also: `reboot` |
+| Shut down | Stop everything and switch the computer off. Also: `shutdown` |
+
+These close all windows, so you have to choose them twice if there are any.
 
 ## What it needs
 
@@ -15,33 +47,47 @@ For now there is one window, which can't be moved yet.
 |---|---|
 | Video card | A graphics mode of at least 800 x 600 with 32-bit color. 1024 x 768 is used if there is one. |
 | Memory | About 3 MB |
-| Mouse | PS/2, or a USB one that the BIOS makes look like that. Without one, the keyboard still works. |
+| Mouse | PS/2, or a USB one that the BIOS makes look like that. Without one, use the keyboard. |
 
-If there is no such graphics mode, `desktop` says so and the text screen stays.
+If there is no such graphics mode, it says so and the text screen stays.
 
 ## How it works
 
 - **Graphics mode:** only the BIOS of the video card can switch to it on every PC,
   and that only works in 16-bit mode. So one processor goes back to 16-bit mode
   for a moment.
-- **Text:** programs keep printing 80 x 25 characters, but to memory instead of
-  the video card. The desktop looks for changes there and draws them.
-- **Drawing:** everything is first drawn in a picture in memory. Then the changed
-  part is copied to the screen, with the mouse pointer on top.
+- **Consoles:** a console is a screen of characters, the keys that were typed for it,
+  and what a game shows. Each window has one, and so does the text screen. A task
+  prints to its console and never knows if that is a window. The desktop looks for
+  changes there and draws them.
+- **Resizing:** the console gets another number of rows and columns. If the cursor
+  doesn't fit any more, rows at the top are lost. Long lines are cut off, but come
+  back in a wider window. Only the command you are typing is broken into lines
+  again.
+- **Windows:** each one is a task that runs a command line on its console. The
+  desktop itself runs in the task of the first command line, which waits for it.
+- **Drawing:** everything is first drawn in a picture in memory, and only the parts
+  that changed. Then those are copied to the screen, with the mouse pointer on top.
+- **Closing:** nothing is stopped by force. The command line of the window sees
+  that it has to end, stops its programs, and then the window is cleaned up.
+- **Switching off:** tables from the BIOS (ACPI) say which value to write where. If
+  that doesn't work, it says that it is safe to switch off the computer.
 - **Crashes:** the crash screen is drawn with what is already there, because the
   BIOS may not work any more.
 
 | File | Job |
 |---|---|
-| `kernel/desktop.c` | The window, and a task that keeps it up to date |
+| `kernel/desktop.c` | Windows, the bar and the menu |
+| `kernel/console.c` | The text, keys and game of each window |
 | `kernel/canvas.c` | Draws boxes, letters and the pointer |
 | `X86_64/graphics.c` | Finds and starts a graphics mode |
 | `X86_64/bios.c`, `bios_call.asm` | Ask the BIOS something |
 | `X86_64/mouse.c` | Reads the mouse |
-| `X86_64/vga.c`, `print.c` | The text screen, on the video card or in memory |
+| `X86_64/acpi.c`, `power.c` | Switch the computer off |
 
 ## Limits
 
-- Programs can't draw windows or use the mouse yet.
+- Programs can only show text in windows, or a game made of characters. They can't
+  draw their own windows or use the mouse yet.
 - The pointer stands still while Folf-OS is busy with a disk.
 - There is no driver for USB mice, so on many newer PCs there is no pointer.

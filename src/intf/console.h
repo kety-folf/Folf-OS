@@ -1,0 +1,108 @@
+#pragma once
+
+#include "vga.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+// A screen of text with its own keyboard input. There is one from the start, for
+// the command line, and each window of the desktop has another. Every task
+// belongs to one, and only prints there.
+
+#define MAX_CONSOLES 9
+#define CONSOLE_KEYS 128
+
+// The biggest one. On a bigger screen, the rest stays black.
+#define CONSOLE_MAX_COLUMNS 160
+#define CONSOLE_MAX_ROWS 64
+
+struct Task;
+
+// A command that is being typed (see input.c)
+struct Input {
+    void (*prompt)(); // NULL if there is none
+    const char* typed;
+    size_t length;
+    int start_column; // where it starts, after the prompt
+    bool is_covered; // by something from the background
+    uint64_t covered_time;
+};
+
+struct Console {
+    bool is_used;
+    struct Task* owner; // its command line
+    struct Task* volatile foreground; // who gets the keys
+    volatile bool is_closing; // the command line must end as soon as it can
+
+    // The text. The first console is on the video card in text mode, and the
+    // others are always in memory.
+    uint16_t* cells;
+    uint16_t memory[CONSOLE_MAX_COLUMNS * CONSOLE_MAX_ROWS];
+    int stride; // cells from one row to the next
+    int columns; // how much is visible
+    int rows;
+    int column;
+    int row;
+
+    // Typed, but not read yet. The interrupt handler only changes the ends, and
+    // whoever reads only changes the starts.
+    volatile char typed[CONSOLE_KEYS];
+    volatile size_t typed_start;
+    volatile size_t typed_end;
+    volatile uint8_t pressed[CONSOLE_KEYS]; // the same keys for games
+    volatile size_t pressed_start;
+    volatile size_t pressed_end;
+    volatile bool is_stop_pressed;
+    volatile bool is_background_wanted;
+    struct Input input;
+
+    // The second screen, for games. Not used on the video card.
+    bool is_game_shown;
+    bool had_game;
+    uint16_t game_cells[VGA_WIDTH * VGA_HEIGHT];
+    uint8_t game_font[256][VGA_CHARACTER_SIZE];
+    uint32_t font_version; // changes with the font
+};
+
+void console_init(); // before printing anything
+
+struct Console* console_main();
+struct Console* console_current(); // of the current task
+struct Console* console_open(); // an empty one, or NULL if all are used
+void console_release(struct Console* console);
+
+// Change how much is visible. Not for the first one. Rows at the top are lost if
+// the cursor would not fit any more. What is too wide comes back later.
+void console_resize(struct Console* console, int columns, int rows);
+
+// Which one gets the keys: NULL for none.
+struct Console* console_focused();
+void console_focus(struct Console* console);
+
+// Move the first one between the video card and memory. In graphics mode there is
+// no text on the video card.
+void console_move_main(bool to_memory);
+
+// From now on, everything is printed on the first one.
+void console_start_crash();
+
+// What is on a console now
+struct ConsolePicture {
+    const uint16_t* cells;
+    int stride;
+    int columns;
+    int rows;
+    bool is_game;
+    const uint8_t (*font)[VGA_CHARACTER_SIZE];
+    uint32_t font_version;
+    int cursor; // the number of the cell, or -1 for none
+};
+void console_get_picture(const struct Console* console, struct ConsolePicture* picture);
+
+// ---- For games, on the current console. The same as in vga.h. ----
+
+void console_start_game();
+void console_end_game();
+void console_show_game(const uint16_t cells[VGA_WIDTH * VGA_HEIGHT]);
+void console_set_character(uint8_t character, const uint8_t rows[VGA_CHARACTER_SIZE]);

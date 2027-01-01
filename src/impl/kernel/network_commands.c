@@ -1,4 +1,5 @@
 #include "network_commands.h"
+#include "keyboard.h"
 #include "net.h"
 #include "pci.h"
 #include "print.h"
@@ -108,7 +109,8 @@ void command_ping(char* name, char* unused) {
     print_address(address);
     print_str(")\n");
 
-    for (int i = 1; i <= NUM_PINGS; i++) {
+    keyboard_take_stop_key(); // forget earlier ones
+    for (int i = 1; i <= NUM_PINGS && !keyboard_take_stop_key(); i++) {
         uint64_t start = timer_ms();
         uint32_t time;
 
