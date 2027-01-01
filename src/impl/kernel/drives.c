@@ -57,8 +57,8 @@ static void find_partitions(struct BlockDevice* disk) {
         uint8_t* entry = data + PARTITION_TABLE + i * PARTITION_ENTRY_SIZE;
         uint8_t type = entry[4];
 
-        // the types used for FAT16 and FAT32
-        if (type == 0x04 || type == 0x06 || type == 0x0B || type == 0x0C || type == 0x0E) {
+        // the types used for FAT16 and FAT32, and the one that UEFI starts from
+        if (type == 0xEF || type == 0x04 || type == 0x06 || type == 0x0B || type == 0x0C || type == 0x0E) {
             add_drive(disk, get32(entry + 8), get32(entry + 12));
         }
     }

@@ -92,7 +92,20 @@ static void idle() {
     shell_idle();
 }
 
-// Find out which memory is free.
+static uint64_t memory_end = 0;
+
+static void find_end(uint64_t start, uint64_t end) {
+    end = end < PAGING_MOST_MEMORY ? end : PAGING_MOST_MEMORY;
+    if (start < end && end > memory_end) {
+        memory_end = end;
+    }
+}
+
+static void add_high_memory(uint64_t start, uint64_t end) {
+    paging_add_memory(start, end < memory_end ? end : memory_end);
+}
+
+// Find out which memory is free. What is above 3 GB needs some of the rest first.
 static void find_memory() {
     pages_init();
     boot_info_each_ram(pages_add);
@@ -101,6 +114,12 @@ static void find_memory() {
 
     if (pages_available() == 0) {
         crash("GRUB did not say how much memory there is");
+    }
+
+    boot_info_each_ram(find_end);
+    if (memory_end > PAGES_FIRST_END && pages_grow(memory_end)) {
+        boot_info_each_ram(add_high_memory);
+        boot_info_each_used(pages_take);
     }
 }
 
@@ -126,6 +145,7 @@ static void boot_menu() {
 }
 
 void kernel_main(uint64_t boot_info_address) {
+    boot_info_init(boot_info_address);
     console_init();
     print_clear();
     print_set_color(PRINT_COLOR_YELLOW, PRINT_COLOR_BLACK);
@@ -133,7 +153,6 @@ void kernel_main(uint64_t boot_info_address) {
     print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_BLACK);
     print_str(SYSTEM_TEXT "\n");
 
-    boot_info_init(boot_info_address);
     gdt_init();
     interrupts_init();
     crash_init();
@@ -150,6 +169,9 @@ void kernel_main(uint64_t boot_info_address) {
     drives_init();
     net_init(e1000_find());
     keyboard_set_idle(idle);
+    if (!keyboard_exists()) {
+        print_str("\nNo keyboard was found. Folf-OS can't use keyboards with USB yet.\n");
+    }
 
     if (boot_info_has_option("installed")) {
         run_installed();

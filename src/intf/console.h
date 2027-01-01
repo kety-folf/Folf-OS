@@ -14,8 +14,8 @@
 #define CONSOLE_KEYS 128
 
 // The biggest one. On a bigger screen, the rest stays black.
-#define CONSOLE_MAX_COLUMNS 160
-#define CONSOLE_MAX_ROWS 64
+#define CONSOLE_MAX_COLUMNS 240
+#define CONSOLE_MAX_ROWS 80
 
 struct Task;
 
@@ -84,7 +84,7 @@ struct Console {
     uint32_t font_version; // changes with the font
 };
 
-void console_init(); // before printing anything
+void console_init(); // before printing anything, but after boot_info_init
 
 struct Console* console_main();
 struct Console* console_current(); // of the current task

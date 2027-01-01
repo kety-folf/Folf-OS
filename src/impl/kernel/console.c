@@ -1,8 +1,11 @@
 #include "console.h"
 #include "canvas.h"
+#include "boot_info.h"
 #include "pages.h"
+#include "paging.h"
 #include "print.h"
 #include "string.h"
+#include "text_screen.h"
 #include "tasks.h"
 
 #define TEXT_SCREEN ((uint16_t*) 0xB8000ull)
@@ -15,9 +18,18 @@ static bool is_crashing = false;
 
 void console_init() {
     struct Console* console = &consoles[0];
+    struct Graphics graphics;
 
     console->is_used = true;
     console->cells = TEXT_SCREEN;
+    if (boot_info_get_screen(&graphics)) {
+        console->cells = console->memory;
+        vga_read_font();
+        if (graphics.width >= TEXT_SCREEN_MIN_WIDTH && graphics.height >= TEXT_SCREEN_MIN_HEIGHT
+            && paging_speed_up_screen((uint64_t) graphics.memory, (uint64_t) graphics.row_length * graphics.height * sizeof(uint32_t))) {
+            text_screen_start(&graphics);
+        }
+    }
     console->stride = VGA_WIDTH;
     console->columns = VGA_WIDTH;
     console->rows = VGA_HEIGHT;
@@ -157,6 +169,10 @@ void console_move_main(bool to_memory) {
     struct Console* console = &consoles[0];
     uint16_t* old = console->cells;
 
+    if (text_screen_exists()) {
+        text_screen_show(!to_memory);
+        return;
+    }
     console->cells = to_memory ? console->memory : TEXT_SCREEN;
     for (int i = 0; i < VGA_WIDTH * VGA_HEIGHT; i++) {
         console->cells[i] = old[i];
@@ -166,6 +182,7 @@ void console_move_main(bool to_memory) {
 
 void console_start_crash() {
     is_crashing = true;
+    consoles[0].is_game_shown = false;
 }
 
 bool console_is_crashing() {

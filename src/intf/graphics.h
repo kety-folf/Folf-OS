@@ -11,9 +11,21 @@ struct Graphics {
     uint32_t row_length; // in pixels; can be more than the width
 };
 
-// Switch to graphics. False if this computer has no mode that fits, and then
-// nothing has changed.
-bool graphics_start(struct Graphics* graphics);
+// Switch to graphics. The size is width | height << 16. If this computer doesn't have
+// that one, or it is 0, another is used. False if it has none that fits, and then the
+// text screen is there.
+bool graphics_start(struct Graphics* graphics, uint32_t size);
+
+// The sizes to choose from, smallest first. Only after graphics_start.
+#define GRAPHICS_MOST_SIZES 32
+int graphics_get_sizes(uint32_t sizes[GRAPHICS_MOST_SIZES]);
+
+// Can the size only be changed while the computer starts?
+bool graphics_needs_restart();
+
+// The biggest that we can use
+#define GRAPHICS_MAX_WIDTH 3840
+#define GRAPHICS_MAX_HEIGHT 2160
 
 // Switch to an empty text screen.
 void graphics_end();

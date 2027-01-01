@@ -1,6 +1,7 @@
 #include "desktop.h"
 #include "background.h"
 #include "canvas.h"
+#include "crash.h"
 #include "console.h"
 #include "fat.h"
 #include "graphics.h"
@@ -10,10 +11,12 @@
 #include "permissions.h"
 #include "print.h"
 #include "program.h"
+#include "screen_size.h"
 #include "shell.h"
 #include "speaker.h"
 #include "string.h"
 #include "tasks.h"
+#include "text_screen.h"
 #include "timer.h"
 #include "version.h"
 #include "vga.h"
@@ -24,6 +27,7 @@
 #define TEXT_TIME 15 // ms between looking for new text
 #define BLINK_TIME 500
 #define NOTICE_TIME 6000
+#define TRIAL_TIME 20000 // for a new size of the screen
 
 #define COLOR_FACE 0xC0C0C0
 #define COLOR_LIGHT 0xFFFFFF
@@ -32,11 +36,6 @@
 #define COLOR_TITLE 0x8A3B12
 #define COLOR_OTHER_TITLE 0x808080
 #define COLOR_TITLE_TEXT 0xFFFFFF
-
-static const uint32_t text_colors[16] = {
-    0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
-    0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
-};
 
 // A part of the screen
 struct Area {
@@ -142,6 +141,12 @@ static uint64_t clicked_time;
 static bool was_hint_shown; // how to leave the full screen
 static struct Window* pressed_window; // whose button is held down, or NULL
 static enum WindowPart pressed_part;
+
+// The size of the screen. Programs ask for another one, and run() changes it.
+static uint32_t screen_size;
+static uint32_t wanted_size; // 0 for no change
+static uint32_t size_before; // what to go back to, or 0 if nothing is being tried
+static uint64_t trial_end;
 
 // A short message on the bar
 static const char* notice;
@@ -1286,6 +1291,7 @@ static bool handle_mouse() {
 
 // The program that reads the settings and the picture, or NULL
 static struct Task* background_task;
+static bool is_background_wanted; // start it as soon as that is possible
 
 void desktop_show_background() {
     add_damage((struct Area) { 0, 0, canvas_width(), canvas_height() });
@@ -1308,6 +1314,95 @@ static void collect_background() {
         tasks_free(background_task);
         background_task = NULL;
     }
+    if (background_task == NULL && is_background_wanted) {
+        is_background_wanted = false;
+        start_background();
+    }
+}
+
+// ---- The size of the screen ----
+
+static bool start_graphics(uint32_t size) {
+    struct Graphics graphics;
+
+    if (!graphics_start(&graphics, size)) {
+        return false;
+    }
+    if (!canvas_start(&graphics)) {
+        return false;
+    }
+    screen_size = graphics.width | graphics.height << 16;
+    return true;
+}
+
+// Put a window on the new screen, and make it smaller if it doesn't fit any more.
+static void fit_window(struct Window* window) {
+    struct Area* normal = &window->normal;
+    struct Task* task = window->console->foreground;
+
+    if (task != NULL && task->screen_size != 0) {
+        task->screen_size = UINT32_MAX; // the program gets KEY_CHANGED, even if its window fits
+    }
+
+    normal->width = limit(normal->width, 0, (canvas_width() - FRAME_WIDTH) / FONT_WIDTH * FONT_WIDTH);
+    normal->height = limit(normal->height, 0, (canvas_height() - BAR_HEIGHT - FRAME_HEIGHT) / FONT_HEIGHT * FONT_HEIGHT);
+    normal->x = limit(normal->x, 0, canvas_width() - normal->width - FRAME_WIDTH);
+    normal->y = limit(normal->y, 0, canvas_height() - BAR_HEIGHT - normal->height - FRAME_HEIGHT);
+    forget(window);
+    place_window(window);
+}
+
+static void change_size(uint32_t size) {
+    uint32_t old = screen_size;
+
+    background_end(); // it was as big as the old screen
+    canvas_end();
+    if (!start_graphics(size) && !start_graphics(old)) {
+        crash("The screen can't be used any more");
+    }
+
+    is_menu_open = false;
+    mouse_x = limit(mouse_x, 0, canvas_width() - 1);
+    mouse_y = limit(mouse_y, 0, canvas_height() - 1);
+    for (int i = 0; i < num_open; i++) {
+        fit_window(order[i]);
+    }
+    num_damage = 0;
+    add_damage((struct Area) { 0, 0, canvas_width(), canvas_height() });
+    update_focus();
+    canvas_move_pointer(mouse_x, mouse_y, POINTER_ARROW);
+    is_background_wanted = true;
+}
+
+void desktop_try_size(uint32_t size) {
+    size_before = size_before != 0 ? size_before : screen_size;
+    wanted_size = size;
+    trial_end = timer_ms() + TRIAL_TIME;
+}
+
+bool desktop_end_trial(bool is_good) {
+    bool was_trial = size_before != 0;
+
+    if (was_trial && !is_good) {
+        wanted_size = size_before;
+    }
+    size_before = 0;
+    return was_trial;
+}
+
+static void check_size() {
+    if (size_before != 0 && timer_ms() >= trial_end) {
+        desktop_end_trial(false);
+        show_notice("The old size of the screen is back, because nobody answered.");
+    }
+    if (wanted_size != 0) {
+        uint32_t size = wanted_size;
+
+        wanted_size = 0;
+        if (size != screen_size) {
+            change_size(size);
+        }
+    }
 }
 
 // ---- Starting and ending ----
@@ -1322,6 +1417,7 @@ static void run() {
         net_poll();
         collect_ended();
         collect_background();
+        check_size();
         while ((key = keyboard_next_desktop_key()) != 0) {
             handle_key(key);
         }
@@ -1339,6 +1435,7 @@ static void run() {
 }
 
 static void close_all() {
+    is_background_wanted = false;
     while (num_open > 0) {
         close_window(order[num_open - 1]);
     }
@@ -1357,10 +1454,14 @@ static const char* start() {
 
     vga_read_font();
     console_move_main(true);
-    if (!graphics_start(&graphics)) {
+    if (!graphics_start(&graphics, screen_size_wanted())) {
         console_move_main(false);
         return "this computer has no suitable graphics mode";
     }
+    screen_size = graphics.width | graphics.height << 16;
+    wanted_size = 0;
+    size_before = 0;
+    is_background_wanted = false;
     if (!canvas_start(&graphics)) {
         graphics_end();
         console_move_main(false);

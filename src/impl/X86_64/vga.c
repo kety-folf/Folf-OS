@@ -1,5 +1,7 @@
 #include "vga.h"
 #include "bios.h"
+#include "boot_info.h"
+#include "font.h"
 #include "port.h"
 #include "string.h"
 
@@ -194,6 +196,11 @@ static bool read_bios_font() {
 
 void vga_read_font() {
     const volatile uint8_t* fonts = (const volatile uint8_t*) FONT_MEMORY;
+
+    if (boot_info_get_screen(NULL)) {
+        memcpy(normal_font, built_in_font, sizeof(normal_font));
+        return;
+    }
 
     if (!read_bios_font()) {
         open_fonts();

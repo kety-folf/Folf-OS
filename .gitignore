@@ -3,4 +3,5 @@ build/tests/
 src/targets/x86_64/iso/boot/install/
 build/programs/
 build/lib/
+build/uefi/
 src/targets/x86_64/iso/boot/programs/

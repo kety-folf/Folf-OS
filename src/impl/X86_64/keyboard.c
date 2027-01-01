@@ -1,4 +1,5 @@
 #include "keyboard.h"
+#include "boot_info.h"
 #include "console.h"
 #include "interrupts.h"
 #include "keyboard_map.h"
@@ -17,6 +18,23 @@
 #define KEYBOARD_STATUS 0x64
 #define STATUS_HAS_DATA (1 << 0)
 #define STATUS_FROM_MOUSE (1 << 5)
+#define STATUS_IS_BUSY (1 << 1)
+#define STATUS_NOTHING 0xFF // there is no such controller
+
+// For the controller
+#define KEYBOARD_COMMAND 0x64
+#define READ_SETTINGS 0x20
+#define WRITE_SETTINGS 0x60
+#define STOP_MOUSE 0xA7
+#define STOP_KEYBOARD 0xAD
+#define START_KEYBOARD 0xAE
+#define SETTING_KEYBOARD_IRQ (1 << 0)
+#define SETTING_KEYBOARD_OFF (1 << 4)
+#define SETTING_TRANSLATE (1 << 6) // to the numbers that all PCs use
+
+// For the keyboard
+#define SEND_KEYS 0xF4
+#define TRIES 50000 // reading a port takes about 1 microsecond
 
 #define KEY_RELEASED 0x80
 #define KEY_EXTENDED 0xE0
@@ -332,7 +350,45 @@ static void mouse_irq(struct InterruptFrame* frame) {
     interrupts_end_irq(MOUSE_IRQ);
 }
 
+static void send(uint16_t port, uint8_t value) {
+    for (int i = 0; i < TRIES && (port_read(KEYBOARD_STATUS) & STATUS_IS_BUSY); i++) {
+    }
+    port_write(port, value);
+}
+
+static int receive() {
+    for (int i = 0; i < TRIES; i++) {
+        if (port_read(KEYBOARD_STATUS) & STATUS_HAS_DATA) {
+            return port_read(KEYBOARD_DATA);
+        }
+    }
+    return -1;
+}
+
+// A BIOS leaves the keyboard ready for us. UEFI doesn't have to.
+static void prepare_controller() {
+    send(KEYBOARD_COMMAND, STOP_KEYBOARD);
+    send(KEYBOARD_COMMAND, STOP_MOUSE);
+    keyboard_forget();
+    send(KEYBOARD_COMMAND, READ_SETTINGS);
+    int settings = receive();
+    if (settings >= 0) {
+        send(KEYBOARD_COMMAND, WRITE_SETTINGS);
+        send(KEYBOARD_DATA, (settings | SETTING_KEYBOARD_IRQ | SETTING_TRANSLATE) & ~SETTING_KEYBOARD_OFF);
+    }
+    send(KEYBOARD_COMMAND, START_KEYBOARD);
+    send(KEYBOARD_DATA, SEND_KEYS);
+    receive(); // it says that this is fine
+}
+
+bool keyboard_exists() {
+    return port_read(KEYBOARD_STATUS) != STATUS_NOTHING;
+}
+
 void keyboard_init() {
+    if (boot_info_get_screen(NULL) && keyboard_exists()) {
+        prepare_controller();
+    }
     keyboard_forget(); // pressed during boot
     interrupts_set_irq_handler(KEYBOARD_IRQ, keyboard_irq);
     interrupts_set_irq_handler(MOUSE_IRQ, mouse_irq);

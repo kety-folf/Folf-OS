@@ -8,6 +8,7 @@
 #include "processors.h"
 #include "program.h"
 #include "program_call.h"
+#include "screen_size.h"
 #include "socket_call.h"
 #include "streams.h"
 #include "string.h"
@@ -63,6 +64,8 @@ enum SystemCall {
     CALL_WAIT_FOR_ANY = 41,
     CALL_END_WRITING = 42,
     CALL_WHO = 43,
+    CALL_SCREEN_SIZES = 44,
+    CALL_SCREEN_CHOOSE = 45,
 };
 
 // Let others run after this much work
@@ -244,6 +247,10 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return socket_call_end_writing(a);
         case CALL_WHO:
             return socket_call_who(a, b);
+        case CALL_SCREEN_SIZES:
+            return screen_size_call_list(a, b);
+        case CALL_SCREEN_CHOOSE:
+            return screen_size_call_choose(a, b);
         default:
             return PROBLEM_BAD_CALL;
     }

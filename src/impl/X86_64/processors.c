@@ -253,7 +253,8 @@ static bool start_one(uint8_t id) {
     uint8_t* stack = pages_alloc(STACK_PAGES);
     uint8_t* spare = pages_alloc(SPARE_STACK_PAGES);
 
-    if (table == NULL || stack == NULL || spare == NULL) {
+    // in 16-bit mode, it only reaches a table in the first 4 GB
+    if (table == NULL || stack == NULL || spare == NULL || (uint64_t) table > UINT32_MAX) {
         return false;
     }
 

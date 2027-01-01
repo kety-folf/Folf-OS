@@ -58,6 +58,7 @@ newest one. To keep that working:
 | `/boot/kernel.a`, `/boot/kernel.b` | The two versions, on the installed disk |
 | `/boot/state.env` | Which one is good, and which one to try |
 | `targets/x86_64/installed.cfg` | What GRUB does with those |
+| `uefi/loader.c` | The same with UEFI |
 | `kernel/boot_state.c` | Changes them safely |
 | `kernel/system_update.c` | The `update` command |
 | `kernel/system_version.c` | Reads the signed file about the newest version |
@@ -67,7 +68,8 @@ changing it is a single step.
 
 ## Limits
 
-- Only Folf-OS itself is replaced: not GRUB, and not the programs that came with
+- Only Folf-OS itself is replaced: not GRUB or the
+  [UEFI loader](uefi.md), and not the programs that came with
   it. Offer those as packages.
 - A version that breaks something after logging in is kept. Use `update back`.
 - Versions from before 1.0 can't update. Install 1.0 from the disc first.

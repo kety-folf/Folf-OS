@@ -1,6 +1,7 @@
 #include "background.h"
 #include "folder.h"
 #include "room.h"
+#include "screen.h"
 
 // Settings, a part of Folf-OS. "settings apply" only uses what was saved: the
 // desktop runs that when it starts.
@@ -20,6 +21,10 @@
 // What a click gives
 #define KEY_FIRST_COLOR 1000
 #define KEY_FIRST_SIZE 1100
+#define KEY_FIRST_SCREEN 1200
+
+#define SIZE_TEXT 12 // "3840 x 2160"
+#define SIZE_COLUMNS 15 // of its button, and the space after it
 
 static const uint32_t colors[NUM_COLORS] = {
     0x1F6F78, 0x1E3A5F, 0x3B6EA5, 0x6CA6CD, 0x4B3F72, 0x8E6BBF,
@@ -97,7 +102,8 @@ static void draw() {
     window_text(1, 8, "Picture:", LIGHT_GRAY, BLACK);
     window_text(10, 8, name, WHITE, BLACK);
     int column = window_button(1, 9, "Picture...", 'p', false);
-    window_button(column, 9, "Other color...", 'c', false);
+    column = window_button(column, 9, "Other color...", 'c', false);
+    window_button(column, 9, "Size of the screen...", 'r', false);
     if (has_picture) {
         column = 1;
         for (int i = 0; i < NUM_SIZES; i++) {
@@ -105,7 +111,7 @@ static void draw() {
         }
     }
     if (message == NULL) {
-        window_row(window_rows - 1, "Arrows, P, C and S work too. Q closes.", LIGHT_GRAY, BLACK);
+        window_row(window_rows - 1, "Arrows, P, C, S and R work too. Q closes.", LIGHT_GRAY, BLACK);
     } else if (is_picture_problem) {
         window_row(window_rows - 1, "No picture:", YELLOW, BLACK);
         window_text(13, window_rows - 1, message, YELLOW, BLACK);
@@ -194,6 +200,147 @@ static void ask_color() {
     }
 }
 
+// The screen may have another size now.
+static void check_screen() {
+    int old_width = width;
+    int old_height = height;
+
+    if (desktop_get_size(&width, &height) && (width != old_width || height != old_height)) {
+        room_reset(picture_end);
+        pixels = background_draw(&background, has_picture ? &picture : NULL, width, height);
+    }
+}
+
+// ---- The size of the screen ----
+
+static size_t add_digits(char* text, size_t length, int number) {
+    if (number >= 10) {
+        length = add_digits(text, length, number / 10);
+    }
+    text[length] = '0' + number % 10;
+    return length + 1;
+}
+
+static void write_size(char text[SIZE_TEXT], struct ScreenSize size) {
+    size_t length = add_digits(text, 0, size.width);
+
+    memcpy(text + length, " x ", 3);
+    text[add_digits(text, length + 3, size.height)] = '\0';
+}
+
+static int count_across() {
+    return (window_columns - 1) / SIZE_COLUMNS;
+}
+
+// Chosen is for the arrow keys.
+static void draw_screen(const struct ScreenSize* sizes, int count, int chosen, const char* result) {
+    int last_row = 2 + (count - 1) / count_across();
+
+    window_clear("Settings - the size of the screen");
+    for (int i = 0; i < count; i++) {
+        char name[SIZE_TEXT];
+        size_t length;
+
+        write_size(name, sizes[i]);
+        for (length = strlen(name); length < SIZE_TEXT - 1; length++) {
+            name[length] = ' '; // all buttons are as wide
+        }
+        name[length] = '\0';
+        window_button(1 + i % count_across() * SIZE_COLUMNS, 2 + i / count_across(), name, KEY_FIRST_SCREEN + i, i == chosen);
+    }
+    window_button(1, last_row + 2, "Back", KEY_ESCAPE, false);
+    window_row(window_rows - 1, result != NULL ? result : "Click a size, or use the arrows and Enter. Esc goes back.", result != NULL ? YELLOW : LIGHT_GRAY, BLACK);
+    window_show();
+}
+
+// Ask if the new size is good. It may not be visible at all, so without an answer
+// Folf-OS goes back to the old one by itself.
+static const char* ask_keep(struct ScreenSize size) {
+    char name[SIZE_TEXT];
+
+    write_size(name, size);
+    while (true) {
+        window_clear("Settings - the size of the screen");
+        window_text(1, 2, "This is", LIGHT_GRAY, BLACK);
+        window_text(9, 2, name, WHITE, BLACK);
+        window_text(1, 3, "Without an answer, the old size comes back after 20 seconds.", LIGHT_GRAY, BLACK);
+        window_button(window_button(1, 5, "Keep it", 'k', true), 5, "Go back", KEY_ESCAPE, false);
+        window_row(window_rows - 1, "K or Enter keeps it, and Esc goes back.", LIGHT_GRAY, BLACK);
+        window_show();
+
+        int key = window_read_key();
+        if (key == KEY_CHANGED) {
+            int old_width = width;
+            int old_height = height;
+
+            check_screen();
+            if ((old_width != width || old_height != height) && (width != size.width || height != size.height)) {
+                return "The old size is back.";
+            }
+        } else if (key == 'k' || key == '\n') {
+            int64_t result = screen_keep(size);
+            return result >= 0 ? "Saved for everyone on this computer." : "That couldn't be saved.";
+        } else if (key == KEY_ESCAPE) {
+            screen_go_back();
+            return "The old size is back.";
+        }
+    }
+}
+
+static const char* change_screen(struct ScreenSize size) {
+    int64_t result = screen_try(size);
+
+    if (result == 0) {
+        return ask_keep(size);
+    }
+    if (result == 1) {
+        result = screen_keep(size);
+    }
+    if (result == 1) {
+        return "Saved. Restart the computer to use this size.";
+    }
+    return result == SCREEN_NOT_ALLOWED ? "Only an admin can change the size of the screen."
+        : "This computer can only change it if Folf-OS is installed.";
+}
+
+static void choose_screen() {
+    struct ScreenSize sizes[SCREEN_MOST_SIZES];
+    int count = screen_get_sizes(sizes);
+    const char* result = NULL;
+    int chosen = 0;
+
+    message = NULL;
+    if (count <= 0) {
+        return;
+    }
+    for (int i = 0; i < count; i++) {
+        chosen = sizes[i].width == width && sizes[i].height == height ? i : chosen;
+    }
+    while (true) {
+        draw_screen(sizes, count, chosen, result);
+        int key = window_read_key();
+        int step = key == KEY_LEFT ? -1 : key == KEY_RIGHT ? 1 : key == KEY_UP ? -count_across() : key == KEY_DOWN ? count_across() : 0;
+
+        check_screen();
+        if (chosen + step >= 0 && chosen + step < count) {
+            chosen += step;
+        }
+        if (key == KEY_ESCAPE || key == 'q') {
+            return;
+        }
+        if (key >= KEY_FIRST_SCREEN && key < KEY_FIRST_SCREEN + count) {
+            chosen = key - KEY_FIRST_SCREEN;
+            key = '\n';
+        }
+        if (key == '\n') {
+            result = change_screen(sizes[chosen]);
+            check_screen();
+        }
+    }
+}
+
+// ---- Keys ----
+
 static void handle_key(int key) {
     int color = find_color();
 
@@ -213,6 +360,8 @@ static void handle_key(int key) {
         choose_picture();
     } else if (key == 'c') {
         ask_color();
+    } else if (key == 'r') {
+        choose_screen();
     }
 }
 
@@ -233,6 +382,7 @@ int main(int argc, char** argv) {
     while (key != 'q' && key != KEY_ESCAPE) {
         draw();
         key = window_read_key();
+        check_screen();
         handle_key(key);
     }
     return 0;

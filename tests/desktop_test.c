@@ -152,7 +152,7 @@ static void test_canvas() {
     canvas_end();
     free(memory);
 
-    graphics.width = MAX_ROW + 1;
+    graphics.width = GRAPHICS_MAX_WIDTH + 1;
     CHECK(!canvas_start(&graphics));
 }
 

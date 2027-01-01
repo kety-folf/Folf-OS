@@ -1,14 +1,19 @@
 #include "paging.h"
 #include "crash.h"
 #include "layout.h"
+#include "pages.h"
+#include "string.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
-#define PAGE_SIZE 4096
 #define LARGE_PAGE_SIZE 0x200000
 #define PAGE_PRESENT (1 << 0)
 #define PAGE_WRITABLE (1 << 1)
 #define PAGE_LARGE (1 << 7)
+#define TABLE_COVERS 0x40000000ull // 1 GB, by one table of large pages
+#define TABLE_SIZE 512
+#define FIRST_END 0x100000000ull // main.asm makes pages for the first 4 GB
 
 // How memory is cached is a number from 0 to 7, and this list says what each
 // means. We change number 1, which is for the screen.
@@ -42,6 +47,29 @@ static uint64_t* get_page(uint64_t address) {
     return &table[address / PAGE_SIZE % 512];
 }
 
+// Find a large page, also above 4 GB. Missing tables are made. NULL if there is no
+// memory, or if it is higher than we can reach.
+static uint64_t* get_large_page(uint64_t address) {
+    // the screen can be up there, and is needed before there is any memory
+    static uint64_t early[2][TABLE_SIZE] __attribute__((aligned(PAGE_SIZE)));
+    static int num_early = 0;
+    uint64_t number = address / TABLE_COVERS;
+
+    if (number >= TABLE_SIZE) {
+        return NULL;
+    }
+    if (!(page_table_l3[number] & PAGE_PRESENT)) {
+        uint64_t* table = pages_available() == 0 && num_early < 2 ? early[num_early++] : pages_alloc(1);
+
+        if (table == NULL) {
+            return NULL;
+        }
+        memset(table, 0, PAGE_SIZE);
+        page_table_l3[number] = (uint64_t) table | PAGE_PRESENT | PAGE_WRITABLE;
+    }
+    return (uint64_t*) (page_table_l3[number] & ADDRESS_MASK) + address / LARGE_PAGE_SIZE % TABLE_SIZE;
+}
+
 // Make the CPU forget the old pages.
 static void reload_pages() {
     uint64_t cr3;
@@ -67,13 +95,49 @@ void paging_init_processor() {
     }
 }
 
-void paging_speed_up_screen(uint64_t address, uint64_t size) {
-    for (uint64_t page = address / LARGE_PAGE_SIZE; page <= (address + size - 1) / LARGE_PAGE_SIZE; page++) {
-        if (page_table_l2[page] & PAGE_LARGE) {
-            page_table_l2[page] = page * LARGE_PAGE_SIZE | PAGE_PRESENT | PAGE_WRITABLE | PAGE_LARGE | PAGE_CACHE_1;
+bool paging_speed_up_screen(uint64_t address, uint64_t size) {
+    for (uint64_t start = address / LARGE_PAGE_SIZE * LARGE_PAGE_SIZE; start < address + size; start += LARGE_PAGE_SIZE) {
+        uint64_t* page = get_large_page(start);
+
+        if (page == NULL) {
+            return false;
+        }
+        if (*page == 0 || (*page & PAGE_LARGE)) {
+            *page = start | PAGE_PRESENT | PAGE_WRITABLE | PAGE_LARGE | PAGE_CACHE_1;
         }
     }
     reload_pages();
+    return true;
+}
+
+// Use one large page for memory. False if that isn't possible.
+static bool use_large_page(uint64_t start, bool is_whole) {
+    if (start < FIRST_END && !is_whole) {
+        return false; // the rest of it may be a device, which must not be cached
+    }
+
+    uint64_t* page = get_large_page(start);
+    if (page == NULL) {
+        return false;
+    }
+    if (*page == 0 || (*page & PAGE_LARGE)) {
+        *page = start | PAGE_PRESENT | PAGE_WRITABLE | PAGE_LARGE;
+    }
+    return true;
+}
+
+void paging_add_memory(uint64_t start, uint64_t end) {
+    start = start > PAGES_FIRST_END ? start : PAGES_FIRST_END;
+    while (start < end) {
+        uint64_t large = start / LARGE_PAGE_SIZE * LARGE_PAGE_SIZE;
+        uint64_t part_end = large + LARGE_PAGE_SIZE < end ? large + LARGE_PAGE_SIZE : end;
+
+        if (use_large_page(large, start == large && part_end == large + LARGE_PAGE_SIZE)) {
+            reload_pages();
+            pages_add(start, part_end);
+        }
+        start = part_end;
+    }
 }
 
 void paging_protect_kernel() {
