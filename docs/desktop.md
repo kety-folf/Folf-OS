@@ -1,7 +1,8 @@
 # The desktop
 
-It opens by itself after you log in. To stay on the text screen instead, press any
-key while it says so. Type `desktop` to open it later.
+It opens by itself after you log in on the [login screen](accounts.md#the-login-screen).
+In portable mode there is none: to stay on the text screen, press any key while it says
+so. Type `desktop` to open it later.
 
 It works like the first versions of Windows did on DOS: Folf-OS starts with the
 command line, and the desktop runs on top of it. Every window has its own command
@@ -27,6 +28,9 @@ characters, and the biggest is the screen, up to 240 x 80 characters. Programs
 made for Folf-OS use at most 160 x 64 of them. Games always
 have 80 x 25, so they get bigger characters instead, and the window can't be
 smaller than that.
+
+The date and time are in the bottom right corner. They come from the clock in the PC, so
+set that one to your time zone. The version of Folf-OS is at the top of the background.
 
 There can be 8 windows. Closing one also stops the programs in it, and those in
 its background. Only one window can use the network at a time.
@@ -81,6 +85,7 @@ If there is no such graphics mode, it says so and the text screen stays.
 | File | Job |
 |---|---|
 | `kernel/desktop.c` | Windows, the bar and the menu |
+| `kernel/gui.c` | What it shares with the login screen: the graphics mode, the mouse and boxes |
 | `kernel/console.c` | The text, keys and game of each window |
 | `kernel/canvas.c` | Draws boxes, letters, pictures and the pointer |
 | `kernel/background.c` | What is behind the windows |

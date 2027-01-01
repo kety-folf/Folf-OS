@@ -3,6 +3,7 @@
 #include "console.h"
 #include "cpu_state.h"
 #include "desktop.h"
+#include "gui.h"
 #include "input.h"
 #include "interrupts.h"
 #include "layout.h"
@@ -123,7 +124,7 @@ static void start_screen(const char* reason) {
 
     speaker_stop();
     console_start_crash();
-    if (!desktop_is_running()) {
+    if (!gui_is_open()) {
         vga_end_game();
     }
     print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_RED);

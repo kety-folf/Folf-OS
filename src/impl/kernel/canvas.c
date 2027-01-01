@@ -255,6 +255,17 @@ static void add_pointer(uint32_t* pixels, int x, int y, int width) {
     }
 }
 
+void canvas_text_only(int x, int y, const char* text, Font font, uint32_t color) {
+    for (; *text != '\0'; text++) {
+        for (int i = 0; i < FONT_WIDTH * FONT_HEIGHT; i++) {
+            if (font[(uint8_t) *text][i / FONT_WIDTH] & (0x80 >> i % FONT_WIDTH)) {
+                canvas_fill(x + i % FONT_WIDTH, y + i / FONT_WIDTH, 1, 1, color);
+            }
+        }
+        x += FONT_WIDTH;
+    }
+}
+
 void canvas_show(int x, int y, int width, int height) {
     static uint32_t pixels[GRAPHICS_MAX_WIDTH];
 

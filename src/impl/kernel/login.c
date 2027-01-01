@@ -1,13 +1,15 @@
 #include "login.h"
+#include "gui.h"
 #include "input.h"
 #include "keyboard.h"
+#include "login_screen.h"
 #include "net.h"
 #include "permissions.h"
 #include "print.h"
+#include "shell.h"
 #include "string.h"
+#include "system_update.h"
 #include "timer.h"
-
-#define WRONG_PASSWORD_WAIT 2000 // makes guessing slow
 
 static void print_problem(const char* problem) {
     print_set_color(PRINT_COLOR_LIGHT_RED, PRINT_COLOR_BLACK);
@@ -77,7 +79,7 @@ static void wait(uint64_t time) {
     }
 }
 
-void login_run(struct Drive* installed_drive) {
+static const struct Account* log_in_with_text() {
     char name[ACCOUNT_NAME_SIZE];
     char password[PASSWORD_SIZE];
 
@@ -92,19 +94,58 @@ void login_run(struct Drive* installed_drive) {
 
         const struct Account* account = accounts_login(name, password);
         memset(password, 0, sizeof(password));
-        if (account == NULL) {
-            wait(WRONG_PASSWORD_WAIT);
-            print_problem("Wrong name or password.");
-            continue;
+        if (account != NULL) {
+            return account;
         }
+        wait(WRONG_PASSWORD_WAIT);
+        print_problem("Wrong name or password.");
+    }
+}
 
-        permissions_set_user(installed_drive, account->name, account->is_admin);
-        const char* problem = accounts_make_home(account->name);
-        if (problem != NULL) {
-            print_str("Can't make your folder in /home: ");
-            print_problem(problem);
-        }
-        return;
+// Not every computer shows something in graphics mode, so it must be possible to stay
+// on the text screen. After signing out of the desktop, the screen is still open.
+static bool open_login_screen() {
+    if (gui_is_open()) {
+        return true;
+    }
+    print_str("\nStarting the login screen. To stay here, press any key now.\n");
+    if (input_wait_for_key(DESKTOP_WAIT)) {
+        return false;
+    }
+
+    const char* problem = gui_open();
+    if (problem != NULL) {
+        print_str("Can't show it: ");
+        print_problem(problem);
+    }
+    return problem == NULL;
+}
+
+static const struct Account* log_in() {
+    const struct Account* account;
+
+    if (!open_login_screen()) {
+        return log_in_with_text();
+    }
+    enum LoginEnd end = login_screen_run(system_update_notice(), &account);
+    if (end == LOGIN_DONE) {
+        return account;
+    }
+    gui_close();
+    if (end != LOGIN_TEXT) {
+        shell_leave(end == LOGIN_RESTART ? DESKTOP_RESTART : DESKTOP_SHUT_DOWN);
+    }
+    return log_in_with_text();
+}
+
+void login_run(struct Drive* installed_drive) {
+    const struct Account* account = log_in();
+
+    permissions_set_user(installed_drive, account->name, account->is_admin);
+    const char* problem = accounts_make_home(account->name);
+    if (problem != NULL) {
+        print_str("Can't make your folder in /home: ");
+        print_problem(problem);
     }
 }
 

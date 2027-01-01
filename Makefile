@@ -38,7 +38,7 @@ package_files := $(patsubst programs/packages/%.c, build/programs/%, $(wildcard 
 # Those in programs/built_in are in the kernel file itself
 built_in_files := $(patsubst programs/built_in/%.c, build/programs/%, $(wildcard programs/built_in/*.c))
 
-program_library := $(wildcard programs/lib/*) $(wildcard programs/packages/*/*)
+program_library := $(wildcard programs/lib/*) $(wildcard programs/packages/*/*) $(wildcard programs/built_in/*/*)
 
 # The bigger libraries are in an archive, so that only programs that use them
 # contain them.
@@ -136,8 +136,9 @@ test:
 	$(TEST_CC) -O1 tests/cache_test.c src/impl/kernel/disk_cache.c -o build/tests/cache_test && \
 	$(TEST_CC) tests/memory_test.c src/impl/kernel/pages.c src/impl/kernel/memory.c -o build/tests/memory_test && \
 	$(TEST_CC) -O1 tests/uefi_test.c src/uefi/memory_map.c src/impl/kernel/fat.c src/impl/kernel/names.c src/impl/kernel/boot_state.c src/impl/kernel/screen_size_file.c -o build/tests/uefi_test && \
+	$(TEST_CC) -O1 tests/login_test.c src/impl/kernel/font.c -o build/tests/login_test && \
 	$(TEST_CC) tests/elf_test.c src/impl/kernel/elf.c -o build/tests/elf_test && \
-	$(TEST_CC) -DPASSWORD_ROUNDS=100 tests/accounts_test.c src/impl/kernel/accounts.c src/impl/kernel/permissions.c src/impl/kernel/sha256.c src/impl/kernel/location.c src/impl/kernel/fat.c src/impl/kernel/names.c -o build/tests/accounts_test && \
+	$(TEST_CC) -DPASSWORD_ROUNDS=100 tests/accounts_test.c src/impl/kernel/account_call.c src/impl/kernel/accounts.c src/impl/kernel/permissions.c src/impl/kernel/sha256.c src/impl/kernel/location.c src/impl/kernel/fat.c src/impl/kernel/names.c -o build/tests/accounts_test && \
 	build/tests/fat_test && \
 	build/tests/net_test && \
 	build/tests/connection_test && \
@@ -154,5 +155,6 @@ test:
 	build/tests/cache_test && \
 	build/tests/memory_test && \
 	build/tests/uefi_test && \
+	build/tests/login_test && \
 	build/tests/elf_test && \
 	build/tests/accounts_test

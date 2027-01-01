@@ -48,6 +48,7 @@ const char* problem_text(int64_t problem) {
         case PROBLEM_NAME_TAKEN: return "another program already uses that name or port";
         case PROBLEM_NOBODY: return "no program has that name";
         case PROBLEM_NOT_CONNECTED: return "it is not connected";
+        case PROBLEM_ACCOUNT: return "the accounts didn't change";
         case PROBLEM_WEB: return "couldn't get it from the web";
     }
 

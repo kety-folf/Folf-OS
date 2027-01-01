@@ -26,22 +26,31 @@ static void print_colored(const char* text, uint8_t color) {
 
 // ---- After starting ----
 
+static const char* notice = NULL;
+
 void system_update_started(struct Drive* drive) {
     struct BootState state;
 
     if (boot_info_has_option("trial")) {
+        notice = "This is another version. Log in to keep it. If something is wrong, restart to go back.";
         print_colored("\nThis is another version. Log in to keep it. If something is wrong, restart to\n"
             "go back to the last one.\n", PRINT_COLOR_LIGHT_GREEN);
     } else if (boot_state_read(&drive->volume, &state) == FAT_OK && state.try == 0 && state.new_number != 0) {
+        notice = "The new version didn't work, or nobody logged in. This is the old one again.";
         print_colored("\nThe new version didn't work, or nobody logged in. This is the old one again.\n"
             "Nothing was lost. To try the new one again, type: update\n", PRINT_COLOR_YELLOW);
     }
+}
+
+const char* system_update_notice() {
+    return notice;
 }
 
 void system_update_works(struct Drive* drive) {
     struct BootState state;
     enum FatResult result = boot_state_read(&drive->volume, &state);
 
+    notice = NULL; // it was read
     if (result == FAT_OK && state.good == running_slot() && state.new_number == 0) {
         return; // nothing new
     }

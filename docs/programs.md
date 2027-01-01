@@ -39,6 +39,7 @@ For buttons, clicks and pictures there is [window.h](../programs/lib/window.h), 
 [picture.h](../programs/lib/picture.h) reads picture files. These only work on the
 desktop of Folf-OS 1.2 or newer. [Settings](settings.md) shows how. The size of the
 whole screen is in [screen.h](../programs/lib/screen.h), for Folf-OS 1.7 or newer.
+The accounts are in [accounts.h](../programs/lib/accounts.h), for Folf-OS 1.8 or newer.
 
 To start other programs, or to read what `|` and `<` give, there is
 [start.h](../programs/lib/start.h), for Folf-OS 1.4 or newer. What you `print` goes to

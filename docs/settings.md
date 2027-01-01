@@ -60,6 +60,22 @@ It is saved in `/boot/screen.txt`, such as `1920x1080`. If your screen shows not
 after all, start from the boot disc, choose portable and type `rm hd0:/boot/screen.txt`.
 In portable mode the size is forgotten at shutdown, and with UEFI it can't be changed.
 
+## Users
+
+Open **Settings**, then **Users...**. Everyone can change their own password there. An
+admin can choose someone with a click or the arrow keys, and then:
+
+| Button | Key | |
+|---|---|---|
+| **Add...** | A | A new account |
+| **Password...** | P | Give them a new password |
+| **Delete...** | D | Delete the account. The files stay in `/home`. |
+| **Make admin** or **Make normal user** | M | |
+
+Each change asks for your own password, so nobody can do it while you are away from the
+computer. You can't delete yourself or stop being an admin: another admin has to do that.
+More about [accounts](accounts.md).
+
 ## How it works
 
 Picture files often come from strangers, and reading them is complicated. That is
@@ -74,6 +90,7 @@ background.
 | File | Job |
 |---|---|
 | `programs/built_in/` | The two programs |
+| `programs/built_in/settings/users.c` | The Users page |
 | `programs/lib/png.c`, `inflate.c`, `jpeg.c`, `bmp.c` | Read each kind of file |
 | `programs/lib/picture.c` | Chooses the right one, and makes pictures bigger or smaller |
 | `programs/lib/background.c` | `settings.txt`, and where the picture goes |

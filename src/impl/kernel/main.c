@@ -19,6 +19,7 @@
 #include "print.h"
 #include "processors.h"
 #include "program.h"
+#include "screen_size.h"
 #include "shell.h"
 #include "string.h"
 #include "system_update.h"
@@ -76,6 +77,7 @@ static void run_installed() {
         power_reboot();
     }
 
+    screen_size_start(&drive->volume);
     system_update_started(drive);
     while (1) {
         login_run(drive);

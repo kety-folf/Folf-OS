@@ -1,11 +1,16 @@
 // Tests for accounts and permissions. Runs on the build machine: make test
+#include "account_call.h"
 #include "accounts.h"
 #include "drives.h"
 #include "location.h"
+#include "open_files.h"
 #include "permissions.h"
 #include "random.h"
 #include "sha256.h"
 #include "string.h"
+#include "tasks.h"
+#include "timer.h"
+#include "user_memory.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +22,7 @@
     } \
 } while (0)
 char* strstr(const char* text, const char* find);
+char* strcpy(char* to, const char* from);
 
 // ---- A pretend disk that can lose power ----
 
@@ -60,6 +66,24 @@ struct Drive* drives_find(const char* name) {
 
 void random_bytes(uint8_t* data, size_t size) {
     for (size_t i = 0; i < size; i++) data[i] = rand();
+}
+
+static struct Task task;
+static bool is_foreground = true;
+static uint64_t now = 0;
+static int64_t other_program = 0; // what a second program got while the first one waited
+static struct AccountChange other_change;
+struct Task* tasks_current() { return &task; }
+bool tasks_is_foreground() { return is_foreground; }
+uint64_t timer_ms() { return now; }
+void timer_rest() {
+    now += 10;
+    if (other_program == 0) other_program = account_call_change(ACCOUNT_PASSWORD, (uint64_t) &other_change);
+}
+bool user_memory_check(uint64_t address, uint64_t size, bool can_write) {
+    (void) size;
+    (void) can_write;
+    return address > 4096;
 }
 
 static void mount() {
@@ -268,12 +292,106 @@ static void test_permissions() {
     check_access("/home/kety/x", false, false);
 }
 
+static struct AccountChange request;
+
+// Ask like a program would.
+static int64_t ask(uint64_t what, const char* yours, const char* name, const char* password, bool is_admin) {
+    memset(&request, 0, sizeof(request));
+    strcpy(request.your_password, yours);
+    strcpy(request.name, name);
+    strcpy(request.password, password);
+    request.is_admin = is_admin;
+    return account_call_change(what, (uint64_t) &request);
+}
+
+static void check_refused(uint64_t what, const char* yours, const char* name, const char* password, bool is_admin, const char* why) {
+    static struct Account before[MAX_ACCOUNTS];
+    int count = accounts_count();
+    for (int i = 0; i < count; i++) before[i] = *accounts_get(i);
+    if (ask(what, yours, name, password, is_admin) != PROBLEM_ACCOUNT || strcmp(request.problem, why) != 0) {
+        printf("FAILED: \"%s\", not \"%s\"\n", request.problem, why);
+        exit(1);
+    }
+    CHECK(accounts_count() == count);
+    for (int i = 0; i < count; i++) CHECK(memcmp(&before[i], accounts_get(i), sizeof(before[i])) == 0);
+}
+
+static void test_calls() {
+    struct AccountItem items[MAX_ACCOUNTS];
+    const char* not_admin = "only an admin can do that";
+    const char* wrong = "that is not your password";
+
+    start();
+    CHECK(accounts_add("bob", "bob pass", false) == NULL);
+    permissions_set_user(&drive, "kety", true);
+    CHECK(account_call_list((uint64_t) items, MAX_ACCOUNTS) == 2 && items[0].is_you && items[0].is_admin && !items[1].is_you && !items[1].is_admin);
+    CHECK(strcmp(items[1].name, "bob") == 0 && account_call_list((uint64_t) items, 1) == 1);
+    CHECK(account_call_list(5, 16) == PROBLEM_BAD_ADDRESS && account_call_change(ACCOUNT_ADD, 5) == PROBLEM_BAD_ADDRESS);
+    CHECK(ask(4, "admin pass", "bob", "", false) == PROBLEM_BAD_CALL && ask(1ull << 32, "admin pass", "bob", "", false) == PROBLEM_BAD_CALL);
+
+    // an admin, with the right and the wrong password
+    uint64_t before = now;
+    other_program = 0;
+    memcpy(&other_change, &request, sizeof(request));
+    check_refused(ACCOUNT_ADMIN, "bob pass", "bob", "", true, wrong);
+    CHECK(now - before >= 2000);
+    CHECK(other_program == PROBLEM_ACCOUNT && strcmp(other_change.problem, "another program is changing accounts") == 0);
+    check_refused(ACCOUNT_ADMIN, "", "bob", "", true, wrong);
+    check_refused(ACCOUNT_REMOVE, "x", "bob", "", false, wrong);
+    check_refused(ACCOUNT_ADD, "x", "amy", "amy pass", true, wrong);
+    check_refused(ACCOUNT_PASSWORD, "x", "kety", "new pass", false, wrong);
+    CHECK(ask(ACCOUNT_ADMIN, "admin pass", "bob", "", true) == 0 && accounts_find("bob")->is_admin);
+    check_refused(ACCOUNT_ADMIN, "admin pass", "kety", "", false, "you can't change that for yourself");
+    check_refused(ACCOUNT_REMOVE, "admin pass", "KETY", "", false, "you can't delete your own account");
+    CHECK(ask(ACCOUNT_ADMIN, "admin pass", "bob", "", false) == 0 && !accounts_find("bob")->is_admin);
+    CHECK(accounts_set_admin("kety", false) != NULL && accounts_set_admin("nobody", true) != NULL);
+    CHECK(ask(ACCOUNT_PASSWORD, "admin pass", "bob", "bob new", false) == 0 && accounts_login("bob", "bob new") != NULL);
+    check_refused(ACCOUNT_PASSWORD, "admin pass", "bob", "abc", false, "passwords need 4 to 63 letters");
+    check_refused(ACCOUNT_ADD, "admin pass", "../x", "long pass", false, "names can only have letters and numbers");
+    check_refused(ACCOUNT_ADD, "admin pass", "ninechars", "long pass", false, "names need 1 to 8 letters");
+    check_refused(ACCOUNT_ADD, "admin pass", "BOB", "long pass", false, "that account already exists");
+    check_refused(ACCOUNT_REMOVE, "admin pass", "nobody", "", false, "there is no such account");
+    CHECK(ask(ACCOUNT_ADD, "admin pass", "Amy", "amy pass", false) == 0 && !accounts_find("amy")->is_admin);
+
+    // the folder of an old account must not silently go to someone else
+    CHECK(ask(ACCOUNT_REMOVE, "admin pass", "bob", "", false) == 0 && accounts_find("bob") == NULL);
+    CHECK(ask(ACCOUNT_ADD, "admin pass", "bob", "bob pass", false) == 1 && accounts_find("bob") == NULL);
+    request.keep_files = true;
+    CHECK(account_call_change(ACCOUNT_ADD, (uint64_t) &request) == 0 && accounts_find("bob") != NULL);
+
+    // text without an end
+    memset(&request, 'a', sizeof(request));
+    CHECK(account_call_change(ACCOUNT_ADD, (uint64_t) &request) == PROBLEM_ACCOUNT);
+
+    // in the background
+    is_foreground = false;
+    CHECK(ask(ACCOUNT_REMOVE, "admin pass", "bob", "", false) == PROBLEM_BAD_CALL && accounts_find("bob") != NULL);
+    is_foreground = true;
+
+    // a normal user can only change their own password
+    permissions_set_user(&drive, "bob", false);
+    check_refused(ACCOUNT_ADMIN, "bob pass", "bob", "", true, not_admin);
+    check_refused(ACCOUNT_ADD, "bob pass", "eve", "eve pass", true, not_admin);
+    check_refused(ACCOUNT_REMOVE, "bob pass", "amy", "", false, not_admin);
+    check_refused(ACCOUNT_PASSWORD, "bob pass", "kety", "hacked", false, not_admin);
+    check_refused(ACCOUNT_PASSWORD, "admin pass", "bob", "hacked", false, wrong);
+    CHECK(ask(ACCOUNT_PASSWORD, "bob pass", "bob", "newest", false) == 0 && accounts_login("bob", "newest") != NULL);
+
+    mount(); // as after a restart
+    CHECK(accounts_load(&drive.volume) == NULL && accounts_count() == 3 && accounts_login("bob", "newest") != NULL && !accounts_find("bob")->is_admin);
+
+    permissions_set_user(NULL, "", true); // portable
+    CHECK(account_call_list((uint64_t) items, MAX_ACCOUNTS) == 0);
+    check_refused(ACCOUNT_ADD, "", "eve", "eve pass", true, "portable mode has no accounts");
+}
+
 int main() {
     test_hashes();
     test_accounts();
     test_power_loss();
     test_damage();
     test_permissions();
+    test_calls();
     printf("accounts: all tests passed\n");
     return 0;
 }

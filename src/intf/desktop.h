@@ -15,7 +15,8 @@ enum DesktopEnd {
 };
 
 // Run it until someone wants to leave, and close all windows. Returns what is
-// wrong if it can't start, or NULL.
+// wrong if it can't start, or NULL. After signing out, the screen can still be open (see
+// gui.h).
 const char* desktop_run(enum DesktopEnd* end);
 
 bool desktop_is_running();
@@ -31,6 +32,6 @@ bool desktop_end_trial(bool is_good);
 // For a command line in a window: leave the desktop.
 void desktop_end(enum DesktopEnd end);
 
-// Show the crash screen, without needing anything else to work. Does nothing in
-// text mode.
+// Show the crash screen, also during the login, without needing anything else to work.
+// Does nothing in text mode.
 void desktop_show_crash();
