@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // Download files from web servers.
@@ -27,3 +28,8 @@ struct HttpHandlers {
 // before http_get.
 const char* http_read_url(const char* text, struct HttpUrl* url);
 const char* http_get(const struct HttpUrl* url, const struct HttpHandlers* handlers);
+
+// About the last http_get that worked: where the file really was, because servers
+// can forward us, and what kind of file the server says it is.
+void http_last_address(char* text, size_t size);
+const char* http_last_type();

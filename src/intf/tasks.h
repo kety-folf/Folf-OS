@@ -41,6 +41,8 @@ struct Task {
     int processor; // where it runs, or ran last
 
     struct Console* console; // where it prints
+    bool wants_all_keys; // also arrows and such, when it reads what is typed
+    uint32_t screen_size; // of what it showed last, or 0 (see app_screen.c)
     struct Location folder;
     uint8_t color;
     uint64_t user_memory; // while another task runs

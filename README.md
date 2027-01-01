@@ -22,7 +22,7 @@ make test
 
 type `help` in the OS for a list of commands. When running portable, files on `ram:` are lost at shutdown,
 copy them to another drive to keep them (`cp notes.txt hd0:`).
-More in [docs/files-and-installer.md](docs/files-and-installer.md), [docs/networking.md](docs/networking.md), [docs/memory-and-crashes.md](docs/memory-and-crashes.md), [docs/programs.md](docs/programs.md), [docs/accounts.md](docs/accounts.md), [docs/packages.md](docs/packages.md), [docs/games.md](docs/games.md), [docs/updates.md](docs/updates.md), [docs/desktop.md](docs/desktop.md) and [docs/multitasking.md](docs/multitasking.md)
+More in [docs/files-and-installer.md](docs/files-and-installer.md), [docs/networking.md](docs/networking.md), [docs/memory-and-crashes.md](docs/memory-and-crashes.md), [docs/programs.md](docs/programs.md), [docs/accounts.md](docs/accounts.md), [docs/packages.md](docs/packages.md), [docs/games.md](docs/games.md), [docs/updates.md](docs/updates.md), [docs/desktop.md](docs/desktop.md), [docs/browser.md](docs/browser.md) and [docs/multitasking.md](docs/multitasking.md)
 
 made from following this repo 
 https://github.com/davidcallanan/os-series

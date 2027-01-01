@@ -256,6 +256,11 @@ static void finish(struct Task* task) {
         : task->exit_code != 0 ? "ended with a problem" : "done";
     bool is_background = task->is_background;
 
+    // one that was stopped leaves its last picture
+    if (!is_background && task->screen_size != 0 && task->ending != ENDED) {
+        print_clear();
+    }
+
     // for a program in the foreground, only say what isn't clear already
     print_start_line();
     if (is_background) {
@@ -283,6 +288,9 @@ void program_wait(struct Task* task) {
             task->is_background = true;
             tasks_set_foreground(tasks_current());
             game_switch();
+            if (task->screen_size != 0) {
+                print_clear();
+            }
             print_start_line();
             program_print_background(task);
             return;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "folf.h"
+#include "keys.h"
 
 // For games with text graphics. Draw a picture, then show it all at once:
 //
@@ -44,17 +45,8 @@ void draw_tile(int column, int row, uint8_t number, enum Color color, enum Color
 void make_char(uint8_t character, const uint8_t rows[16]);
 
 // ---- Keys ----
-// Keys are their character without shift, like 'a', ' ' or '\n', and these:
-
-enum Key {
-    KEY_ESCAPE = 27,
-    KEY_UP = 128,
-    KEY_DOWN = 129,
-    KEY_LEFT = 130,
-    KEY_RIGHT = 131,
-    KEY_SHIFT = 132,
-    KEY_CTRL = 133,
-};
+// Keys are their character without shift, like 'a', ' ' or '\n', and those in
+// keys.h.
 
 int next_key(); // the next one that was pressed, or 0. Doesn't wait.
 bool is_key_down(int key); // right now

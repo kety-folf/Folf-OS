@@ -328,6 +328,10 @@ enum NetResult tcp_connect(uint32_t address, uint16_t port) {
 
         uint64_t until = timer_ms() + (FIRST_WAIT << i);
         while (tcp.state == CONNECTING && timer_ms() < until) {
+            if (net_is_stopped()) {
+                close_with(NET_STOPPED);
+                return NET_STOPPED;
+            }
             timer_rest();
             update();
         }
@@ -361,6 +365,9 @@ enum NetResult tcp_send(const uint8_t* data, uint32_t length) {
 
         uint64_t until = timer_ms() + (FIRST_WAIT << tries);
         while (tcp.state == OPEN && tcp.confirmed == start && timer_ms() < until) {
+            if (net_is_stopped()) {
+                return NET_STOPPED;
+            }
             timer_rest();
             update();
         }
@@ -406,6 +413,9 @@ enum NetResult tcp_receive(uint64_t until, uint8_t* data, uint32_t size, uint32_
         }
         if (timer_ms() >= until) {
             return NET_TIMEOUT;
+        }
+        if (net_is_stopped()) {
+            return NET_STOPPED;
         }
         timer_rest();
     }

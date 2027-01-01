@@ -36,6 +36,16 @@ void keyboard_forget_typed();
 #define KEY_MAXIMIZE 138 // Alt+F10
 #define KEY_MINIMIZE 139 // Alt+F9
 
+// ---- For programs that use their whole window (see app_screen.h) ----
+// They also get the arrows. Programs know these numbers, so they must not change.
+#define KEY_PAGE_UP 140
+#define KEY_PAGE_DOWN 141
+#define KEY_HOME 142
+#define KEY_END 143
+#define KEY_DELETE 144
+#define KEY_BACK_TAB 145 // Shift+Tab
+#define KEY_CHANGED 146 // not a key: the window has another size, or was hidden
+
 // Keep these keys for the desktop, or all keys while its menu is open.
 void keyboard_set_desktop(bool is_running, bool wants_all);
 int keyboard_next_desktop_key(); // or 0

@@ -24,6 +24,7 @@ enum {
 
 // Everything is printed on the console of the current task (see console.h).
 
+void print_move_cursor(int column, int row);
 void print_show_cursor(); // after the text screen is back
 void print_clear();
 void print_char(char character);

@@ -29,7 +29,11 @@ struct Answer {
     uint64_t length;
     bool is_chunked;
     char forward[LINE_SIZE]; // where to look instead, or empty
+    char type[100];
 };
+
+static struct HttpUrl last_url; // changes when the server forwards us
+static struct Answer last_answer;
 
 // ---- Addresses ----
 
@@ -145,11 +149,9 @@ static bool add_text(char* text, size_t size, size_t* length, const char* more) 
     return true;
 }
 
-static const char* send_request(const struct HttpUrl* url) {
-    static char text[HTTP_HOST_SIZE + HTTP_PATH_SIZE + 200];
-    char port[7] = "";
-    size_t length = 0;
-
+// Like ":8080", or nothing for the usual one.
+static void write_port(const struct HttpUrl* url, char port[7]) {
+    port[0] = '\0';
     if (url->port != (url->is_secure ? 443 : 80)) {
         char digits[5];
         int count = 0;
@@ -164,7 +166,14 @@ static const char* send_request(const struct HttpUrl* url) {
         }
         port[i] = '\0';
     }
+}
 
+static const char* send_request(const struct HttpUrl* url) {
+    static char text[HTTP_HOST_SIZE + HTTP_PATH_SIZE + 200];
+    char port[7];
+    size_t length = 0;
+
+    write_port(url, port);
     bool fits = add_text(text, sizeof(text), &length, "GET ")
         && add_text(text, sizeof(text), &length, url->path)
         && add_text(text, sizeof(text), &length, " HTTP/1.1\r\nHost: ")
@@ -191,8 +200,8 @@ static const char* fill() {
             : tcp_receive(until, received, sizeof(received), &available);
 
         position = 0;
-        if (handlers->should_stop()) {
-            return "stopped";
+        if (net_is_stopped()) {
+            return net_error(NET_STOPPED);
         }
         if (result == NET_OK) {
             is_ended = available == 0;
@@ -306,6 +315,14 @@ static const char* read_header(struct Answer* answer) {
             if (!same_name(value, "identity")) {
                 return "the server only has a compressed version";
             }
+        } else if ((value = get_value(line, "content-type:")) != NULL) {
+            size_t length = strlen(value);
+
+            if (length > sizeof(answer->type) - 1) {
+                length = sizeof(answer->type) - 1;
+            }
+            memcpy(answer->type, value, length);
+            answer->type[length] = '\0';
         } else if ((value = get_value(line, "location:")) != NULL) {
             memcpy(answer->forward, value, strlen(value) + 1);
         }
@@ -447,15 +464,9 @@ static const char* get_once(const struct HttpUrl* url, struct Answer* answer) {
     return answer->has_length ? take_bytes(answer->length) : take_rest();
 }
 
-const char* http_get(const struct HttpUrl* first_url, const struct HttpHandlers* new_handlers) {
-    static struct HttpUrl url;
-    static struct Answer answer;
-
-    url = *first_url;
-    handlers = new_handlers;
-
+static const char* get_forwarded() {
     for (int i = 0; i <= MAX_FORWARDS; i++) {
-        enum NetResult result = connect(&url);
+        enum NetResult result = connect(&last_url);
         if (result != NET_OK) {
             close();
             return net_error(result);
@@ -464,28 +475,34 @@ const char* http_get(const struct HttpUrl* first_url, const struct HttpHandlers*
         position = 0;
         available = 0;
         is_ended = false;
-        const char* problem = get_once(&url, &answer);
+        const char* problem = get_once(&last_url, &last_answer);
         close();
-        if (problem != NULL || answer.forward[0] == '\0') {
+        if (problem != NULL || last_answer.forward[0] == '\0') {
             return problem;
         }
 
-        // a forward to the same server can leave out its name
-        if (answer.forward[0] == '/' && answer.forward[1] != '/') {
-            static char text[HTTP_HOST_SIZE + LINE_SIZE];
-            static struct HttpUrl next;
-            size_t length = 0;
+        static char text[HTTP_HOST_SIZE + LINE_SIZE];
+        size_t length = 0;
 
-            if (!add_text(text, sizeof(text), &length, url.host) || !add_text(text, sizeof(text), &length, answer.forward)) {
+        // a forward can leave out what stays the same: https: or http:, and the server
+        if (last_answer.forward[0] == '/' && last_answer.forward[1] != '/') {
+            static struct HttpUrl next;
+
+            if (!add_text(text, sizeof(text), &length, last_url.host) || !add_text(text, sizeof(text), &length, last_answer.forward)) {
                 return "the address is too long";
             }
             problem = http_read_url(text, &next);
-            next.port = url.port;
-            next.is_secure = url.is_secure;
-            url = next;
-        } else if (starts_with(answer.forward, "http")) {
-            problem = http_read_url(answer.forward, &url);
-            if (problem == NULL && is_secure && !url.is_secure) {
+            next.port = last_url.port;
+            next.is_secure = last_url.is_secure;
+            last_url = next;
+        } else if (last_answer.forward[0] == '/') {
+            // this always fits, because a line is shorter
+            add_text(text, sizeof(text), &length, last_url.is_secure ? "https:" : "http:");
+            add_text(text, sizeof(text), &length, last_answer.forward);
+            problem = http_read_url(text, &last_url);
+        } else if (starts_with(last_answer.forward, "http")) {
+            problem = http_read_url(last_answer.forward, &last_url);
+            if (problem == NULL && is_secure && !last_url.is_secure) {
                 problem = "the server wants to continue without HTTPS";
             }
         } else {
@@ -497,4 +514,30 @@ const char* http_get(const struct HttpUrl* first_url, const struct HttpHandlers*
     }
 
     return "the server keeps sending us somewhere else";
+}
+
+const char* http_get(const struct HttpUrl* url, const struct HttpHandlers* new_handlers) {
+    last_url = *url;
+    handlers = new_handlers;
+
+    net_set_stop(handlers->should_stop);
+    const char* problem = get_forwarded();
+    net_set_stop(NULL);
+    return problem;
+}
+
+void http_last_address(char* text, size_t size) {
+    char port[7];
+    size_t length = 0;
+
+    write_port(&last_url, port);
+    text[0] = '\0';
+    if (!add_text(text, size, &length, last_url.is_secure ? "https://" : "http://") || !add_text(text, size, &length, last_url.host)
+        || !add_text(text, size, &length, port) || !add_text(text, size, &length, last_url.path)) {
+        text[0] = '\0';
+    }
+}
+
+const char* http_last_type() {
+    return last_answer.type;
 }

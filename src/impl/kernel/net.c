@@ -90,6 +90,7 @@ const char* net_error(enum NetResult result) {
         case NET_SEND_FAILED: return "the network card could not send";
         case NET_REFUSED: return "nothing is listening there";
         case NET_CLOSED: return "the connection was lost";
+        case NET_STOPPED: return "stopped";
         case NET_NOT_SECURE: return "could not make a secure connection";
     }
 
@@ -599,6 +600,21 @@ enum NetResult udp_send(uint32_t address, const uint8_t* data, uint32_t length) 
     return net_send(address, PROTOCOL_UDP, packet, UDP_SIZE + length, 6);
 }
 
+static bool (*stop_function)();
+static bool is_stopped; // the function may only say it once
+
+void net_set_stop(bool (*should_stop)()) {
+    stop_function = should_stop;
+    is_stopped = false;
+}
+
+bool net_is_stopped() {
+    if (stop_function != NULL && !is_stopped) {
+        is_stopped = stop_function();
+    }
+    return is_stopped;
+}
+
 enum NetResult udp_receive(uint64_t until, uint8_t data[UDP_MAX_DATA], uint32_t* length) {
     while (1) {
         net_poll();
@@ -616,6 +632,9 @@ enum NetResult udp_receive(uint64_t until, uint8_t data[UDP_MAX_DATA], uint32_t*
 
         if (timer_ms() >= until) {
             return NET_TIMEOUT;
+        }
+        if (net_is_stopped()) {
+            return NET_STOPPED;
         }
         timer_rest();
     }

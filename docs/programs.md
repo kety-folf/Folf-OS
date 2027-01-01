@@ -31,6 +31,13 @@ the keyboard, files, time and memory. The usual C library (`stdio.h` and so on)
 isn't available. For games there is also
 [game.h](../programs/lib/game.h), see [games.md](games.md).
 
+Programs that use their whole window, or get something from the web, also need
+[app.h](../programs/lib/app.h). The [browser](browser.md) shows how. A bigger
+program can have more files, in a folder with its name next to it.
+
+Any program can read from the web without asking. So a bad program could also send
+away what it can read. Only run programs that you trust.
+
 | Example | Shows |
 |---|---|
 | `hello` | Arguments and colors |
@@ -53,10 +60,13 @@ freed, and files it hadn't finished writing are thrown away.
 | `kernel/elf.c` | Checks and reads program files |
 | `kernel/system_calls.c` | Does what programs ask for |
 | `kernel/open_files.c` | Files that a program has open |
+| `kernel/app_screen.c` | Whole windows of text, and all keys |
+| `kernel/web_call.c` | Gets something from the web for a program |
 | `X86_64/user_memory.c` | A program's memory |
 | `X86_64/enter_user.asm` | Switches to user mode and back |
 
-To add a system call, add it to `system_calls.c`, `folf.h` and `folf.c`. Don't
+To add a system call, add it to `system_calls.c`, and to `folf.h` and
+`folf.c` (or `game` or `app`). Don't
 change the numbers of existing ones, or older programs will stop working.
 
 ## Limits

@@ -22,6 +22,7 @@ enum NetResult {
     NET_SEND_FAILED,
     NET_REFUSED,
     NET_CLOSED,
+    NET_STOPPED,
     NET_NOT_SECURE,
 };
 
@@ -68,6 +69,11 @@ enum NetResult udp_send(uint32_t address, const uint8_t* data, uint32_t length);
 
 // Wait for a packet until a time from timer_ms().
 enum NetResult udp_receive(uint64_t until, uint8_t data[UDP_MAX_DATA], uint32_t* length);
+
+// Until this is called with NULL, waiting ends with NET_STOPPED once should_stop
+// returns true. Call net_is_stopped() in every loop that waits for long.
+void net_set_stop(bool (*should_stop)());
+bool net_is_stopped();
 
 // A number that is hard for others on the network to guess.
 uint32_t net_random();

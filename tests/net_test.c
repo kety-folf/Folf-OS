@@ -496,6 +496,8 @@ static void test_download() {
     web_reset(100); web.is_on = false; uint64_t start = now; CHECK(says(get("example.com"), "no answer") && now - start < 20000);
     web_reset(100); web.silent = true; start = now; CHECK(says(get("example.com"), "no answer") && now - start < 20000);
     web_reset(100); web.silent = true; stop_at = now + 2000; CHECK(says(get("example.com"), "stopped") && now - stop_at < 300 && web.got_reset);
+    web_reset(100); web.is_on = false; stop_at = now + 500; CHECK(says(get("example.com"), "stopped") && now - stop_at < 300);
+    web_reset(100); CHECK(!get("example.com")); // and that is over now
     web_reset(300000); web.reset_halfway = true; CHECK(says(get("example.com"), "lost"));
     web_reset(300000); is_full = true; CHECK(says(get("example.com"), "full") && web.got_reset);
     web_reset(3000); strcpy(web.head, "HTTP/1.1 200 OK\r\nContent-Length: 3001\r\n\r\n"); CHECK(says(get("example.com"), "halfway"));
@@ -514,7 +516,15 @@ static void test_download() {
     web_reset(500); web.forward = "/new?x"; CHECK(!get("example.com/old") && is_right() && !strncmp(web.request, "GET /new?x HTTP", 15));
     web_reset(500); web.forward = "http://www.other.org/z"; CHECK(!get("example.com/old") && is_right() && strstr(web.request, "Host: www.other.org\r\n"));
     web_reset(500); web.forward = "https://example.com/"; CHECK(says(get("example.com"), "no answer") && got_size == 0); // only the port for HTTP answers
-    web_reset(500); web.forward = "//evil/"; CHECK(get("example.com") != NULL);
+    web_reset(500); web.forward = "//www.other.org/z"; CHECK(!get("example.com/old") && is_right() && strstr(web.request, "Host: www.other.org\r\n"));
+    web_reset(500); web.forward = "///z"; CHECK(get("example.com") != NULL);
+
+    // where it came from in the end, and what it is
+    char address[1400];
+    web_reset(500); web.forward = "http://www.other.org/z?a"; CHECK(!get("example.com/old")); http_last_address(address, sizeof(address)); CHECK(!strcmp(address, "http://www.other.org/z?a"));
+    web_reset(3); strcpy(web.head, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=x\r\n\r\n"); CHECK(!get("example.com") && !strcmp(http_last_type(), "text/html; charset=x"));
+    memset(big, 't', 500); memcpy(big, "HTTP/1.1 200 OK\r\nContent-Type: ", 31); strcpy(big + 300, "\r\n\r\n");
+    web_reset(3); strcpy(web.head, big); CHECK(!get("example.com") && strlen(http_last_type()) == 99);
     web_reset(0); strcpy(web.head, "HTTP/1.1 302 Loop\r\nLocation: /\r\n\r\n"); CHECK(says(get("example.com"), "somewhere else") && web.connections == 6);
 }
 

@@ -90,6 +90,22 @@ static int get_game_key(uint8_t key, bool was_extended) {
     }
 }
 
+// Keys that type nothing, for programs that want them
+static int get_extended_key(uint8_t key) {
+    switch (key) {
+        case 0x49: return KEY_PAGE_UP;
+        case 0x51: return KEY_PAGE_DOWN;
+        case 0x47: return KEY_HOME;
+        case 0x4F: return KEY_END;
+        case 0x53: return KEY_DELETE;
+        default: return get_game_key(key, true);
+    }
+}
+
+static bool is_all_wanted() {
+    return console_focused() != NULL && console_focused()->foreground->wants_all_keys;
+}
+
 static void handle_game_key(int key, bool pressed) {
     struct Console* console = console_focused();
 
@@ -175,6 +191,10 @@ static void handle_scancode(uint8_t scancode) {
     // Arrows, Delete, etc. share numbers with other keys. The only extended
     // keys that type something are Enter and / on the number pad.
     if (was_extended && key != KEY_ENTER && key != KEY_SLASH) {
+        // keyboards also send a shift that nobody pressed, which is not one of these
+        if (pressed && is_all_wanted() && get_extended_key(key) >= KEY_UP) {
+            add_typed(get_extended_key(key));
+        }
         return;
     }
 
@@ -217,6 +237,11 @@ static void handle_scancode(uint8_t scancode) {
         } else if (key == KEY_Z) {
             console->is_background_wanted = true;
         }
+        return;
+    }
+
+    if (key == KEY_TAB && (left_shift || right_shift) && is_all_wanted()) {
+        add_typed((char) KEY_BACK_TAB);
         return;
     }
 

@@ -1,3 +1,4 @@
+#include "app_screen.h"
 #include "cpu_state.h"
 #include "game.h"
 #include "input.h"
@@ -9,9 +10,10 @@
 #include "tasks.h"
 #include "timer.h"
 #include "user_memory.h"
+#include "web_call.h"
 
 // What programs can ask the kernel to do. These numbers must match
-// programs/lib/folf.c and game.c, and must never change once programs use them.
+// programs/lib/folf.c, game.c and app.c, and must never change once programs use them.
 enum SystemCall {
     CALL_EXIT = 0,
     CALL_PRINT = 1,
@@ -33,6 +35,10 @@ enum SystemCall {
     CALL_NEXT_KEY = 17,
     CALL_IS_KEY_DOWN = 18,
     CALL_BEEP = 19,
+    CALL_SCREEN_SIZE = 20,
+    CALL_SCREEN_SHOW = 21,
+    CALL_ANY_KEY = 22,
+    CALL_WEB_GET = 23,
 };
 
 // Let others run after this much work
@@ -172,6 +178,14 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return game_is_key_down(a);
         case CALL_BEEP:
             return game_beep(a, b);
+        case CALL_SCREEN_SIZE:
+            return app_screen_size();
+        case CALL_SCREEN_SHOW:
+            return app_screen_show(a, b, c);
+        case CALL_ANY_KEY:
+            return app_screen_read_key();
+        case CALL_WEB_GET:
+            return web_call_get(a, b, c);
         default:
             return PROBLEM_BAD_CALL;
     }

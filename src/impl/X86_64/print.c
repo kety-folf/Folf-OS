@@ -41,6 +41,14 @@ void print_show_cursor() {
     update_cursor(console_main());
 }
 
+void print_move_cursor(int column, int row) {
+    struct Console* console = console_current();
+
+    console->column = column;
+    console->row = row;
+    update_cursor(console);
+}
+
 void print_clear() {
     struct Console* console = console_current();
 
