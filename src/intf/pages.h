@@ -20,6 +20,7 @@ bool pages_grow(uint64_t end);
 
 // Get some pages in a row, or NULL if there aren't enough. They are not cleared.
 void* pages_alloc(uint64_t count);
+void* pages_alloc_low(uint64_t count); // below 4 GB, for devices that can't reach more
 void pages_free(void* start, uint64_t count);
 
 uint64_t pages_total();

@@ -289,7 +289,7 @@ static void check_file(const char* path, uint32_t size, uint32_t seed) {
     if (size == 0) return;
     uint8_t* whole = malloc(num_sectors * 512);
     for (int turn = 0; turn < 3; turn++) {
-        struct FatChain chain = { .volume = &volume, .first_cluster = entry.cluster };
+        struct FatChain chain = fat_chain_start(&volume, &entry);
         device.read_many = turn == 2 ? NULL : disk_read_many;
         for (uint32_t i = 0; i < num_sectors;) {
             uint32_t count = turn == 0 ? num_sectors : 1 + rand() % (num_sectors - i);

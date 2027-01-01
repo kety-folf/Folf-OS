@@ -5,7 +5,7 @@
 #include "tasks.h"
 #include "timer.h"
 #include "usb_drivers.h"
-#include "xhci.h"
+#include "usb_controller.h"
 
 #include <stddef.h>
 
@@ -85,10 +85,10 @@ const struct UsbDevice* usb_next(int* position) {
 }
 
 void usb_tick() {
-    if (xhci_try_lock()) {
-        xhci_poll();
+    if (controller_try_lock()) {
+        controller_poll();
         usb_input_tick();
-        xhci_unlock();
+        controller_unlock();
     }
 }
 
@@ -99,7 +99,7 @@ static uint16_t get16(const uint8_t* data) {
 }
 
 static int get_descriptor(struct UsbDevice* device, uint8_t type, uint16_t what, uint16_t length) {
-    return xhci_control(device, (struct UsbRequest) { .type = USB_IN | type, .request = GET_DESCRIPTOR, .value = what << 8, .length = length });
+    return controller_control(device, (struct UsbRequest) { .type = USB_IN | type, .request = GET_DESCRIPTOR, .value = what << 8, .length = length });
 }
 
 // Get the next part of a list, and make sure that it is complete. NULL at the end.
@@ -148,7 +148,7 @@ static void start_driver(struct UsbDevice* device, const struct UsbInterface* in
 
 // The name is in 2 bytes for each letter.
 static void read_name(struct UsbDevice* device, uint8_t number) {
-    int length = number == 0 ? 0 : xhci_control(device, (struct UsbRequest) {
+    int length = number == 0 ? 0 : controller_control(device, (struct UsbRequest) {
         .type = USB_IN | TO_DEVICE, .request = GET_DESCRIPTOR, .value = ABOUT_TEXT << 8 | number, .index = ENGLISH, .length = 255,
     });
 
@@ -176,7 +176,7 @@ static bool start_parts(struct UsbDevice* device) {
     }
     memcpy(data, device->buffer, length);
 
-    bool is_ready = xhci_control(device, (struct UsbRequest) { .type = TO_DEVICE, .request = SET_CONFIGURATION, .value = data[5] }) >= 0;
+    bool is_ready = controller_control(device, (struct UsbRequest) { .type = TO_DEVICE, .request = SET_CONFIGURATION, .value = data[5] }) >= 0;
     while (is_ready && (part = next_part(data, length, &position)) != NULL) {
         if (part[1] != ABOUT_INTERFACE || part[0] < 9 || part[3] != 0) {
             continue; // the last one: there can be other ways to use it, but the first is fine
@@ -207,7 +207,7 @@ static void remove_device(struct UsbDevice* device) {
 
     usb_input_remove(device);
     usb_disk_remove(device);
-    xhci_remove(device);
+    controller_remove(device);
     for (int i = 0; i < MOST_DEVICES; i++) {
         if (devices[i] == device) {
             devices[i] = NULL;
@@ -246,7 +246,7 @@ static bool introduce(struct UsbDevice* device) {
         return false;
     }
     uint16_t size = device->speed >= USB_SUPER_SPEED ? 512 : device->buffer[7];
-    return (size == 8 || size == 16 || size == 32 || size == 64 || size == 512) && xhci_set_control_size(device, size)
+    return (size == 8 || size == 16 || size == 32 || size == 64 || size == 512) && controller_set_control_size(device, size)
         && get_descriptor(device, TO_DEVICE, ABOUT_DEVICE, DEVICE_SIZE) == DEVICE_SIZE;
 }
 
@@ -271,7 +271,7 @@ static bool add_device(struct UsbController* controller, struct UsbDevice* hub, 
     device->depth = hub != NULL ? hub->depth + 1 : 0;
     device->route = hub != NULL ? hub->route | (uint32_t) number << (4 * hub->depth) : 0;
     find_translator(device);
-    if (!xhci_add(device)) {
+    if (!controller_add(device)) {
         memory_free(device);
         return false;
     }
@@ -293,11 +293,11 @@ static bool add_device(struct UsbController* controller, struct UsbDevice* hub, 
 // ---- Hubs ----
 
 static int set_hub_port(struct UsbDevice* hub, uint8_t request, uint16_t feature, uint8_t port) {
-    return xhci_control(hub, (struct UsbRequest) { .type = TO_HUB_PORT, .request = request, .value = feature, .index = port });
+    return controller_control(hub, (struct UsbRequest) { .type = TO_HUB_PORT, .request = request, .value = feature, .index = port });
 }
 
 static bool read_hub_port(struct UsbDevice* hub, uint8_t port, uint16_t* state, uint16_t* changes) {
-    if (xhci_control(hub, (struct UsbRequest) { .type = USB_IN | TO_HUB_PORT, .request = GET_STATUS, .index = port, .length = 4 }) != 4) {
+    if (controller_control(hub, (struct UsbRequest) { .type = USB_IN | TO_HUB_PORT, .request = GET_STATUS, .index = port, .length = 4 }) != 4) {
         return false;
     }
     *state = get16(hub->buffer);
@@ -320,11 +320,11 @@ static bool start_hub(struct UsbDevice* hub) {
     uint8_t think_time = hub->buffer[3] >> 5 & 3;
     uint32_t power_time = hub->buffer[5] * 2;
 
-    if (!xhci_set_hub(hub, num_ports, think_time)) {
+    if (!controller_set_hub(hub, num_ports, think_time)) {
         return false;
     }
     if (is_usb_3) {
-        xhci_control(hub, (struct UsbRequest) { .type = TO_HUB, .request = SET_DEPTH, .value = hub->depth });
+        controller_control(hub, (struct UsbRequest) { .type = TO_HUB, .request = SET_DEPTH, .value = hub->depth });
     }
     for (uint8_t port = 1; port <= num_ports; port++) {
         set_hub_port(hub, SET_FEATURE, HUB_POWER, port);
@@ -362,7 +362,7 @@ static bool is_connected(struct UsbController* controller, struct UsbDevice* hub
     uint16_t changes;
 
     if (hub == NULL) {
-        return xhci_is_connected(controller, number);
+        return controller_is_connected(controller, number);
     }
     return read_hub_port(hub, number, &state, &changes) && (state & HUB_CONNECTED);
 }
@@ -383,7 +383,7 @@ static bool look_at_port(struct UsbController* controller, struct UsbDevice* hub
         if (!is_connected(controller, hub, number)) {
             return false;
         }
-        if ((hub == NULL ? xhci_reset_port(controller, number, i > 0, &speed) : reset_hub_port(hub, number, &speed))
+        if ((hub == NULL ? controller_reset_port(controller, number, i > 0, &speed) : reset_hub_port(hub, number, &speed))
             && add_device(controller, hub, number, port, speed)) {
             break;
         }
@@ -412,12 +412,12 @@ static bool look(int num_controllers) {
     bool has_new = false;
 
     for (int i = 0; i < num_controllers; i++) {
-        struct UsbController* controller = xhci_get(i);
+        struct UsbController* controller = controller_get(i);
 
-        for (int port = 1; port <= xhci_num_ports(controller); port++) {
-            bool is_changed = xhci_take_change(controller, port);
+        for (int port = 1; port <= controller_num_ports(controller); port++) {
+            bool is_changed = controller_take_change(controller, port);
 
-            has_new |= look_at_port(controller, NULL, port, xhci_port(controller, port), is_changed, xhci_is_connected(controller, port));
+            has_new |= look_at_port(controller, NULL, port, controller_port(controller, port), is_changed, controller_is_connected(controller, port));
         }
     }
     for (int i = 0; i < MOST_DEVICES; i++) {
@@ -439,7 +439,7 @@ static void run_in_background() {
 }
 
 void usb_start() {
-    num_controllers = xhci_start();
+    num_controllers = controller_start();
     if (num_controllers == 0) {
         return;
     }

@@ -6,7 +6,7 @@
 // Finds what is plugged in, and starts the right driver: usb_input.c for keyboards and
 // mice, usb_disk.c for flash drives. Hubs are in usb.c itself.
 
-enum UsbSpeed { // the numbers are those of xHCI
+enum UsbSpeed { // the numbers are those of xhci.c
     USB_FULL_SPEED = 1,
     USB_LOW_SPEED = 2,
     USB_HIGH_SPEED = 3,
@@ -23,7 +23,7 @@ enum UsbSpeed { // the numbers are those of xHCI
 #define USB_DRIVER_BUFFER 2048
 #define USB_PIPE_BUFFER 64 // for each pipe, from there on
 
-struct UsbController; // see xhci.c
+struct UsbController; // see usb_controller.h
 
 // One direction of data to or from a device
 struct UsbPipe {
@@ -35,12 +35,15 @@ struct UsbPipe {
     // our list of what to do
     volatile uint32_t* ring;
     uint32_t next;
-    uint32_t round;
+    uint32_t round; // only xhci.c
+    uint32_t first; // only ehci.c, as the other two
+    uint8_t type;
+    uint8_t phase;
 
     // the last transfer
-    uint64_t last; // its last part
+    uint64_t last; // its last part. Only xhci.c
     volatile bool is_waiting;
-    volatile uint8_t result;
+    volatile int problem; // or 0
     volatile uint32_t left; // bytes that were not used
 };
 
@@ -60,8 +63,8 @@ struct UsbDevice {
     uint8_t translator; // the slot of the hub that talks to slow devices, or 0
     uint8_t translator_port;
 
-    uint8_t slot;
-    void* given; // for the controller, 1 page each
+    uint8_t slot; // how the controller calls it
+    void* given; // for xhci.c, 1 page each
     void* used;
     uint8_t* buffer;
     struct UsbPipe pipes[USB_PIPES];

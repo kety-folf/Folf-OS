@@ -56,7 +56,7 @@ const char* problem_text(int64_t problem) {
     if (problem <= PROBLEM_NET && problem >= PROBLEM_NET - NET_WAITING) {
         return net_error(PROBLEM_NET - problem);
     }
-    return problem <= 0 && problem >= -FAT_NOT_ALLOWED ? fat_error(-problem) : "unknown problem";
+    return problem <= 0 && problem >= -FAT_TOO_BIG ? fat_error(-problem) : "unknown problem";
 }
 
 int64_t problem_from_stream(int64_t result) {
@@ -290,7 +290,7 @@ bool open_files_is_read(const struct Location* location, const struct FatEntry* 
 
         for (int j = 0; files != NULL && j < MAX_FILES; j++) {
             if (files[j].is_open && !files[j].is_new && files[j].pipe == NULL && files[j].location.drive == location->drive
-                && files[j].entry.folder == entry->folder && files[j].entry.last_index == entry->last_index) {
+                && fat_is_same(&files[j].entry, entry)) {
                 return true;
             }
         }

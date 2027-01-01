@@ -21,15 +21,11 @@ struct SharedFile {
 
 static struct SharedFile* first = NULL;
 
-static bool is_same(const struct FatEntry* a, const struct FatEntry* b) {
-    return a->folder == b->folder && a->last_index == b->last_index;
-}
-
 static struct SharedFile* find(const struct Drive* drive, const struct FatEntry* entry) {
     struct SharedFile* file = first;
 
     // the place of a removed name may belong to another file by now
-    while (file != NULL && (file->is_removed || file->drive != drive || !is_same(&file->entry, entry))) {
+    while (file != NULL && (file->is_removed || file->drive != drive || !fat_is_same(&file->entry, entry))) {
         file = file->next;
     }
 
@@ -48,6 +44,9 @@ struct SharedFile* shared_file_open(const struct Location* location, enum FatRes
     if (*result == FAT_OK && entry.is_folder) {
         *result = FAT_IS_A_FOLDER;
     }
+    if (*result == FAT_OK && entry.size > UINT32_MAX) {
+        *result = FAT_TOO_BIG;
+    }
     if (*result != FAT_OK) {
         return NULL;
     }
@@ -62,8 +61,7 @@ struct SharedFile* shared_file_open(const struct Location* location, enum FatRes
         file->users = 1;
         file->drive = location->drive;
         file->entry = entry;
-        file->chain.volume = volume;
-        file->chain.first_cluster = entry.cluster;
+        file->chain = fat_chain_start(volume, &entry);
         file->size = entry.size;
         file->next = first;
         first = file;
@@ -90,6 +88,7 @@ enum FatResult shared_file_save(struct SharedFile* file) {
 
     if (result == FAT_OK && !file->is_removed
         && (file->is_date_changed || file->size != file->entry.size || file->chain.first_cluster != file->entry.cluster)) {
+        file->entry.written = file->chain.written;
         result = fat_save_file(&file->drive->volume, &file->entry, file->chain.first_cluster, file->size);
         file->is_date_changed = result != FAT_OK;
     }
@@ -201,7 +200,7 @@ enum FatResult shared_file_read(struct SharedFile* file, uint32_t position, uint
 enum FatResult shared_file_write(struct SharedFile* file, uint32_t position, const uint8_t* data, uint32_t size, uint32_t* done) {
     *done = 0;
     if (size > UINT32_MAX - position) {
-        return FAT_FULL; // FAT files stop at 4 GB
+        return FAT_TOO_BIG; // FAT files stop at 4 GB
     }
 
     while (*done < size) {
@@ -243,6 +242,7 @@ enum FatResult shared_file_cut(struct SharedFile* file, uint32_t size) {
     // First the size on the disk, then free the rest: the other way around, a
     // power cut could leave a file with clusters that are free.
     if (!file->is_removed) {
+        file->entry.written = file->chain.written;
         result = fat_save_file(&file->drive->volume, &file->entry, size == 0 ? 0 : file->chain.first_cluster, size);
         if (result != FAT_OK) {
             return result;
@@ -322,7 +322,7 @@ enum FatResult shared_files_rename(struct Drive* drive, struct FatEntry* entry, 
     if (old != NULL) {
         old->is_removed = true;
     } else if (replaced != NULL) {
-        struct FatChain chain = { .volume = &drive->volume, .first_cluster = replaced->cluster };
+        struct FatChain chain = fat_chain_start(&drive->volume, replaced);
         result = fat_chain_cut(&chain, 0);
     }
     if (file != NULL) {

@@ -1,6 +1,7 @@
 // Tests for USB devices: hubs, keyboards, mice and flash drives, also when they are pulled
 // out at the worst moment. The controller and the devices are only pretended. Runs on the
 // build machine: make test
+// With -DUSB_2, the driver for USB 2 (ehci.c) is real, and only its controller is pretended.
 #include "../src/impl/kernel/usb.c"
 #include "ahci.h"
 #include "ata.h"
@@ -51,17 +52,27 @@ struct Fake {
     bool is_refused;
     int sense;
     uint8_t lights;
+
+    // only with USB_2
+    uint8_t address;
+    bool toggles[32];
+    uint8_t old[USB_CONTROL_SIZE];
 };
 
+#ifdef USB_2
+static struct {
+#else
 struct UsbController {
     struct UsbPort ports[5];
+#endif
     struct Fake* plugged[5];
     bool changes[5];
-};
-
-static struct UsbController computer;
+} computer;
+static struct Fake hubs_between[5]; // slow devices need one with USB 2
 static uint64_t now = 0;
+#ifndef USB_2
 static int num_open = 0; // devices that the controller knows
+#endif
 static int problems = 0; // one in so many transfers of a drive goes wrong
 static struct Fake* pulled_later = NULL;
 static int pull_after = 0;
@@ -76,28 +87,45 @@ static struct Fake* find_fake(const struct UsbDevice* device) {
 
 static void pull_out(struct Fake* fake) {
     for (int i = 1; i <= 4; i++) {
+        if (hubs_between[i].ports[0] == fake) { hubs_between[i].ports[0] = NULL; pull_out(&hubs_between[i]); return; }
+    }
+    for (int i = 1; i <= 4; i++) {
         if (computer.plugged[i] == fake) { computer.plugged[i] = NULL; computer.changes[i] = true; }
         for (int j = 0; j < 8 && computer.plugged[i] != NULL; j++) {
             if (computer.plugged[i]->ports[j] == fake) { computer.plugged[i]->ports[j] = NULL; computer.plugged[i]->changes[j] = true; }
         }
     }
+    timer_ms(); // the controller notices
 }
 
-static void plug_in(int port, struct Fake* fake) { computer.plugged[port] = fake; computer.changes[port] = true; fake->is_ready = false; fake->has_envelope = false; }
+static void plug_in(int port, struct Fake* fake) {
+#ifdef USB_2
+    if (fake->speed > USB_HIGH_SPEED) fake->speed = USB_HIGH_SPEED;
+    if (fake->speed < USB_HIGH_SPEED) {
+        hubs_between[port] = (struct Fake) { .kind = FAKE_HUB, .speed = USB_HIGH_SPEED, .ports = { fake } };
+        fake->is_ready = false; fake->has_envelope = false;
+        fake = &hubs_between[port];
+    }
+#endif
+    computer.plugged[port] = fake; computer.changes[port] = true; fake->is_ready = false; fake->has_envelope = false;
+    timer_ms();
+}
 
 // every use of a device can be the one where it disappears
-static struct Fake* use(const struct UsbDevice* device) {
+static void maybe_pull_out() {
     if (pulled_later != NULL && pull_after-- == 0) { pull_out(pulled_later); pulled_later = NULL; }
-    return find_fake(device);
 }
 
-int xhci_start() { return 1; }
-struct UsbController* xhci_get(int number) { CHECK(number == 0); return &computer; }
-int xhci_num_ports(const struct UsbController* controller) { (void) controller; return 4; }
-struct UsbPort* xhci_port(struct UsbController* controller, int port) { return &controller->ports[port]; }
-bool xhci_is_connected(struct UsbController* controller, int port) { return controller->plugged[port] != NULL; }
-bool xhci_take_change(struct UsbController* controller, int port) { bool is = controller->changes[port]; controller->changes[port] = false; return is; }
-bool xhci_reset_port(struct UsbController* controller, int port, bool is_retry, enum UsbSpeed* speed) {
+#ifndef USB_2
+static struct Fake* use(const struct UsbDevice* device) { maybe_pull_out(); return find_fake(device); }
+
+int controller_start() { return 1; }
+struct UsbController* controller_get(int number) { CHECK(number == 0); return &computer; }
+int controller_num_ports(const struct UsbController* controller) { (void) controller; return 4; }
+struct UsbPort* controller_port(struct UsbController* controller, int port) { return &controller->ports[port]; }
+bool controller_is_connected(struct UsbController* controller, int port) { return controller->plugged[port] != NULL; }
+bool controller_take_change(struct UsbController* controller, int port) { bool is = controller->changes[port]; controller->changes[port] = false; return is; }
+bool controller_reset_port(struct UsbController* controller, int port, bool is_retry, enum UsbSpeed* speed) {
     struct Fake* fake = controller->plugged[port];
     (void) is_retry;
     if (fake == NULL) return false;
@@ -106,7 +134,7 @@ bool xhci_reset_port(struct UsbController* controller, int port, bool is_retry, 
     return true;
 }
 
-bool xhci_add(struct UsbDevice* device) {
+bool controller_add(struct UsbDevice* device) {
     struct Fake* fake = use(device);
     if (fake == NULL || !fake->is_ready) return false;
     CHECK(device->speed == fake->speed);
@@ -116,10 +144,10 @@ bool xhci_add(struct UsbDevice* device) {
     device->pipes[0].number = 1;
     return true;
 }
-void xhci_remove(struct UsbDevice* device) { free(device->buffer); num_open--; }
-bool xhci_set_control_size(struct UsbDevice* device, uint16_t size) { CHECK(size == (device->speed >= USB_SUPER_SPEED ? 512 : 64)); return true; }
-bool xhci_set_hub(struct UsbDevice* device, uint8_t num_ports, uint8_t think_time) { (void) device; (void) think_time; CHECK(num_ports == 4); return true; }
-struct UsbPipe* xhci_open(struct UsbDevice* device, const struct UsbEndpoint* endpoint) {
+void controller_remove(struct UsbDevice* device) { free(device->buffer); num_open--; }
+bool controller_set_control_size(struct UsbDevice* device, uint16_t size) { CHECK(size == (device->speed >= USB_SUPER_SPEED ? 512 : 64)); return true; }
+bool controller_set_hub(struct UsbDevice* device, uint8_t num_ports, uint8_t think_time) { (void) device; (void) think_time; CHECK(num_ports == 4); return true; }
+struct UsbPipe* controller_open(struct UsbDevice* device, const struct UsbEndpoint* endpoint) {
     for (int i = 1; i < USB_PIPES; i++) {
         if (device->pipes[i].number == 0) {
             device->pipes[i] = (struct UsbPipe) { .device = device, .number = (endpoint->address & 15) * 2 + (endpoint->address >> 7), .address = endpoint->address, .packet_size = endpoint->packet_size };
@@ -129,9 +157,11 @@ struct UsbPipe* xhci_open(struct UsbDevice* device, const struct UsbEndpoint* en
     return NULL;
 }
 
-static int give(struct UsbDevice* device, const void* data, int length, int wanted) {
+#endif
+
+static int give(uint8_t* buffer, const void* data, int length, int wanted) {
     length = length < wanted ? length : wanted;
-    memcpy(device->buffer, data, length);
+    memcpy(buffer, data, length);
     return length;
 }
 
@@ -150,12 +180,14 @@ static int describe(const struct Fake* fake, uint8_t* to) {
         memcpy(at, input, sizeof(input)); at[7] = fake->kind == FAKE_MOUSE ? 2 : 1; at += sizeof(input);
         if (fake->kind == FAKE_BOTH) { memcpy(at, input, sizeof(input)); at[2] = 1; at[7] = 2; at[20] = 0x82; at += sizeof(input); }
     }
+    for (uint8_t* part = to; part < at; part += part[0]) {
+        if (part[1] == 5 && (part[3] & 3) == 2 && fake->speed < USB_SUPER_SPEED) part[5] = 2; // 512 bytes
+    }
     to[2] = at - to;
     return at - to;
 }
 
-int xhci_control(struct UsbDevice* device, struct UsbRequest request) {
-    struct Fake* fake = use(device);
+static int fake_control(struct Fake* fake, struct UsbRequest request, uint8_t* buffer) {
     uint8_t text[2048] = { 0 };
 
     CHECK(request.length <= USB_CONTROL_SIZE);
@@ -163,29 +195,30 @@ int xhci_control(struct UsbDevice* device, struct UsbRequest request) {
     if (fake->kind == FAKE_RANDOM) {
         for (size_t i = 0; i < sizeof(text); i++) text[i] = rand() % 3 ? rand() % 12 : rand();
         if (request.value == 0x0100) text[7] = 64;
-        return rand() % 9 == 0 ? USB_STALLED : give(device, text, rand() % 3 ? request.length : rand() % 64, request.length);
+        if (request.type == 0xA3 && request.length == 4) text[0] = text[2] = 0; // nothing behind it
+        return rand() % 9 == 0 ? USB_STALLED : give(buffer, text, rand() % 3 ? request.length : rand() % 64, request.length);
     }
     switch (request.type << 8 | request.request) {
         case 0x8006:
-            if (request.value >> 8 == 1) return give(device, (uint8_t[]) { 18, 1, 0, 2, 0, 0, 0, fake->speed >= 4 ? 9 : 64, 1, 2, 3, 4, 0, 1, 1, 2, 3, 1 }, 18, request.length);
-            if (request.value >> 8 == 3) return give(device, (uint8_t[]) { 10, 3, 'F', 0, 'o', 0, 'x', 0, 0xE9, 2 }, 10, request.length);
-            return give(device, text, describe(fake, text), request.length);
+            if (request.value >> 8 == 1) return give(buffer, (uint8_t[]) { 18, 1, 0, 2, 0, 0, 0, fake->speed >= 4 ? 9 : 64, 1, 2, 3, 4, 0, 1, 1, 2, 3, 1 }, 18, request.length);
+            if (request.value >> 8 == 3) return give(buffer, (uint8_t[]) { 10, 3, 'F', 0, 'o', 0, 'x', 0, 0xE9, 2 }, 10, request.length);
+            return give(buffer, text, describe(fake, text), request.length);
         case 0x0009: CHECK(request.value == 1); return 0;
         case 0x210B: case 0x210A: return fake->kind == FAKE_MOUSE && request.request == 10 ? USB_STALLED : 0; // not every device knows this
-        case 0x2109: fake->lights = device->buffer[0]; return 1;
+        case 0x2109: fake->lights = buffer[0]; return 1;
         case 0x0201: return 0;
-        case 0xA1FE: return rand() % 2 ? USB_STALLED : give(device, "", 1, 1);
+        case 0xA1FE: return rand() % 2 ? USB_STALLED : give(buffer, "", 1, 1);
         case 0x21FF: fake->has_envelope = false; return 0;
-        case 0xA006: return give(device, (uint8_t[]) { 9, 0x29, 4, 0x20, 0, 10, 0, 0, 0 }, 9, request.length);
+        case 0xA006: return give(buffer, (uint8_t[]) { 9, 0x29, 4, 0x20, 0, 10, 0, 0, 0 }, 9, request.length);
         case 0x200C: return 0;
         case 0xA300: {
             int port = request.index - 1;
             CHECK(port >= 0 && port < 4);
             struct Fake* other = fake->ports[port];
             uint16_t state[2] = { other == NULL ? 0 : 1 | (other->is_ready ? 2 : 0) | (other->speed == USB_LOW_SPEED ? 1 << 9 : other->speed == USB_HIGH_SPEED ? 1 << 10 : 0), fake->changes[port] };
-            return give(device, state, 4, request.length);
+            return give(buffer, state, 4, request.length);
         }
-        case 0x2303: if (request.value == 4 && fake->ports[request.index - 1] != NULL) fake->ports[request.index - 1]->is_ready = true; return 0;
+        case 0x2303: if (request.value == 4 && fake->ports[request.index - 1] != NULL) { fake->ports[request.index - 1]->is_ready = true; fake->ports[request.index - 1]->address = 0; } return 0;
         case 0x2301: if (request.value == 16) fake->changes[request.index - 1] = false; return 0;
     }
     printf("request %02x %02x\n", request.type, request.request);
@@ -194,17 +227,15 @@ int xhci_control(struct UsbDevice* device, struct UsbRequest request) {
 }
 
 // A flash drive
-int xhci_transfer(struct UsbPipe* pipe, void* data, uint32_t length, uint32_t most_ms) {
-    struct Fake* fake = use(pipe->device);
+static int fake_transfer(struct Fake* fake, uint8_t address, void* data, uint32_t length) {
     uint8_t* command;
 
-    CHECK(most_ms > 0);
     CHECK((uint64_t) data / 65536 == ((uint64_t) data + length - 1) / 65536);
     if (fake == NULL) return USB_FAILED;
     if (fake->kind == FAKE_RANDOM) { for (uint32_t i = 0; i < length; i++) ((uint8_t*) data)[i] = rand(); return rand() % 4 ? (int) length : USB_FAILED; }
     if (problems > 0 && rand() % problems == 0) { fake->has_envelope = false; return rand() % 2 ? USB_FAILED : USB_STALLED; }
     if (!fake->has_envelope) {
-        if (length != 31 || (pipe->address & 0x80)) return USB_STALLED;
+        if (length != 31 || (address & 0x80)) return USB_STALLED;
         memcpy(fake->envelope, data, 31);
         CHECK(memcmp(data, "USBC", 4) == 0 && fake->envelope[13] == 0 && fake->envelope[14] <= 16);
         fake->has_envelope = true;
@@ -220,7 +251,7 @@ int xhci_transfer(struct UsbPipe* pipe, void* data, uint32_t length, uint32_t mo
     uint32_t wanted = *(Loose32*) (fake->envelope + 8);
     if (wanted > 0 && fake->envelope[12] != 0xFF) {
         uint8_t is_in = fake->envelope[12];
-        CHECK(length == wanted && (pipe->address & 0x80) == is_in);
+        CHECK(length == wanted && (address & 0x80) == is_in);
         fake->envelope[12] = 0xFF; // only the receipt is left
         if (fake->is_refused) return USB_STALLED;
         uint32_t sector = command[2] << 24 | command[3] << 16 | command[4] << 8 | command[5];
@@ -233,7 +264,7 @@ int xhci_transfer(struct UsbPipe* pipe, void* data, uint32_t length, uint32_t mo
         }
         CHECK(!"a known command");
     }
-    CHECK(length == 13 && (pipe->address & 0x80));
+    CHECK(length == 13 && (address & 0x80));
     memcpy(data, "USBS", 4);
     memcpy((uint8_t*) data + 4, fake->envelope + 4, 4);
     *(Loose32*) ((uint8_t*) data + 8) = fake->is_refused ? wanted : 0;
@@ -242,14 +273,18 @@ int xhci_transfer(struct UsbPipe* pipe, void* data, uint32_t length, uint32_t mo
     return 13;
 }
 
-bool xhci_clean(struct UsbPipe* pipe) { return find_fake(pipe->device) != NULL; }
-static uint8_t* listening[32]; // by slot and pipe
-void xhci_listen(struct UsbPipe* pipe, void* data, uint32_t length) { CHECK(length >= 3 && !pipe->is_waiting); pipe->is_waiting = true; listening[pipe->number] = data; }
-bool xhci_is_heard(const struct UsbPipe* pipe) {
+#ifdef USB_2
+#include "usb_2_test.h"
+#else
+int controller_control(struct UsbDevice* device, struct UsbRequest request) { return fake_control(use(device), request, device->buffer); }
+int controller_transfer(struct UsbPipe* pipe, void* data, uint32_t length, uint32_t most_ms) { CHECK(most_ms > 0); return fake_transfer(use(pipe->device), pipe->address, data, length); }
+bool controller_clean(struct UsbPipe* pipe) { return find_fake(pipe->device) != NULL; }
+void controller_listen(struct UsbPipe* pipe, void* data, uint32_t length) { CHECK(length >= 3 && !pipe->is_waiting); pipe->is_waiting = true; (void) data; }
+bool controller_is_heard(const struct UsbPipe* pipe) {
     struct Fake* fake = find_fake(pipe->device);
     return fake != NULL && fake->message_length != 0 && (fake->kind != FAKE_BOTH || pipe->address == (fake->message_length == 8 ? 0x81 : 0x82));
 }
-int xhci_heard(const struct UsbPipe* pipe, uint32_t length) {
+int controller_heard(const struct UsbPipe* pipe, uint32_t length) {
     struct Fake* fake = find_fake(pipe->device);
     int result = fake->message_length;
     (void) length;
@@ -260,14 +295,15 @@ int xhci_heard(const struct UsbPipe* pipe, uint32_t length) {
     return result;
 }
 static bool is_locked = false;
-void xhci_poll() {}
-bool xhci_try_lock() { CHECK(!is_locked); is_locked = true; return true; }
-void xhci_lock() { CHECK(!is_locked); is_locked = true; }
-void xhci_unlock() { CHECK(is_locked); is_locked = false; }
+void controller_poll() {}
+bool controller_try_lock() { CHECK(!is_locked); is_locked = true; return true; }
+void controller_lock() { CHECK(!is_locked); is_locked = true; }
+void controller_unlock() { CHECK(is_locked); is_locked = false; }
+uint64_t timer_ms() { return now++; }
+#endif
 
 // ---- The rest of the kernel ----
 
-uint64_t timer_ms() { return now++; }
 bool interrupts_disable() { return false; }
 void interrupts_enable() {}
 struct Task* tasks_current() { return NULL; }
@@ -320,6 +356,9 @@ static bool was_typed(const char* text) {
 static void send(struct Fake* fake, const uint8_t* data, int length) {
     if (data != NULL) memcpy(fake->message, data, length);
     fake->message_length = length;
+#ifdef USB_2
+    for (int i = 0; i < 20; i++) timer_ms();
+#endif
     usb_tick();
 }
 #define KEYS(...) (uint8_t[8]) { __VA_ARGS__ }
@@ -353,6 +392,7 @@ static void test_input() {
     CHECK(keyboards == 1 && mice == 0 && num_open == 1 && keyboard.lights == 1);
     int position = 0;
     const struct UsbDevice* device = usb_next(&position);
+    if (device->kinds == USB_HUB) device = usb_next(&position); // the one between
     CHECK(strcmp(device->name, "Fox?") == 0 && device->kinds == USB_KEYBOARD && usb_next(&position) == NULL);
 
     send(&keyboard, KEYS(0, 0, 4), 8);
@@ -533,10 +573,28 @@ static void test_drives() {
     look_around();
 }
 
+#ifdef USB_2
+// The controller itself disappears. Nothing may hang, and no memory may be used again.
+static void test_dead() {
+    static struct Fake hub = { .kind = FAKE_HUB, .speed = USB_HIGH_SPEED }, keyboard = { .kind = FAKE_KEYBOARD, .speed = USB_LOW_SPEED };
+    struct Fake* stick = make_drive(false);
+    hub.ports[2] = &keyboard;
+    plug_in(1, &hub); plug_in(3, stick);
+    look(1); look(1);
+    CHECK(num_open == 3);
+    is_dead = true;
+    for (int i = 0; i < 3; i++) { look(1); usb_tick(); usb_input_update(); }
+    CHECK(usb_next(&(int) { 0 }) == NULL);
+}
+#endif
+
 int main() {
     srand(1);
     drives_init();
     usb_start();
+#ifdef USB_2
+    test_usb_2();
+#endif
     test_input();
     test_drives();
 
@@ -551,6 +609,9 @@ int main() {
         CHECK(num_open == 0 && drives_count() == 2 && keyboards == 0 && mice == 0);
     }
     CHECK(pieces == before);
+#ifdef USB_2
+    test_dead();
+#endif
     printf("All USB tests passed\n");
     return 0;
 }

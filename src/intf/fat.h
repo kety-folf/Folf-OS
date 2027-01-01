@@ -20,11 +20,18 @@ enum FatResult {
     FAT_DAMAGED,
     FAT_DEVICE_ERROR,
     FAT_NOT_ALLOWED, // only from permissions.c
+    FAT_TOO_BIG, // for what someone wants to do with it
 };
+
+// Where a file or folder is. The lower half is its first cluster, or 0 if it has none. On
+// exFAT, the upper half can say how many clusters are next to each other from there.
+// Otherwise it is 0, and the table on the drive says which one is next.
+typedef uint64_t FatPlace;
 
 struct FatVolume {
     struct BlockDevice* device;
     bool is_fat32;
+    bool is_exfat;
     uint32_t sectors_per_cluster;
     uint32_t num_clusters;
     uint32_t num_fats;
@@ -32,7 +39,7 @@ struct FatVolume {
     uint64_t fat_start;
     uint64_t root_start; // FAT16 only
     uint32_t root_entries; // FAT16 only
-    uint32_t root_cluster; // FAT32 only
+    uint32_t root_cluster; // not FAT16
     uint64_t data_start;
     uint64_t info_sector; // FAT32 only, 0 if there is none
     uint32_t next_free; // where to start looking for a free cluster
@@ -42,20 +49,28 @@ struct FatVolume {
     uint64_t folder_sector;
     uint8_t fat_cache[SECTOR_SIZE];
     uint8_t folder_cache[SECTOR_SIZE];
+
+    // exFAT only: which clusters are used, and the last sector of that
+    uint64_t start;
+    uint64_t bitmap_start;
+    uint64_t bitmap_sector;
+    bool is_percent_unknown;
+    uint8_t bitmap_cache[SECTOR_SIZE];
 };
 
-// A file or folder. A folder's cluster is 0 if it is the root folder.
+// A file or folder. A folder's place is 0 if it is the root folder.
 struct FatEntry {
     char name[FAT_NAME_SIZE];
-    char short_name[13];
+    char short_name[13]; // empty on exFAT
     bool is_folder;
     bool is_read_only;
-    uint32_t size;
-    uint32_t cluster;
+    uint64_t size;
+    uint64_t written; // exFAT only: what comes after this counts as zeros. For a folder, its size.
+    FatPlace cluster;
     uint32_t changed; // the date, see file_date.h
 
     // where the entry itself is stored
-    uint32_t folder;
+    FatPlace folder;
     uint32_t first_index;
     uint32_t last_index;
 };
@@ -63,11 +78,17 @@ struct FatEntry {
 // A file being read or written.
 struct FatFile {
     struct FatVolume* volume;
-    uint32_t first_cluster;
-    uint32_t cluster;
-    uint32_t position;
-    uint32_t size;
+    FatPlace first_cluster;
+    FatPlace cluster;
+    uint64_t position;
+    uint64_t size;
+    uint64_t written;
 };
+
+// Are these the same file, and is something in this folder? The places can differ when a
+// folder has grown.
+bool fat_is_same(const struct FatEntry* a, const struct FatEntry* b);
+bool fat_is_in(const struct FatEntry* folder, const struct FatEntry* entry);
 
 const char* fat_error(enum FatResult result);
 
@@ -75,7 +96,7 @@ const char* fat_error(enum FatResult result);
 void fat_use_clock(uint32_t (*get_date)());
 uint32_t fat_date_now();
 
-// Use the FAT file system that starts at a sector. False if there isn't one.
+// Use the FAT16, FAT32 or exFAT file system that starts at a sector. False if there isn't one.
 bool fat_mount(struct FatVolume* volume, struct BlockDevice* device, uint64_t start, uint64_t num_sectors);
 
 // Write an empty file system over part of a device: FAT16 up to 512 MB, FAT32
@@ -93,7 +114,7 @@ enum FatResult fat_count_free(struct FatVolume* volume, uint32_t* start, uint32_
 
 // Read a folder one entry at a time. Start with *index = 0 and stop at
 // FAT_NOT_FOUND.
-enum FatResult fat_next_entry(struct FatVolume* volume, uint32_t folder, uint32_t* index, struct FatEntry* entry);
+enum FatResult fat_next_entry(struct FatVolume* volume, FatPlace folder, uint32_t* index, struct FatEntry* entry);
 
 // Read a file up to one sector at a time. *length is 0 at the end.
 void fat_open(struct FatVolume* volume, const struct FatEntry* entry, struct FatFile* file);
@@ -129,10 +150,13 @@ enum FatResult fat_rewrite_sector(struct FatVolume* volume, const struct FatEntr
 // The clusters of a file, and the one that was used last.
 struct FatChain {
     struct FatVolume* volume;
-    uint32_t first_cluster; // 0 if there are none
-    uint32_t cluster; // 0 if none was used yet
+    FatPlace first_cluster; // 0 if there are none
+    FatPlace cluster; // 0 if none was used yet
     uint32_t number; // which one that is, from 0
+    uint64_t written; // as in FatEntry
 };
+
+struct FatChain fat_chain_start(struct FatVolume* volume, const struct FatEntry* entry);
 
 // Read or write one sector, counted from the start of the file. Before writing,
 // fat_chain_reserve must have made space for it and all sectors before it.
@@ -144,9 +168,9 @@ enum FatResult fat_chain_reserve(struct FatChain* chain, uint32_t sector);
 // Free what comes after this many sectors.
 enum FatResult fat_chain_cut(struct FatChain* chain, uint32_t num_sectors);
 
-// Change the size and first cluster that belong to a name. The date becomes the one in
-// entry.
-enum FatResult fat_save_file(struct FatVolume* volume, struct FatEntry* entry, uint32_t cluster, uint32_t size);
+// Change the size and place that belong to a name. The date and how much is written
+// become the ones in entry.
+enum FatResult fat_save_file(struct FatVolume* volume, struct FatEntry* entry, FatPlace cluster, uint64_t size);
 
 // Remove only the name. The clusters stay in use until fat_chain_cut.
 enum FatResult fat_remove_name(struct FatVolume* volume, const struct FatEntry* entry);

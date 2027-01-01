@@ -1,10 +1,7 @@
-#include "xhci.h"
-#include "interrupts.h"
 #include "pages.h"
-#include "paging.h"
-#include "pci.h"
 #include "string.h"
 #include "timer.h"
+#include "usb_controller_kinds.h"
 
 #include <stddef.h>
 
@@ -12,13 +9,10 @@
 // controller itself. It reads them by itself, and writes what happened in a list of events.
 // We look at that list, so it needs no interrupts.
 
-#define CLASS_BUS 0x0C
-#define SUBCLASS_USB 0x03
 #define INTERFACE_XHCI 0x30
 #define XHCI_SIZE 0x10000
 #define MAX_CONTROLLERS 4
 #define MAX_SLOTS 64
-#define MAX_PORTS 64
 
 // ---- Registers, in 4 bytes ----
 
@@ -110,18 +104,16 @@
 #define PIPE_IS_RUNNING 1
 
 #define TIME_COMMAND 2000 // ms
-#define TIME_CONTROL 2000
 #define TIME_RESET 1000
 
-struct UsbController {
+struct Xhci {
+    struct UsbController base; // must be first
     volatile uint32_t* abilities;
     volatile uint32_t* registers;
     volatile uint32_t* events_registers;
     volatile uint32_t* doorbells;
-    bool is_broken;
     bool can_use_64_bits;
     uint32_t context_words; // 8 or 16
-    int num_ports;
 
     uint64_t* devices; // what the controller knows about each slot
     struct UsbPipe commands; // not a real pipe, but it has a ring too
@@ -130,8 +122,7 @@ struct UsbController {
     uint32_t event_round;
 
     struct UsbDevice* slots[MAX_SLOTS + 1];
-    bool is_usb_3[MAX_PORTS + 1];
-    struct UsbPort ports[MAX_PORTS + 1];
+    bool is_usb_3[USB_MAX_PORTS + 1];
 };
 
 // A command that we wait for
@@ -144,74 +135,18 @@ struct Waiting {
 
 #define MOST_WAITING 4
 
-static struct UsbController controllers[MAX_CONTROLLERS];
+static struct Xhci controllers[MAX_CONTROLLERS];
 static int num_controllers = 0;
 static struct Waiting* waiting[MOST_WAITING];
-static volatile bool is_locked = false;
 
 static void barrier() {
     __asm__ volatile ("" : : : "memory");
 }
 
-static void pause() {
-    __asm__ volatile ("pause");
-}
-
-// ---- The lock ----
-
-// The timer interrupt and the other processors use the rings too.
-bool xhci_try_lock() {
-    return !__atomic_exchange_n(&is_locked, true, __ATOMIC_ACQUIRE);
-}
-
-void xhci_lock() {
-    while (!xhci_try_lock()) {
-        pause();
-    }
-}
-
-void xhci_unlock() {
-    __atomic_store_n(&is_locked, false, __ATOMIC_RELEASE);
-}
-
-static bool lock() {
-    bool were_enabled = interrupts_disable();
-
-    xhci_lock();
-    return were_enabled;
-}
-
-static void unlock(bool were_enabled) {
-    xhci_unlock();
-    if (were_enabled) {
-        interrupts_enable();
-    }
-}
-
 // ---- Rings ----
 
-// A cleared page that the controller can use, or NULL
-static void* get_page(const struct UsbController* controller) {
-    void* page = pages_alloc(1);
-
-    if (page != NULL && !controller->can_use_64_bits && (uint64_t) page >= 1ull << 32) {
-        pages_free(page, 1);
-        return NULL;
-    }
-    if (page != NULL) {
-        memset(page, 0, PAGE_SIZE);
-    }
-    return page;
-}
-
-static void free_page(volatile void* page) {
-    if (page != NULL) {
-        pages_free((void*) page, 1);
-    }
-}
-
-static bool make_ring(const struct UsbController* controller, struct UsbPipe* pipe) {
-    pipe->ring = get_page(controller);
+static bool make_ring(const struct Xhci* controller, struct UsbPipe* pipe) {
+    pipe->ring = usb_get_page(controller->can_use_64_bits);
     pipe->next = 0;
     pipe->round = 1;
     return pipe->ring != NULL;
@@ -249,7 +184,11 @@ static void write_address(volatile uint32_t* place, uint64_t address) {
 
 // ---- Events ----
 
-static void handle_transfer(struct UsbController* controller, uint64_t part, uint32_t details, uint32_t control) {
+static struct Xhci* xhci_of(const struct UsbDevice* device) {
+    return (struct Xhci*) device->controller;
+}
+
+static void handle_transfer(struct Xhci* controller, uint64_t part, uint32_t details, uint32_t control) {
     uint32_t slot = control >> 24;
     uint32_t number = control >> 16 & 31;
     uint8_t result = details >> 24;
@@ -270,17 +209,15 @@ static void handle_transfer(struct UsbController* controller, uint64_t part, uin
         if (part == pipe->last && number != 1) {
             pipe->left = details & 0xFFFFFF;
         }
-        pipe->result = result;
-        barrier();
-        pipe->is_waiting = false;
+        usb_pipe_done(pipe, result == RESULT_GOOD || result == RESULT_SHORT ? 0 : result == RESULT_STALLED ? USB_STALLED : USB_FAILED);
         return;
     }
 }
 
-static void handle_events(struct UsbController* controller) {
+static void handle_events(struct Xhci* controller) {
     bool has_any = false;
 
-    while (!controller->is_broken) {
+    while (!controller->base.is_broken) {
         volatile uint32_t* event = controller->events + controller->next_event * PART_WORDS;
         uint32_t control = event[3];
 
@@ -316,51 +253,50 @@ static void handle_events(struct UsbController* controller) {
     }
 }
 
-void xhci_poll() {
-    for (int i = 0; i < num_controllers; i++) {
-        handle_events(&controllers[i]);
-    }
+static void poll(struct UsbController* base) {
+    handle_events((struct Xhci*) base);
 }
 
-static void poll_locked(struct UsbController* controller) {
-    bool were_enabled = lock();
+static void poll_locked(struct Xhci* controller) {
+    bool were_enabled = usb_lock();
 
     handle_events(controller);
-    unlock(were_enabled);
+    usb_unlock(were_enabled);
 }
 
-static bool is_alive(struct UsbController* controller) {
+static bool is_alive(struct UsbController* base) {
+    struct Xhci* controller = (struct Xhci*) base;
     uint32_t status = controller->registers[STATUS];
 
     // all bits are set if it isn't there any more
     if (status == 0xFFFFFFFF || (status & STATUS_BROKEN)) {
-        controller->is_broken = true;
+        controller->base.is_broken = true;
     }
-    return !controller->is_broken;
+    return !controller->base.is_broken;
 }
 
 // Returns the result, or 0 if there was none.
-static uint8_t run_command(struct UsbController* controller, uint64_t data, uint32_t control, uint8_t* slot) {
+static uint8_t run_command(struct Xhci* controller, uint64_t data, uint32_t control, uint8_t* slot) {
     struct Waiting command = { .is_done = false };
     uint64_t start = timer_ms();
     bool were_enabled;
     int place = 0;
 
-    if (!is_alive(controller)) {
+    if (!is_alive(&controller->base)) {
         return 0;
     }
-    were_enabled = lock();
+    were_enabled = usb_lock();
     while (place < MOST_WAITING && waiting[place] != NULL) {
         place++;
     }
     if (place == MOST_WAITING) {
-        unlock(were_enabled);
+        usb_unlock(were_enabled);
         return 0;
     }
     waiting[place] = &command;
     command.part = add_part(&controller->commands, data, 0, control);
     controller->doorbells[0] = 0;
-    unlock(were_enabled);
+    usb_unlock(were_enabled);
 
     while (!command.is_done && timer_ms() - start <= TIME_COMMAND) {
         poll_locked(controller);
@@ -369,12 +305,12 @@ static uint8_t run_command(struct UsbController* controller, uint64_t data, uint
         }
     }
 
-    were_enabled = lock();
+    were_enabled = usb_lock();
     if (!command.is_done) {
         waiting[place] = NULL;
-        controller->is_broken = true; // it should always answer
+        controller->base.is_broken = true; // it should always answer
     }
-    unlock(were_enabled);
+    usb_unlock(were_enabled);
     if (slot != NULL) {
         *slot = command.slot;
     }
@@ -382,106 +318,40 @@ static uint8_t run_command(struct UsbController* controller, uint64_t data, uint
 }
 
 static bool run_for_device(struct UsbDevice* device, uint32_t kind, uint32_t number, uint64_t data) {
-    return run_command(device->controller, data, KIND(kind) | number << 16 | (uint32_t) device->slot << 24, NULL) == RESULT_GOOD;
+    return run_command(xhci_of(device), data, KIND(kind) | number << 16 | (uint32_t) device->slot << 24, NULL) == RESULT_GOOD;
 }
 
 // ---- Transfers ----
 
 static void ring_doorbell(struct UsbPipe* pipe) {
     barrier();
-    pipe->device->controller->doorbells[pipe->device->slot] = pipe->number;
+    xhci_of(pipe->device)->doorbells[pipe->device->slot] = pipe->number;
 }
 
-static int get_result(const struct UsbPipe* pipe, uint32_t length) {
-    if (pipe->result == RESULT_GOOD || pipe->result == RESULT_SHORT) {
-        return pipe->left <= length ? length - pipe->left : 0;
-    }
-    return pipe->result == RESULT_STALLED ? USB_STALLED : USB_FAILED;
-}
-
-// is_control: others may run meanwhile, if usb.c allows that
-static int wait_for(struct UsbPipe* pipe, uint32_t length, uint32_t most_ms, bool is_control) {
-    struct UsbController* controller = pipe->device->controller;
-    uint64_t start = timer_ms();
-
-    while (pipe->is_waiting) {
-        poll_locked(controller);
-        if (!pipe->is_waiting) {
-            break;
-        }
-        if (timer_ms() - start > most_ms || !is_alive(controller)) {
-            xhci_clean(pipe);
-            pipe->is_waiting = false;
-            return USB_FAILED;
-        }
-        if (is_control) {
-            usb_wait(0);
-        } else {
-            pause();
-        }
-    }
-    return get_result(pipe, length);
-}
-
-int xhci_control(struct UsbDevice* device, struct UsbRequest request) {
+static void ask(struct UsbDevice* device, struct UsbRequest request) {
     struct UsbPipe* pipe = &device->pipes[0];
     bool is_in = request.type & USB_IN;
     uint64_t setup;
 
-    if (request.length > USB_CONTROL_SIZE || !is_alive(device->controller)) {
-        return USB_FAILED;
-    }
     memcpy(&setup, &request, sizeof(setup));
-
-    bool were_enabled = lock();
-    pipe->left = 0;
-    pipe->is_waiting = true;
     add_part(pipe, setup, sizeof(setup), KIND(CONTROL_SETUP) | DATA_IS_INSIDE | (request.length == 0 ? 0 : is_in ? 3 : 2) << 16);
     if (request.length > 0) {
         add_part(pipe, (uint64_t) device->buffer, request.length, KIND(CONTROL_DATA) | TELL_IF_SHORT | (is_in ? DIRECTION_IN : 0));
     }
     pipe->last = add_part(pipe, 0, 0, KIND(CONTROL_STATUS) | TELL_AT_END | (is_in && request.length > 0 ? 0 : DIRECTION_IN));
     ring_doorbell(pipe);
-    unlock(were_enabled);
-
-    int result = wait_for(pipe, request.length, TIME_CONTROL, true);
-    if (result < 0) {
-        xhci_clean(pipe);
-    }
-    return result;
 }
 
-void xhci_listen(struct UsbPipe* pipe, void* data, uint32_t length) {
-    pipe->left = 0;
-    pipe->is_waiting = true;
+static void move(struct UsbPipe* pipe, void* data, uint32_t length) {
     pipe->last = add_part(pipe, (uint64_t) data, length, KIND(DATA) | TELL_AT_END | TELL_IF_SHORT);
     ring_doorbell(pipe);
 }
 
-bool xhci_is_heard(const struct UsbPipe* pipe) {
-    return !pipe->is_waiting;
-}
-
-int xhci_heard(const struct UsbPipe* pipe, uint32_t length) {
-    return get_result(pipe, length);
-}
-
-int xhci_transfer(struct UsbPipe* pipe, void* data, uint32_t length, uint32_t most_ms) {
-    if (!is_alive(pipe->device->controller)) {
-        return USB_FAILED;
-    }
-
-    bool were_enabled = lock();
-    xhci_listen(pipe, data, length);
-    unlock(were_enabled);
-    return wait_for(pipe, length, most_ms, false);
-}
-
 static volatile uint32_t* get_context(struct UsbDevice* device, volatile void* page, uint32_t number) {
-    return (volatile uint32_t*) page + number * device->controller->context_words;
+    return (volatile uint32_t*) page + number * xhci_of(device)->context_words;
 }
 
-bool xhci_clean(struct UsbPipe* pipe) {
+static bool clean(struct UsbPipe* pipe) {
     struct UsbDevice* device = pipe->device;
     uint32_t state = get_context(device, device->used, pipe->number)[0] & 7;
 
@@ -532,26 +402,40 @@ static void describe_pipe(struct UsbDevice* device, const struct UsbPipe* pipe, 
 
 static void free_device(struct UsbDevice* device) {
     for (int i = 0; i < USB_PIPES; i++) {
-        free_page(device->pipes[i].ring);
+        usb_free_page(device->pipes[i].ring);
         device->pipes[i].ring = NULL;
         device->pipes[i].number = 0;
     }
-    free_page(device->given);
-    free_page(device->used);
-    free_page(device->buffer);
+    usb_free_page(device->given);
+    usb_free_page(device->used);
+    usb_free_page(device->buffer);
     device->given = NULL;
     device->used = NULL;
     device->buffer = NULL;
 }
 
-bool xhci_add(struct UsbDevice* device) {
-    struct UsbController* controller = device->controller;
+static void remove(struct UsbDevice* device) {
+    struct Xhci* controller = xhci_of(device);
+    bool were_enabled = usb_lock();
+
+    controller->slots[device->slot] = NULL;
+    usb_unlock(were_enabled);
+
+    // without an answer, the controller could still use the memory
+    if (run_for_device(device, DISABLE_SLOT, 0, 0)) {
+        controller->devices[device->slot] = 0;
+        free_device(device);
+    }
+}
+
+static bool add(struct UsbDevice* device) {
+    struct Xhci* controller = xhci_of(device);
     struct UsbPipe* control = &device->pipes[0];
 
     device->slot = 0;
-    device->given = get_page(controller);
-    device->used = get_page(controller);
-    device->buffer = get_page(controller);
+    device->given = usb_get_page(controller->can_use_64_bits);
+    device->used = usb_get_page(controller->can_use_64_bits);
+    device->buffer = usb_get_page(controller->can_use_64_bits);
     if (device->given == NULL || device->used == NULL || device->buffer == NULL || !make_ring(controller, control)
         || run_command(controller, 0, KIND(ENABLE_SLOT), &device->slot) != RESULT_GOOD) {
         free_device(device);
@@ -568,43 +452,26 @@ bool xhci_add(struct UsbDevice* device) {
     slot[2] = device->translator | (uint32_t) device->translator_port << 8;
     describe_pipe(device, control, PIPE_CONTROL, 0, 0);
 
-    bool were_enabled = lock();
+    bool were_enabled = usb_lock();
     controller->devices[device->slot] = (uint64_t) device->used;
     controller->slots[device->slot] = device;
-    unlock(were_enabled);
+    usb_unlock(were_enabled);
     if (!run_for_device(device, ADDRESS_DEVICE, 0, (uint64_t) device->given)) {
-        xhci_remove(device);
+        remove(device);
         return false;
     }
     usb_wait(10); // it may need some time to get used to its address
     return true;
 }
 
-void xhci_remove(struct UsbDevice* device) {
-    struct UsbController* controller = device->controller;
-    bool were_enabled = lock();
-
-    controller->slots[device->slot] = NULL;
-    unlock(were_enabled);
-
-    // without an answer, the controller could still use the memory
-    if (run_for_device(device, DISABLE_SLOT, 0, 0)) {
-        controller->devices[device->slot] = 0;
-        free_device(device);
-    }
-}
-
-bool xhci_set_control_size(struct UsbDevice* device, uint16_t packet_size) {
-    if (packet_size == device->pipes[0].packet_size) {
-        return true;
-    }
+static bool set_control_size(struct UsbDevice* device, uint16_t packet_size) {
     device->pipes[0].packet_size = packet_size;
     start_change(device, 1 << 1);
     describe_pipe(device, &device->pipes[0], PIPE_CONTROL, 0, 0);
     return run_for_device(device, CHANGE_DEVICE, 0, (uint64_t) device->given);
 }
 
-bool xhci_set_hub(struct UsbDevice* device, uint8_t num_ports, uint8_t think_time) {
+static bool set_hub(struct UsbDevice* device, uint8_t num_ports, uint8_t think_time) {
     volatile uint32_t* slot = given_context(device, 0);
 
     start_change(device, 1 << 0);
@@ -633,27 +500,14 @@ static uint32_t get_interval(const struct UsbDevice* device, const struct UsbEnd
     return interval;
 }
 
-struct UsbPipe* xhci_open(struct UsbDevice* device, const struct UsbEndpoint* endpoint) {
+static bool open(struct UsbPipe* pipe, const struct UsbEndpoint* endpoint) {
+    struct UsbDevice* device = pipe->device;
+    uint32_t number = pipe->number;
     bool is_in = endpoint->address & USB_IN;
-    uint32_t number = (endpoint->address & 15) * 2 + is_in;
-    struct UsbPipe* pipe = NULL;
 
-    for (int i = 1; i < USB_PIPES; i++) {
-        if (device->pipes[i].number == number) {
-            return NULL; // the device says something strange
-        }
-        if (device->pipes[i].number == 0 && pipe == NULL) {
-            pipe = &device->pipes[i];
-        }
+    if (!make_ring(xhci_of(device), pipe)) {
+        return false;
     }
-    if (number < 2 || pipe == NULL || endpoint->packet_size == 0 || endpoint->packet_size > 1024 || !make_ring(device->controller, pipe)) {
-        return NULL;
-    }
-    pipe->device = device;
-    pipe->address = endpoint->address;
-    pipe->packet_size = endpoint->packet_size;
-    pipe->is_waiting = false;
-    pipe->number = number;
 
     start_change(device, 1u << 0 | 1u << number);
     copy_slot(device);
@@ -663,42 +517,35 @@ struct UsbPipe* xhci_open(struct UsbDevice* device, const struct UsbEndpoint* en
     }
     describe_pipe(device, pipe, endpoint->type | (is_in ? 4 : 0), get_interval(device, endpoint), endpoint->burst);
     if (!run_for_device(device, OPEN_PIPES, 0, (uint64_t) device->given)) {
-        pipe->number = 0;
-        free_page(pipe->ring);
+        usb_free_page(pipe->ring);
         pipe->ring = NULL;
-        return NULL;
+        return false;
     }
-    return pipe;
+    return true;
 }
 
 // ---- Ports ----
 
-static volatile uint32_t* port_register(struct UsbController* controller, int port) {
+static volatile uint32_t* port_register(struct Xhci* controller, int port) {
     return &controller->registers[PORTS + (port - 1) * PORT_STEP];
 }
 
 // Most bits do something when a 1 is written, so leave those out.
-static void set_port(struct UsbController* controller, int port, uint32_t bits) {
+static void set_port(struct Xhci* controller, int port, uint32_t bits) {
     volatile uint32_t* place = port_register(controller, port);
 
     *place = (*place & PORT_KEEP) | bits;
 }
 
-int xhci_num_ports(const struct UsbController* controller) {
-    return controller->num_ports;
-}
-
-struct UsbPort* xhci_port(struct UsbController* controller, int port) {
-    return &controller->ports[port];
-}
-
-bool xhci_is_connected(struct UsbController* controller, int port) {
+static bool is_connected(struct UsbController* base, int port) {
+    struct Xhci* controller = (struct Xhci*) base;
     uint32_t state = *port_register(controller, port);
 
-    return !controller->is_broken && state != 0xFFFFFFFF && (state & PORT_CONNECTED);
+    return !controller->base.is_broken && state != 0xFFFFFFFF && (state & PORT_CONNECTED);
 }
 
-bool xhci_take_change(struct UsbController* controller, int port) {
+static bool take_change(struct UsbController* base, int port) {
+    struct Xhci* controller = (struct Xhci*) base;
     uint32_t state = *port_register(controller, port);
 
     if (state == 0xFFFFFFFF || !(state & PORT_CHANGES)) {
@@ -708,7 +555,8 @@ bool xhci_take_change(struct UsbController* controller, int port) {
     return state & PORT_CONNECTION_CHANGED;
 }
 
-bool xhci_reset_port(struct UsbController* controller, int port, bool is_retry, enum UsbSpeed* speed) {
+static bool reset_port(struct UsbController* base, int port, bool is_retry, enum UsbSpeed* speed) {
+    struct Xhci* controller = (struct Xhci*) base;
     volatile uint32_t* place = port_register(controller, port);
     uint64_t start = timer_ms();
 
@@ -732,21 +580,9 @@ bool xhci_reset_port(struct UsbController* controller, int port, bool is_retry, 
 
 // ---- Finding them ----
 
-static bool wait_until(volatile uint32_t* place, uint32_t bits, bool are_set) {
-    uint64_t start = timer_ms();
-
-    while (((*place & bits) != 0) != are_set) {
-        if (timer_ms() - start > TIME_RESET) {
-            return false;
-        }
-        pause();
-    }
-    return true;
-}
-
 // Without us, the BIOS uses it to make a USB keyboard look like an old one. Ask it to stop,
 // and find out which ports are for USB 3.
-static void read_extras(struct UsbController* controller) {
+static void read_extras(struct Xhci* controller) {
     uint32_t place = controller->abilities[ABILITIES] >> 16;
 
     for (int i = 0; i < 64 && place != 0 && place < XHCI_SIZE / 4 - 4; i++) {
@@ -755,14 +591,14 @@ static void read_extras(struct UsbController* controller) {
 
         if ((value & 0xFF) == EXTRA_OWNER) {
             extra[0] = value | OWNER_US;
-            wait_until(extra, OWNER_BIOS, false);
+            usb_wait_until(extra, OWNER_BIOS, false);
             extra[0] = (extra[0] | OWNER_US) & ~OWNER_BIOS; // even if it doesn't answer
             extra[1] = (extra[1] & BIOS_KEEP) | BIOS_EVENTS;
         } else if ((value & 0xFF) == EXTRA_PORTS) {
             uint32_t first = extra[2] & 0xFF;
             uint32_t count = extra[2] >> 8 & 0xFF;
 
-            for (uint32_t port = first; port < first + count && port <= MAX_PORTS; port++) {
+            for (uint32_t port = first; port < first + count && port <= USB_MAX_PORTS; port++) {
                 controller->is_usb_3[port] = value >> 24 == 3;
             }
         }
@@ -774,14 +610,14 @@ static void read_extras(struct UsbController* controller) {
 }
 
 // Some controllers want memory for themselves.
-static bool give_memory(struct UsbController* controller, uint32_t count) {
-    uint64_t* list = get_page(controller);
+static bool give_memory(struct Xhci* controller, uint32_t count) {
+    uint64_t* list = usb_get_page(controller->can_use_64_bits);
 
     if (list == NULL || count > PAGE_SIZE / sizeof(*list)) {
         return false;
     }
     for (uint32_t i = 0; i < count; i++) {
-        list[i] = (uint64_t) get_page(controller);
+        list[i] = (uint64_t) usb_get_page(controller->can_use_64_bits);
         if (list[i] == 0) {
             return false;
         }
@@ -790,7 +626,7 @@ static bool give_memory(struct UsbController* controller, uint32_t count) {
     return true;
 }
 
-static bool start_controller(struct UsbController* controller) {
+static bool start_controller(struct Xhci* controller) {
     volatile uint32_t* abilities = controller->abilities;
     uint32_t sizes_1 = abilities[SIZES_1];
     uint32_t sizes_2 = abilities[SIZES_2];
@@ -802,7 +638,7 @@ static bool start_controller(struct UsbController* controller) {
     controller->doorbells = abilities + (abilities[DOORBELLS_AT] & ~3u) / 4;
     controller->can_use_64_bits = abilities[ABILITIES] & CAN_USE_64_BITS;
     controller->context_words = abilities[ABILITIES] & HAS_BIG_CONTEXTS ? 16 : 8;
-    controller->num_ports = sizes_1 >> 24 < MAX_PORTS ? sizes_1 >> 24 : MAX_PORTS;
+    controller->base.num_ports = sizes_1 >> 24 < USB_MAX_PORTS ? sizes_1 >> 24 : USB_MAX_PORTS;
     if ((abilities[RUNTIME_AT] | abilities[DOORBELLS_AT]) >= XHCI_SIZE * 16) {
         return false;
     }
@@ -810,20 +646,20 @@ static bool start_controller(struct UsbController* controller) {
     read_extras(controller);
     volatile uint32_t* registers = controller->registers;
     registers[COMMAND] &= ~COMMAND_RUN;
-    if (!wait_until(&registers[STATUS], STATUS_STOPPED, true)) {
+    if (!usb_wait_until(&registers[STATUS], STATUS_STOPPED, true)) {
         return false;
     }
     registers[COMMAND] |= COMMAND_RESET;
     usb_wait(2); // some crash if they are asked something straight away
-    if (!wait_until(&registers[COMMAND], COMMAND_RESET, false) || !wait_until(&registers[STATUS], STATUS_NOT_READY, false)
+    if (!usb_wait_until(&registers[COMMAND], COMMAND_RESET, false) || !usb_wait_until(&registers[STATUS], STATUS_NOT_READY, false)
         || !(registers[PAGE_SIZES] & 1)) {
         return false;
     }
 
-    controller->devices = get_page(controller);
-    controller->events = get_page(controller);
+    controller->devices = usb_get_page(controller->can_use_64_bits);
+    controller->events = usb_get_page(controller->can_use_64_bits);
     controller->event_round = 1;
-    uint64_t* table = get_page(controller);
+    uint64_t* table = usb_get_page(controller->can_use_64_bits);
     if (controller->devices == NULL || controller->events == NULL || table == NULL || !make_ring(controller, &controller->commands)
         || (memory_pages > 0 && !give_memory(controller, memory_pages))) {
         return false;
@@ -840,11 +676,11 @@ static bool start_controller(struct UsbController* controller) {
     write_address(controller->events_registers + EVENTS_TABLE, (uint64_t) table);
     barrier();
     registers[COMMAND] |= COMMAND_RUN;
-    if (!wait_until(&registers[STATUS], STATUS_STOPPED, false)) {
+    if (!usb_wait_until(&registers[STATUS], STATUS_STOPPED, false)) {
         return false;
     }
 
-    for (int port = 1; port <= controller->num_ports; port++) {
+    for (int port = 1; port <= controller->base.num_ports; port++) {
         if (!(*port_register(controller, port) & PORT_POWER)) {
             set_port(controller, port, PORT_POWER);
         }
@@ -852,32 +688,26 @@ static bool start_controller(struct UsbController* controller) {
     return true;
 }
 
-int xhci_start() {
-    struct PciDevice device;
-    uint32_t position = 0;
+static struct UsbController* start(const struct PciDevice* device, uint64_t address) {
+    struct Xhci* controller = &controllers[num_controllers];
 
-    while (num_controllers < MAX_CONTROLLERS && pci_next(&position, &device)) {
-        if (device.class_code != CLASS_BUS || device.subclass != SUBCLASS_USB || device.interface != INTERFACE_XHCI) {
-            continue;
-        }
-
-        struct UsbController* controller = &controllers[num_controllers];
-        uint64_t address = pci_memory_address(&device, 0);
-        if (address == 0 || !paging_add_device(address, XHCI_SIZE)) {
-            continue;
-        }
-        pci_enable(&device);
-        memset(controller, 0, sizeof(*controller));
-        controller->abilities = (volatile uint32_t*) address;
-        if (start_controller(controller)) {
-            num_controllers++;
-        } else if (controller->registers != NULL) {
-            controller->registers[COMMAND] &= ~COMMAND_RUN; // it keeps the memory, to be safe
-        }
+    (void) device;
+    if (num_controllers == MAX_CONTROLLERS) {
+        return NULL;
     }
-    return num_controllers;
+    memset(controller, 0, sizeof(*controller));
+    controller->abilities = (volatile uint32_t*) address;
+    if (!start_controller(controller)) {
+        controller->registers[COMMAND] &= ~COMMAND_RUN; // it keeps the memory, to be safe
+        return NULL;
+    }
+    num_controllers++;
+    return &controller->base;
 }
 
-struct UsbController* xhci_get(int number) {
-    return &controllers[number];
-}
+const struct UsbControllerKind xhci_kind = {
+    .interface = INTERFACE_XHCI, .memory_size = XHCI_SIZE, .start = start, .is_alive = is_alive, .poll = poll,
+    .is_connected = is_connected, .take_change = take_change, .reset_port = reset_port,
+    .add = add, .remove = remove, .set_control_size = set_control_size, .set_hub = set_hub, .open = open, .clean = clean,
+    .ask = ask, .move = move,
+};

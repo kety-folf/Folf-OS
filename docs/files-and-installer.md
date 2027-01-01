@@ -10,9 +10,11 @@ be moved off it.
 ## How it works
 
 - **File system:** FAT16 and FAT32, so Windows, Linux and GRUB can read the
-  disks. One FAT implementation is used for every drive.
+  disks. One FAT implementation (`fat.c`) is used for every drive.
+- **exFAT** (`exfat.c`), which most flash drives above 32 GB have. Reading and writing both
+  work. Only what is different from FAT is in that file, so programs notice nothing.
 - **Portable mode:** files live on `ram:`, an 8 MB FAT16 drive in memory.
-- **Other drives:** every FAT partition found at boot becomes `hd0:`, `hd1:`...
+- **Other drives:** every FAT or exFAT partition found at boot becomes `hd0:`, `hd1:`...
   Copy a file off with `cp notes.txt hd0:` or `mv notes.txt hd0:`.
 - **Disk drivers:** IDE (ATA) disks on the two standard channels (`ata.c`), SATA disks
   (`ahci.c`) and NVMe disks (`nvme.c`). Up to 8 disks are used.
@@ -44,13 +46,18 @@ be moved off it.
   starts again in AHCI mode, so look that up first if it is on the same PC.
 - Names can have up to 255 characters, and a whole path too. They can't have
   `" * : < > ? \ |`, or end with a dot or space, because other systems refuse
-  that on FAT drives.
+  that on these drives.
 - Only English letters, numbers and symbols work in new names. In names from other
   systems, other letters are shown as `?`.
 - Capital letters are kept, but they don't make another name: `Notes.txt` and
   `notes.txt` are the same file.
-- Disks must have 512-byte sectors, or say that they do. FAT12, exFAT, NTFS and ext4 are
+- Disks must have 512-byte sectors, or say that they do. FAT12, NTFS and ext4 are
   not supported.
+- Files of 4 GB or more can be on an exFAT drive, and be renamed or deleted. They can't be
+  opened or copied.
+- exFAT files that were made on Linux can show another time, because Linux saves it without the
+  time zone of the PC.
+- Folf-OS can't be installed on exFAT, or format a drive with it.
 - The installer always makes an MBR partition table, so at most 2 TB of a disk is used.
 - A disk that was installed before version 1.7 only starts with a BIOS, or Legacy Boot
   (CSM) on newer PCs. For UEFI, install again (see [uefi.md](uefi.md)).

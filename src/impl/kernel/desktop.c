@@ -874,7 +874,7 @@ static void add_programs() {
     if (fat_find(&drive->volume, "/programs", &entry) != FAT_OK || !entry.is_folder) {
         return;
     }
-    uint32_t folder = entry.cluster;
+    FatPlace folder = entry.cluster;
     while (room > 0 && fat_next_entry(&drive->volume, folder, &index, &entry) == FAT_OK) {
         if (!entry.is_folder) {
             add_item(ACTION_OPEN, NULL, entry.name);

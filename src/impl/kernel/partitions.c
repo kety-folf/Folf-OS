@@ -58,8 +58,8 @@ static bool find_new(struct BlockDevice* disk, uint64_t table, AddPartition add)
 }
 
 static bool is_old_type_known(uint8_t type) {
-    // the types used for FAT16 and FAT32, and the one that UEFI starts from
-    return type == 0xEF || type == 0x04 || type == 0x06 || type == 0x0B || type == 0x0C || type == 0x0E;
+    // the types used for FAT16, FAT32 and exFAT (or NTFS), and the one that UEFI starts from
+    return type == 0xEF || type == 0x07 || type == 0x04 || type == 0x06 || type == 0x0B || type == 0x0C || type == 0x0E;
 }
 
 void partitions_find(struct BlockDevice* disk, AddPartition add) {

@@ -28,7 +28,9 @@ called `usb` looks for new devices 5 times a second.
 
 | File | Job |
 |---|---|
-| `X86_64/xhci.c` | The USB controller |
+| `X86_64/xhci.c` | USB 3 controllers (xHCI) |
+| `X86_64/ehci.c` | USB 2 controllers (EHCI) |
+| `kernel/usb_controller.c` | What is the same for both |
 | `kernel/usb.c` | Finds devices and hubs, and chooses a driver |
 | `kernel/usb_disk.c` | Flash drives |
 | `kernel/usb_input.c` | Keyboards and mice |
@@ -40,18 +42,19 @@ it fails. So an old file can never end up on the next flash drive.
 
 ## Other ways considered
 
-- **Older controllers (UHCI, OHCI, EHCI):** three more drivers, for PCs from before about
-  2012. Their BIOS often makes USB keyboards and mice look like PS/2 ones, which works.
+- **The oldest controllers (UHCI, OHCI):** two more drivers, for USB 1. Their BIOS often makes
+  USB keyboards and mice look like PS/2 ones, which works.
 - **Interrupts:** less work for the processor, but more that can go wrong. Asking is quick.
 
 ## Limits
 
 - It was only tried in VMware until now, not with real devices. VMware can't start from a
   flash drive, so there only the part after the loader was tried.
-- Only USB 3 controllers (xHCI), which nearly all PCs since about 2012 have. Slower devices
-  work on them too.
-- Flash drives need FAT16 or FAT32, and 512-byte sectors. New ones above 32 GB are
-  often exFAT, and then `drives` says "no FAT partition".
+- The PC needs a USB 3 or USB 2 controller. Nearly all since about 2002 have one.
+- On a USB 2 controller, USB 1 devices such as keyboards only work behind a USB 2 hub. Many
+  PCs from 2009 to 2012 have one inside. This was only tried with a pretended controller.
+  Without a hub, they only work if the BIOS makes them look like PS/2 ones.
+- Flash drives need FAT16, FAT32 or exFAT, and 512-byte sectors.
 - Writing big files to a flash drive can be slow, because it gets one sector at a time.
 - No volume keys, mouse wheels or extra buttons. Some gaming keyboards only send up to six
   keys at once.

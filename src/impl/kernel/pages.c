@@ -7,6 +7,7 @@
 
 // One bit for each page: 1 if it can be used. At first there is only room for the
 // first 3 GB here. For more, pages_grow() makes longer lists.
+#define PAGES_4_GB (0x100000000ull / PAGE_SIZE)
 #define FIRST_PAGES (PAGES_FIRST_END / PAGE_SIZE)
 #define FIRST_PAGE 256 // the first 1 MB belongs to the BIOS and the screen
 
@@ -138,6 +139,18 @@ void* pages_alloc(uint64_t count) {
     // carry on from last time, then try from the beginning
     void* pages = alloc_between(search_start, num_pages, count);
     return pages != NULL ? pages : alloc_between(FIRST_PAGE, num_pages, count);
+}
+
+void* pages_alloc_low(uint64_t count) {
+    uint64_t end = num_pages < PAGES_4_GB ? num_pages : PAGES_4_GB;
+    uint64_t old_start = search_start;
+
+    if (count == 0 || count > available) {
+        return NULL;
+    }
+    void* pages = alloc_between(FIRST_PAGE, end, count);
+    search_start = old_start;
+    return pages;
 }
 
 void pages_free(void* start, uint64_t count) {

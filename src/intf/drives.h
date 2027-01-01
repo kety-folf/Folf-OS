@@ -8,7 +8,7 @@ struct Drive {
     struct FatVolume volume;
 };
 
-// Make an empty memory drive and find every FAT partition on the disks. Can be called
+// Make an empty memory drive and find every FAT or exFAT partition on the disks. Can be called
 // again after a disk was changed.
 void drives_init();
 

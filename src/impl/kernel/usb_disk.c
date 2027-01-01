@@ -4,7 +4,7 @@
 #include "string.h"
 #include "timer.h"
 #include "usb_drivers.h"
-#include "xhci.h"
+#include "usb_controller.h"
 
 #include <stddef.h>
 
@@ -92,12 +92,12 @@ static uint8_t buffer[BUFFER_SIZE] __attribute__((aligned(BUFFER_SIZE)));
 // ---- Commands ----
 
 static void restart_pipe(struct UsbDisk* disk, struct UsbPipe* pipe) {
-    xhci_control(disk->device, (struct UsbRequest) { .type = TO_ENDPOINT, .request = CLEAR_FEATURE, .value = ENDPOINT_STOPPED, .index = pipe->address });
-    xhci_clean(pipe);
+    controller_control(disk->device, (struct UsbRequest) { .type = TO_ENDPOINT, .request = CLEAR_FEATURE, .value = ENDPOINT_STOPPED, .index = pipe->address });
+    controller_clean(pipe);
 }
 
 static void reset_disk(struct UsbDisk* disk) {
-    xhci_control(disk->device, (struct UsbRequest) { .type = TO_INTERFACE, .request = DISK_RESET, .index = disk->interface });
+    controller_control(disk->device, (struct UsbRequest) { .type = TO_INTERFACE, .request = DISK_RESET, .index = disk->interface });
     restart_pipe(disk, disk->in);
     restart_pipe(disk, disk->out);
 }
@@ -115,7 +115,7 @@ static int send_command(struct UsbDisk* disk, const uint8_t* command, uint8_t co
         .part = disk->part, .command_length = command_length,
     };
     memcpy(envelope->command, command, command_length);
-    if (xhci_transfer(disk->out, envelope, ENVELOPE_SIZE, TIME_ENVELOPE) != ENVELOPE_SIZE) {
+    if (controller_transfer(disk->out, envelope, ENVELOPE_SIZE, TIME_ENVELOPE) != ENVELOPE_SIZE) {
         reset_disk(disk);
         return -1;
     }
@@ -123,7 +123,7 @@ static int send_command(struct UsbDisk* disk, const uint8_t* command, uint8_t co
     if (length > 0) {
         struct UsbPipe* pipe = is_in ? disk->in : disk->out;
 
-        done = xhci_transfer(pipe, buffer, length, TIME_DATA);
+        done = controller_transfer(pipe, buffer, length, TIME_DATA);
         if (done == USB_STALLED) {
             restart_pipe(disk, pipe); // it has less than we want; the receipt says why
             done = 0;
@@ -134,10 +134,10 @@ static int send_command(struct UsbDisk* disk, const uint8_t* command, uint8_t co
     }
 
     receipt->mark = 0;
-    int received = xhci_transfer(disk->in, (void*) receipt, RECEIPT_SIZE, TIME_DATA);
+    int received = controller_transfer(disk->in, (void*) receipt, RECEIPT_SIZE, TIME_DATA);
     if (received == USB_STALLED) {
         restart_pipe(disk, disk->in);
-        received = xhci_transfer(disk->in, (void*) receipt, RECEIPT_SIZE, TIME_DATA);
+        received = controller_transfer(disk->in, (void*) receipt, RECEIPT_SIZE, TIME_DATA);
     }
     if (received != RECEIPT_SIZE || receipt->mark != RECEIPT_MARK || receipt->number != disk->number || receipt->status > 1) {
         reset_disk(disk);
@@ -327,13 +327,13 @@ bool usb_disk_start(struct UsbDevice* device, const struct UsbInterface* interfa
         || !usb_find_endpoint(interface, USB_BULK, true, &in) || !usb_find_endpoint(interface, USB_BULK, false, &out)) {
         return false;
     }
-    struct UsbPipe* in_pipe = xhci_open(device, &in);
-    struct UsbPipe* out_pipe = xhci_open(device, &out);
+    struct UsbPipe* in_pipe = controller_open(device, &in);
+    struct UsbPipe* out_pipe = controller_open(device, &out);
     if (in_pipe == NULL || out_pipe == NULL) {
         return false;
     }
 
-    if (xhci_control(device, (struct UsbRequest) { .type = USB_IN | TO_INTERFACE, .request = GET_LAST_PART, .index = interface->number, .length = 1 }) == 1) {
+    if (controller_control(device, (struct UsbRequest) { .type = USB_IN | TO_INTERFACE, .request = GET_LAST_PART, .index = interface->number, .length = 1 }) == 1) {
         last_part = device->buffer[0] < MOST_PARTS ? device->buffer[0] : MOST_PARTS - 1;
     }
 

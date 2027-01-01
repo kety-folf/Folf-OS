@@ -13,6 +13,11 @@
 
 #define CLUSTERS_PER_TURN 8192
 
+// Programs only have room for 32 bits.
+static uint32_t limit_size(uint64_t size) {
+    return size < UINT32_MAX ? size : UINT32_MAX;
+}
+
 static void fill(struct FolderItem* item, const char* name, uint32_t size, bool is_folder) {
     memset(item->name, 0, sizeof(item->name));
     memcpy(item->name, name, strlen(name)); // names of files are shorter
@@ -60,7 +65,7 @@ int64_t folder_call_next(uint64_t path_address, uint64_t item_address) {
         return -(int64_t) result;
     }
     item->next = index;
-    fill(item, entry.name, entry.size, entry.is_folder);
+    fill(item, entry.name, limit_size(entry.size), entry.is_folder);
     return 1;
 }
 
@@ -103,7 +108,7 @@ int64_t folder_call_read(uint64_t path_address, uint64_t next_address, uint64_t 
         return result;
     }
 
-    uint32_t folder = entry.cluster;
+    FatPlace folder = entry.cluster;
     uint32_t index = *next;
     while (count < FOLDER_AT_ONCE) {
         enum FatResult found = fat_next_entry(&location.drive->volume, folder, &index, &entry);
@@ -117,7 +122,7 @@ int64_t folder_call_read(uint64_t path_address, uint64_t next_address, uint64_t 
         struct FolderDetails* item = &items[count++];
         memset(item, 0, sizeof(*item)); // nothing of the kernel may be left in it
         memcpy(item->name, entry.name, strlen(entry.name));
-        item->size = entry.size;
+        item->size = limit_size(entry.size);
         item->date = entry.changed;
         item->is_folder = entry.is_folder;
         item->is_read_only = entry.is_read_only;
@@ -215,7 +220,7 @@ int64_t folder_call_rename(uint64_t from_address, uint64_t to_address) {
 
     // only other capital letters is fine
     result = find_entry(&to, &other);
-    if (result == 0 && (other.folder != entry.folder || other.last_index != entry.last_index)) {
+    if (result == 0 && !fat_is_same(&other, &entry)) {
         return -FAT_EXISTS;
     }
     if (result != 0 && result != -FAT_NOT_FOUND) {
@@ -229,7 +234,7 @@ int64_t folder_call_rename(uint64_t from_address, uint64_t to_address) {
     if (result != 0) {
         return result;
     }
-    if (entry.is_folder && other.cluster != entry.folder) {
+    if (entry.is_folder && !fat_is_in(&other, &entry)) {
         return PROBLEM_OTHER_PLACE;
     }
     if (!entry.is_folder && open_files_is_used(&from, &entry)) {

@@ -46,7 +46,7 @@ static uint64_t add_to_state(uint64_t state, const void* data, size_t size) {
     return state;
 }
 
-static bool find_folder(uint32_t* cluster) {
+static bool find_folder(FatPlace* cluster) {
     struct FatEntry entry;
 
     if (fat_find(&folder.drive->volume, folder.path, &entry) != FAT_OK || !entry.is_folder) {
@@ -58,7 +58,7 @@ static bool find_folder(uint32_t* cluster) {
 
 static uint64_t get_state() {
     uint64_t state = 1;
-    uint32_t cluster;
+    FatPlace cluster;
     uint32_t index = 0;
     struct FatEntry entry;
 
@@ -130,7 +130,7 @@ static void read_folder() {
     char marked_name[FAT_NAME_SIZE] = "";
     struct FatEntry entry;
     uint32_t index = 0;
-    uint32_t cluster;
+    FatPlace cluster;
 
     if (marked >= 0) {
         memcpy(marked_name, icons[marked].name, FAT_NAME_SIZE);

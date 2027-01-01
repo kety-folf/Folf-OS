@@ -57,6 +57,7 @@ int64_t linux_problem(enum FatResult result) {
         case FAT_NOT_EMPTY: return LINUX_NOT_EMPTY;
         case FAT_READ_ONLY:
         case FAT_NOT_ALLOWED: return LINUX_NO_PERMISSION;
+        case FAT_TOO_BIG: return LINUX_FILE_TOO_BIG;
         case FAT_BAD_NAME: return LINUX_BAD_VALUE;
         case FAT_FULL: return LINUX_DISK_FULL;
         default: return LINUX_DEVICE_ERROR;
@@ -153,7 +154,7 @@ int64_t linux_find_path(int folder, uint64_t path, struct Location* location) {
 
 static uint64_t get_number(const struct FatEntry* entry) {
     // a folder can be found in several ways, but always has the same cluster
-    return entry->is_folder ? (uint64_t) entry->cluster + 1 : 1ull << 48 | (uint64_t) entry->folder << 16 | entry->last_index;
+    return entry->is_folder ? (uint64_t) (uint32_t) entry->cluster + 1 : 1ull << 56 | (uint64_t) (uint32_t) entry->folder << 24 | entry->last_index;
 }
 
 // The same numbers as on Linux, since programs compare them
@@ -167,7 +168,7 @@ static uint64_t get_device_type(enum LinuxFileKind kind) {
 }
 
 // Without an entry, it is a device.
-static int64_t give_info(uint64_t address, enum LinuxFileKind kind, const struct Drive* drive, const struct FatEntry* entry, uint32_t size) {
+static int64_t give_info(uint64_t address, enum LinuxFileKind kind, const struct Drive* drive, const struct FatEntry* entry, uint64_t size) {
     struct Info info = { 0 };
 
     if (!user_memory_check(address, sizeof(info), true)) {
@@ -191,7 +192,7 @@ static int64_t give_info(uint64_t address, enum LinuxFileKind kind, const struct
         info.number = get_number(entry);
         info.mode = (entry->is_folder ? TYPE_FOLDER : TYPE_FILE) | EVERYONE_READ | (entry->is_read_only ? 0 : OWNER_WRITE);
         info.size = size;
-        info.blocks = ((uint64_t) size + SECTOR_SIZE - 1) / SECTOR_SIZE;
+        info.blocks = (size + SECTOR_SIZE - 1) / SECTOR_SIZE;
         for (int i = 0; i < 6; i += 2) {
             info.times[i] = file_date_to_seconds(entry->changed); // the only one that is kept
         }
@@ -239,7 +240,7 @@ int64_t linux_get_info(int folder, uint64_t path, uint64_t address, int flags) {
     }
 
     // it may be open, and bigger than on the disk
-    uint32_t size = entry.size;
+    uint64_t size = entry.size;
     enum FatResult open_result;
     struct SharedFile* file = entry.is_folder ? NULL : shared_file_open(&location, &open_result);
     if (file != NULL) {
@@ -544,7 +545,7 @@ int64_t linux_rename(int old_folder, uint64_t old_path, int new_folder, uint64_t
         return result;
     }
     bool is_replacing = result == 0;
-    if (is_replacing && replaced.folder == entry.folder && replaced.last_index == entry.last_index) {
+    if (is_replacing && fat_is_same(&replaced, &entry)) {
         if (strcmp(last_part(new.path), entry.name) == 0) {
             return flags & RENAME_KEEP ? LINUX_EXISTS : 0; // it has that name already
         }
@@ -571,7 +572,7 @@ int64_t linux_rename(int old_folder, uint64_t old_path, int new_folder, uint64_t
         if (result != 0) {
             return result;
         }
-        if (parent.cluster != entry.folder) {
+        if (!fat_is_in(&parent, &entry)) {
             return LINUX_OTHER_DRIVE;
         }
         linux_find_path(new_folder, new_path, &new);

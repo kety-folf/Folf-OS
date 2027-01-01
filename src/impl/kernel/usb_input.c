@@ -5,7 +5,7 @@
 #include "timer.h"
 #include "usb_drivers.h"
 #include "usb_keys.h"
-#include "xhci.h"
+#include "usb_controller.h"
 
 #include <stddef.h>
 
@@ -57,13 +57,13 @@ bool usb_input_start(struct UsbDevice* device, const struct UsbInterface* interf
         || !usb_find_endpoint(interface, USB_INTERRUPT, true, &endpoint) || endpoint.packet_size > USB_PIPE_BUFFER) {
         return false;
     }
-    if (xhci_control(device, (struct UsbRequest) { .type = TO_INTERFACE, .request = SET_PROTOCOL, .index = interface->number }) < 0) {
+    if (controller_control(device, (struct UsbRequest) { .type = TO_INTERFACE, .request = SET_PROTOCOL, .index = interface->number }) < 0) {
         return false;
     }
     // only when something changes. Not every device knows this.
-    xhci_control(device, (struct UsbRequest) { .type = TO_INTERFACE, .request = SET_IDLE, .index = interface->number });
+    controller_control(device, (struct UsbRequest) { .type = TO_INTERFACE, .request = SET_IDLE, .index = interface->number });
 
-    struct UsbPipe* pipe = xhci_open(device, &endpoint);
+    struct UsbPipe* pipe = controller_open(device, &endpoint);
     if (pipe == NULL) {
         return false;
     }
@@ -73,15 +73,15 @@ bool usb_input_start(struct UsbDevice* device, const struct UsbInterface* interf
     };
 
     bool were_enabled = interrupts_disable();
-    xhci_lock();
-    xhci_listen(pipe, input->data, input->size);
+    controller_lock();
+    controller_listen(pipe, input->data, input->size);
     input->device = device;
     if (is_mouse) {
         mouse_count_others(1);
     } else {
         keyboard_count_others(1);
     }
-    xhci_unlock();
+    controller_unlock();
     if (were_enabled) {
         interrupts_enable();
     }
@@ -92,7 +92,7 @@ void usb_input_remove(struct UsbDevice* device) {
     static const uint8_t nothing[USB_KEYS_SIZE] = { 0 };
     bool were_enabled = interrupts_disable();
 
-    xhci_lock();
+    controller_lock();
     for (int i = 0; i < MOST_INPUTS; i++) {
         if (inputs[i].device != device) {
             continue;
@@ -107,7 +107,7 @@ void usb_input_remove(struct UsbDevice* device) {
         }
         inputs[i].device = NULL;
     }
-    xhci_unlock();
+    controller_unlock();
     if (were_enabled) {
         interrupts_enable();
     }
@@ -122,8 +122,8 @@ void usb_input_tick() {
         if (input->device == NULL || input->is_stuck) {
             continue;
         }
-        if (xhci_is_heard(input->pipe)) {
-            int length = xhci_heard(input->pipe, input->size);
+        if (controller_is_heard(input->pipe)) {
+            int length = controller_heard(input->pipe, input->size);
 
             if (length < 0) {
                 input->is_stuck = true; // usb_input_update helps
@@ -135,7 +135,7 @@ void usb_input_tick() {
             } else if (length > 0 && !input->is_mouse) {
                 usb_keys_handle(&input->keys, input->data, length, now);
             }
-            xhci_listen(input->pipe, input->data, input->size);
+            controller_listen(input->pipe, input->data, input->size);
         }
         if (!input->is_mouse) {
             usb_keys_repeat(&input->keys, now);
@@ -145,16 +145,16 @@ void usb_input_tick() {
 
 static void restart(struct Input* input) {
     input->problems++;
-    xhci_control(input->device, (struct UsbRequest) { .type = TO_ENDPOINT, .request = CLEAR_FEATURE, .index = input->pipe->address });
-    if (!xhci_clean(input->pipe)) {
+    controller_control(input->device, (struct UsbRequest) { .type = TO_ENDPOINT, .request = CLEAR_FEATURE, .index = input->pipe->address });
+    if (!controller_clean(input->pipe)) {
         return;
     }
 
     bool were_enabled = interrupts_disable();
-    xhci_lock();
-    xhci_listen(input->pipe, input->data, input->size);
+    controller_lock();
+    controller_listen(input->pipe, input->data, input->size);
     input->is_stuck = false;
-    xhci_unlock();
+    controller_unlock();
     if (were_enabled) {
         interrupts_enable();
     }
@@ -172,7 +172,7 @@ void usb_input_update() {
         if (input->device != NULL && !input->is_mouse && input->lights != lights) {
             input->lights = lights; // only once, even if it has none
             input->device->buffer[0] = lights;
-            xhci_control(input->device, (struct UsbRequest) { .type = TO_INTERFACE, .request = SET_REPORT, .value = REPORT_LIGHTS, .index = input->interface, .length = 1 });
+            controller_control(input->device, (struct UsbRequest) { .type = TO_INTERFACE, .request = SET_REPORT, .value = REPORT_LIGHTS, .index = input->interface, .length = 1 });
         }
     }
 }

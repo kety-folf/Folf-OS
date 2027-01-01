@@ -106,7 +106,7 @@ static uint8_t* read_file(const struct Location* location, uint32_t* size, const
         return NULL;
     }
 
-    struct FatChain chain = { .volume = volume, .first_cluster = entry.cluster };
+    struct FatChain chain = fat_chain_start(volume, &entry);
     result = fat_chain_read_many(&chain, 0, num_sectors, data);
     if (result != FAT_OK) {
         memory_free(data);

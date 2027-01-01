@@ -392,7 +392,7 @@ static void command_drives(char* unused1, char* unused2) {
         print_str(drive->name);
         print_str(strlen(drive->name) < 4 ? ": " : ":");
         print_size((uint64_t) volume->num_clusters * volume->sectors_per_cluster);
-        print_str(volume->is_fat32 ? "FAT32  " : "FAT16  ");
+        print_str(volume->is_exfat ? "exFAT  " : volume->is_fat32 ? "FAT32  " : "FAT16  ");
         print_str(volume->device->name);
         print_newline();
     }
@@ -408,7 +408,7 @@ static void command_drives(char* unused1, char* unused2) {
         if (!is_used) {
             print_str("-    ");
             print_size(disk->num_sectors);
-            print_str("no FAT partition: ");
+            print_str("no FAT or exFAT: ");
             print_str(disk->name);
             print_newline();
         }
