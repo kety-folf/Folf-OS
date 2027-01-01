@@ -19,10 +19,12 @@
 #include "program.h"
 #include "shell.h"
 #include "string.h"
+#include "system_update.h"
 #include "tasks.h"
 #include "timer.h"
 #include "user_memory.h"
 #include "user_mode.h"
+#include "version.h"
 
 // Does this drive have the same ID file that GRUB gave us?
 static bool has_disk_id(struct FatVolume* volume, const struct BootFile* id) {
@@ -72,8 +74,10 @@ static void run_installed() {
         power_reboot();
     }
 
+    system_update_started(drive);
     while (1) {
         login_run(drive);
+        system_update_works(drive);
         print_str("\nType help for a list of commands.\n\n");
         shell_run(drive);
         print_clear();
@@ -124,6 +128,7 @@ void kernel_main(uint64_t boot_info_address) {
     print_set_color(PRINT_COLOR_YELLOW, PRINT_COLOR_BLACK);
     print_str("Welcome to the Furry OS 64bit kernel\n");
     print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_BLACK);
+    print_str(SYSTEM_TEXT "\n");
 
     boot_info_init(boot_info_address);
     gdt_init();

@@ -1,5 +1,7 @@
 // Tests for the package list. Runs on the build machine: make test
 #include "../src/impl/kernel/package_list.c"
+#include "../src/impl/kernel/signed_text.c"
+#include "../src/impl/kernel/system_version.c"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,12 +41,39 @@ static const char* read_part(const char* data, uint32_t size) {
     return problem;
 }
 
+static const char* read_system(const char* data, uint32_t size) {
+    static struct SystemVersion system;
+    char* copy = malloc(size + 1);
+    memcpy(copy + 1, data, size);
+    const char* problem = read_signed_part((struct Text) { copy + 1, copy + 1 + size }, &system);
+    free(copy);
+    if (problem == NULL) CHECK(system.size > 0 && system.size <= MAX_KERNEL_SIZE && strlen(system.version) < 9 && strlen(system.about) < 71);
+    return problem;
+}
+
+static void test_system() {
+    const char* good = "system 2\nversion 1.1\nkernel 192080 " HASH "\nabout Adds a clock\n";
+    CHECK(read_system(good, strlen(good)) == NULL);
+    for (uint32_t i = 0; i < strlen(good); i++) CHECK(read_system(good, i) != NULL);
+    const char* bad[] = { "system 2\nversion 1.1\nkernel 0 " HASH "\nabout x\n", "system 2\nversion 1.1\nkernel 16777217 " HASH "\nabout x\n",
+        "system 2\nversion 1.1\nkernel 5 " HASH "\nabout x\nmore\n", "system 2\nversion 123456789\nkernel 5 " HASH "\nabout x\n", "number 2\nversion 1.1\nkernel 5 " HASH "\nabout x\n" };
+    for (int i = 0; i < 5; i++) CHECK(read_system(bad[i], strlen(bad[i])) != NULL);
+    for (int round = 0; round < 200000; round++) {
+        char text[200];
+        memcpy(text, good, strlen(good));
+        for (int i = rand() % 4; i >= 0; i--) text[rand() % strlen(good)] = rand() % 2 ? rand() : " \n0a"[rand() % 4];
+        read_system(text, strlen(good));
+    }
+}
+
 int main() {
+    test_system();
+
     uint8_t key[32];
     char text[40000];
     uint32_t size = strlen(TEST_LIST);
     struct Text key_text = { TEST_KEY, TEST_KEY + 64 };
-    CHECK(read_hex(&key_text, key, 32));
+    CHECK(text_read_hex(&key_text, key, 32));
 
     CHECK(read_signed(TEST_LIST, size, key) == NULL);
     CHECK(list.number == 42 && list.count == 2);
@@ -52,6 +81,9 @@ int main() {
     CHECK(package == &list.packages[1] && package->size == 16777216 && package->hash[31] == 0x0F);
     CHECK(strcmp(package->version, "0.9b") == 0 && strcmp(package->description, "A game: eat & grow!") == 0);
     CHECK(package_list_find(&list, "snake") == NULL && package_list_find(&list, "") == NULL);
+
+    struct SystemVersion system;
+    CHECK(system_version_read(TEST_LIST, size, key, &system) != NULL);
 
     // any change must be noticed
     for (uint32_t i = 0; i < size; i++) {

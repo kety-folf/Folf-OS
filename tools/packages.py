@@ -2,6 +2,8 @@
 
     python tools/packages.py key           make your signing key (only once)
     python tools/packages.py build <site>  build the package site in a folder
+    python tools/packages.py system <site> "Adds a clock"
+                                           offer this Folf-OS as an update
 
 See docs/packages.md. Needs: pip install cryptography
 """
@@ -22,6 +24,8 @@ except ImportError:
 FOLDER = pathlib.Path(__file__).resolve().parent.parent
 KEY_HEADER = FOLDER / "src" / "intf" / "package_key.h"
 PROGRAMS = FOLDER / "build" / "programs"
+KERNEL = FOLDER / "dist" / "x86_64" / "kernel.bin"
+VERSION_HEADER = FOLDER / "src" / "intf" / "version.h"
 DEFAULT_KEY = pathlib.Path.home() / ".folf-os" / "package-key.pem"
 
 # The same limits as in package_list.h
@@ -30,6 +34,7 @@ MAX_SIZE = 16 * 1024 * 1024
 NAME = re.compile(r"[a-z][a-z0-9]{0,7}")
 VERSION = re.compile(r"[0-9][0-9a-z.]{0,7}")
 DESCRIPTION = re.compile(r"[ -~]{1,45}")
+ABOUT = re.compile(r"[ -~]{1,70}")
 FILE_NAME = re.compile(r"[0-9a-f]{64}")
 
 
@@ -126,10 +131,28 @@ def read_old_list(site):
     return number, packages
 
 
-def build(site, programs_folder, private_key, header):
+def read_system(site):
+    """Get the number and hash of the Folf-OS that is offered now."""
+    path = site / "system.txt"
+    if not path.exists():
+        return 0, None
+    text = path.read_text(encoding="utf-8")
+    return int(re.search(r"^system (\d+)$", text, re.M).group(1)), re.search(r"^kernel \d+ ([0-9a-f]{64})$", text, re.M).group(1)
+
+
+def clean_files(folder, keep):
+    for path in folder.iterdir():
+        if FILE_NAME.fullmatch(path.name) and path.name not in keep:
+            path.unlink()
+
+
+def check_key(private_key, header):
     if public_bytes(private_key) != read_header_key(header):
         raise Problem("This is not the key that is built into Folf-OS (src/intf/package_key.h)")
 
+
+def build(site, programs_folder, private_key, header):
+    check_key(private_key, header)
     old_number, old = read_old_list(site)
     lines, files, rows = [], {}, []
     for name, version, description in read_programs(site):
@@ -156,10 +179,7 @@ def build(site, programs_folder, private_key, header):
     for file_hash, data in files.items():
         (folder / file_hash).write_bytes(data)
     # keep the last versions a little longer, for systems that just got the old list
-    keep = set(files) | {file_hash for _, file_hash in old.values()}
-    for path in folder.iterdir():
-        if FILE_NAME.fullmatch(path.name) and path.name not in keep:
-            path.unlink()
+    clean_files(folder, set(files) | {file_hash for _, file_hash in old.values()} | {read_system(site)[1]})
 
     (site / "packages.txt").write_bytes(f"folf-packages 1\nsignature {signature}\n".encode() + signed)
     (site / ".nojekyll").write_bytes(b"") # GitHub Pages must not change anything
@@ -168,6 +188,42 @@ def build(site, programs_folder, private_key, header):
         "<h1>Folf-OS packages</h1>\n<p>In Folf-OS, type <code>pkg install</code> and a name.</p>\n"
         "<table>\n" + "\n".join(rows) + "\n</table>\n", encoding="utf-8")
     return old_number + 1, len(lines)
+
+
+# ---- Folf-OS itself ----
+
+def build_system(site, kernel, about, private_key, header, version_header):
+    check_key(private_key, header)
+    if not ABOUT.fullmatch(about):
+        raise Problem("The description has up to 70 plain characters")
+
+    text = version_header.read_text(encoding="utf-8")
+    number = int(re.search(r"#define SYSTEM_NUMBER (\d+)", text).group(1))
+    version = re.search(r'#define SYSTEM_VERSION "([^"]*)"', text).group(1)
+    if not VERSION.fullmatch(version):
+        raise Problem("SYSTEM_VERSION is up to 8 characters, like 1.0")
+
+    # A mistake here would reach everyone, so make sure this is the right file.
+    data = kernel.read_bytes()
+    if data[:4] != b"\x7fELF" or len(data) > MAX_SIZE:
+        raise Problem(f"{kernel} is not Folf-OS")
+    if f"Folf-OS version {version}, number {number}\0".encode() not in data and f"Folf-OS version {version}, number {number}\n".encode() not in data:
+        raise Problem(f"{kernel} is not version {version}, number {number}. Build Folf-OS again.")
+    if public_bytes(private_key) not in data:
+        raise Problem(f"{kernel} doesn't have your key, so it could never be updated again")
+
+    file_hash = hashlib.sha256(data).hexdigest()
+    old_number, old_hash = read_system(site)
+    if number < old_number or (number == old_number and file_hash != old_hash):
+        raise Problem(f"Number {old_number} is already offered. Raise SYSTEM_NUMBER in src/intf/version.h and build again.")
+
+    signed = f"system {number}\nversion {version}\nkernel {len(data)} {file_hash}\nabout {about}\n".encode()
+    folder = site / "files"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / file_hash).write_bytes(data)
+    clean_files(folder, {file_hash, old_hash} | {package_hash for _, package_hash in read_old_list(site)[1].values()})
+    (site / "system.txt").write_bytes(f"folf-system 1\nsignature {private_key.sign(signed).hex()}\n".encode() + signed)
+    return version, number
 
 
 # ---- Commands ----
@@ -179,6 +235,9 @@ def main():
     commands.add_parser("key", help="make your signing key")
     build_parser = commands.add_parser("build", help="build the package site")
     build_parser.add_argument("site", type=pathlib.Path, help="folder with programs.txt")
+    system_parser = commands.add_parser("system", help="offer this Folf-OS as an update")
+    system_parser.add_argument("site", type=pathlib.Path, help="folder with programs.txt")
+    system_parser.add_argument("about", help="what is new, in a few words")
     arguments = parser.parse_args()
 
     if arguments.command == "key":
@@ -191,6 +250,10 @@ def main():
         print(f"Your private key is in {arguments.key}")
         print("Make a backup of it, and never share it or put it on GitHub.")
         print("The public key is now in src/intf/package_key.h. Build and install Folf-OS again to use it.")
+    elif arguments.command == "system":
+        private_key = load_key(arguments.key, getpass.getpass("Password of the key: "))
+        version, number = build_system(arguments.site, KERNEL, arguments.about, private_key, KEY_HEADER, VERSION_HEADER)
+        print(f"Folf-OS {version}, number {number}, is ready in {arguments.site}")
     else:
         private_key = load_key(arguments.key, getpass.getpass("Password of the key: "))
         number, count = build(arguments.site, PROGRAMS, private_key, KEY_HEADER)

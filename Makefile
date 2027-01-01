@@ -62,7 +62,8 @@ build-x86_64: $(kernel_object_files) $(x86_64_object_files) $(program_files) $(p
 	mkdir -p $(ISO)/boot/install $(ISO)/boot/programs && \
 	cp $(program_files) $(ISO)/boot/programs/ && \
 	cp $(GRUB)/boot.img $(ISO)/boot/install/boot.img && \
-	grub-mkimage -O i386-pc -d $(GRUB) -p "(,msdos1)/boot/grub" -c src/targets/x86_64/installed.cfg -o $(ISO)/boot/install/core.img biosdisk part_msdos fat multiboot2 boot && \
+	grub-mkimage -O i386-pc -d $(GRUB) -p "(,msdos1)/boot/grub" -o $(ISO)/boot/install/core.img biosdisk part_msdos fat multiboot2 boot normal test loadenv && \
+	tr -d '\r' < src/targets/x86_64/installed.cfg > $(ISO)/boot/install/disk.cfg && \
 	grub-mkrescue -d $(GRUB) -o dist/x86_64/kernel.iso $(ISO)
 
 # Test the file system, network and memory code on this computer, without booting
@@ -76,6 +77,7 @@ test:
 	$(TEST_CC) -O1 tests/crypto_test.c src/impl/kernel/cipher.c src/impl/kernel/x25519.c src/impl/kernel/sha256.c src/impl/kernel/sha512.c src/impl/kernel/signature.c src/impl/kernel/number25519.c -o build/tests/crypto_test && \
 	$(TEST_CC) -O1 tests/tls_test.c src/impl/kernel/cipher.c src/impl/kernel/x25519.c src/impl/kernel/number25519.c src/impl/kernel/sha256.c -o build/tests/tls_test && \
 	$(TEST_CC) -O1 tests/package_test.c src/impl/kernel/signature.c src/impl/kernel/number25519.c src/impl/kernel/sha512.c -o build/tests/package_test && \
+	$(TEST_CC) -O1 tests/update_test.c src/impl/kernel/fat.c src/impl/kernel/names.c src/impl/kernel/new_file.c -o build/tests/update_test && \
 	$(TEST_CC) tests/memory_test.c src/impl/kernel/pages.c src/impl/kernel/memory.c -o build/tests/memory_test && \
 	$(TEST_CC) tests/elf_test.c src/impl/kernel/elf.c -o build/tests/elf_test && \
 	$(TEST_CC) -DPASSWORD_ROUNDS=100 tests/accounts_test.c src/impl/kernel/accounts.c src/impl/kernel/permissions.c src/impl/kernel/sha256.c src/impl/kernel/location.c src/impl/kernel/fat.c src/impl/kernel/names.c -o build/tests/accounts_test && \
@@ -84,6 +86,7 @@ test:
 	build/tests/crypto_test && \
 	build/tests/tls_test && \
 	build/tests/package_test && \
+	build/tests/update_test && \
 	build/tests/memory_test && \
 	build/tests/elf_test && \
 	build/tests/accounts_test

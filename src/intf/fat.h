@@ -105,8 +105,11 @@ enum FatResult fat_make_folder(struct FatVolume* volume, const char* path);
 // Delete a file or an empty folder.
 enum FatResult fat_remove(struct FatVolume* volume, const struct FatEntry* entry);
 
-// Protect a file from being deleted.
-enum FatResult fat_set_read_only(struct FatVolume* volume, const struct FatEntry* entry);
+// Protect a file from being deleted, or stop that.
+enum FatResult fat_set_read_only(struct FatVolume* volume, const struct FatEntry* entry, bool is_read_only);
+
+// Replace everything in a file of exactly one sector, in one step.
+enum FatResult fat_rewrite_sector(struct FatVolume* volume, const struct FatEntry* entry, const uint8_t data[SECTOR_SIZE]);
 
 // Check that a new file or folder could be made here.
 enum FatResult fat_can_create(struct FatVolume* volume, const char* path);

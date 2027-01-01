@@ -19,7 +19,7 @@ be moved off it.
 - **Installer:** lists disks with sizes, warns that the whole disk is erased,
   and only continues after `ERASE` is typed. Copies Folf-OS and GRUB.
 - **Installed disk:** GRUB in the first 1 MB, then one FAT partition with the
-  kernel at `/boot/kernel.bin`. GRUB starts it with the option `installed`, which
+  kernel at `/boot/kernel.a` (and `kernel.b` after an update). GRUB starts it with the option `installed`, which
   skips the menu and opens that drive.
 
 ## Other ways considered
@@ -36,8 +36,8 @@ be moved off it.
 - Disks must use an MBR partition table (or none), with 512-byte sectors.
   FAT12, exFAT, NTFS and GPT are not supported.
 - Starting an installed disk needs a BIOS, or Legacy Boot (CSM) on newer PCs.
-- To move to a newer Folf-OS, install it again, which erases the disk. Copy your
-  files to another drive first.
+- Installing always erases the disk. To move to a newer Folf-OS, use `update`
+  instead (see [updates.md](updates.md)).
 - There is no clock, so files are dated 1 January 1980.
 
 ## Rules that protect files

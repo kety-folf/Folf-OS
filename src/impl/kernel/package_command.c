@@ -1,14 +1,12 @@
 #include "package_command.h"
 #include "fat.h"
-#include "http.h"
-#include "keyboard.h"
 #include "location.h"
 #include "memory.h"
-#include "net.h"
 #include "new_file.h"
 #include "open_files.h"
 #include "package_key.h"
 #include "package_list.h"
+#include "package_site.h"
 #include "permissions.h"
 #include "print.h"
 #include "sha256.h"
@@ -20,51 +18,13 @@
 // A package is one program in /programs. Which version is there follows from
 // its hash, so nothing else has to be remembered.
 
-#define SITE_FILE "/pkgsite.txt"
-#define SITE_SIZE 200
-
 static struct PackageList list;
 
-static void print_problem(const char* name, const char* problem) {
-    print_set_color(PRINT_COLOR_LIGHT_RED, PRINT_COLOR_BLACK);
-    print_str(name);
-    print_str(": ");
-    print_str(problem);
-    print_newline();
-    print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_BLACK);
-}
-
 static struct FatVolume* get_volume() {
-    struct Drive* drive = permissions_is_portable() ? drives_find("ram") : permissions_installed_drive();
-
-    return &drive->volume;
+    return &package_site_drive()->volume;
 }
 
-// ---- Small files ----
-
-// Read the start of a file as text. False if there is no such file.
-static bool read_text(const char* path, char* text, size_t size) {
-    struct FatVolume* volume = get_volume();
-    struct FatEntry entry;
-    struct FatFile file;
-    uint8_t data[SECTOR_SIZE];
-    uint32_t length;
-
-    if (fat_find(volume, path, &entry) != FAT_OK || entry.is_folder) {
-        return false;
-    }
-    fat_open(volume, &entry, &file);
-    if (fat_read(&file, data, &length) != FAT_OK) {
-        return false;
-    }
-
-    if (length > size - 1) {
-        length = size - 1;
-    }
-    memcpy(text, data, length);
-    text[length] = '\0';
-    return true;
-}
+// ---- The list ----
 
 // Someone could send an old list, with programs that have known problems. So
 // remember the highest number, in two files: one is always complete.
@@ -74,7 +34,7 @@ static uint64_t read_number(const char* path) {
     char text[24];
     uint64_t number = 0;
 
-    if (!read_text(path, text, sizeof(text))) {
+    if (!package_site_read_setting(path, text, sizeof(text))) {
         return 0;
     }
     for (int i = 0; i < 18 && text[i] >= '0' && text[i] <= '9'; i++) {
@@ -122,117 +82,34 @@ static const char* check_number(uint64_t number) {
     return result == FAT_OK ? NULL : fat_error(result);
 }
 
-// ---- Downloading ----
-
-static bool should_stop() {
-    return keyboard_take_stop_key();
-}
-
-// Get a file from the package site.
-static const char* download(const char* folder, const char* name, const char* (*take)(const uint8_t*, uint32_t)) {
-    static struct HttpUrl url;
-    static char address[SITE_SIZE + 100];
-    const struct HttpHandlers handlers = { take, should_stop };
-    size_t length = 0;
-
-    if (!read_text(SITE_FILE, address, SITE_SIZE)) {
-        memcpy(address, PACKAGE_SITE, sizeof(PACKAGE_SITE));
-    }
-    while (address[length] > ' ') {
-        length++;
-    }
-    if (length > 0 && address[length - 1] != '/') {
-        address[length++] = '/';
-    }
-    memcpy(address + length, folder, strlen(folder));
-    length += strlen(folder);
-    memcpy(address + length, name, strlen(name) + 1);
-
-    const char* problem = http_read_url(address, &url);
-    return problem != NULL ? problem : http_get(&url, &handlers);
-}
-
-static char* list_text;
-static uint32_t list_size;
-
-static const char* take_list(const uint8_t* data, uint32_t length) {
-    if (length > PACKAGE_LIST_SIZE - list_size) {
-        return "the package list is too big";
-    }
-    memcpy(list_text + list_size, data, length);
-    list_size += length;
-    return NULL;
-}
-
 static const char* download_list() {
-    list_size = 0;
-    list_text = memory_alloc(PACKAGE_LIST_SIZE);
-    if (list_text == NULL) {
+    uint32_t size;
+    char* text = memory_alloc(PACKAGE_LIST_SIZE);
+
+    if (text == NULL) {
         return "not enough memory";
     }
 
-    const char* problem = download("", "packages.txt", take_list);
+    const char* problem = package_site_get_text("packages.txt", text, PACKAGE_LIST_SIZE, &size);
     if (problem == NULL) {
-        problem = package_list_read(list_text, list_size, package_key, &list);
+        problem = package_list_read(text, size, package_key, &list);
     }
-    memory_free(list_text);
+    memory_free(text);
     return problem != NULL ? problem : check_number(list.number);
 }
 
 // Get the newest list. False if that didn't work.
 static bool get_list() {
-    static const uint8_t no_key[sizeof(package_key)] = { 0 };
-
-    if (memcmp(package_key, no_key, sizeof(no_key)) == 0) {
-        print_problem("pkg", "this Folf-OS was built without a package key (see docs/packages.md)");
+    print_str("Getting the package list...");
+    if (!package_site_connect()) {
         return false;
     }
-
-    keyboard_take_stop_key(); // forget earlier ones
-    print_str("Getting the package list...");
-    enum NetResult connected = net_connect();
-    const char* problem = connected == NET_OK ? download_list() : net_error(connected);
+    const char* problem = download_list();
     print_erase_line();
     if (problem != NULL) {
-        print_problem("Package list", problem);
+        package_site_print_problem("Package list", problem);
     }
     return problem == NULL;
-}
-
-// The package that is being downloaded
-static const struct Package* wanted;
-static struct NewFile new_file;
-static struct Sha256 new_hash;
-
-static const char* take_package(const uint8_t* data, uint32_t length) {
-    if (length > wanted->size - new_file.size) {
-        return "the file is not the one in the package list";
-    }
-
-    sha256_add(&new_hash, data, length);
-    enum FatResult result = new_file_add(&new_file, data, length);
-    return result == FAT_OK ? NULL : fat_error(result);
-}
-
-static const char* download_package() {
-    char name[2 * SHA256_SIZE + 1];
-    uint8_t hash[SHA256_SIZE];
-
-    for (int i = 0; i < 2 * SHA256_SIZE; i++) {
-        name[i] = "0123456789abcdef"[wanted->hash[i / 2] >> (i % 2 == 0 ? 4 : 0) & 15];
-    }
-    name[2 * SHA256_SIZE] = '\0';
-
-    sha256_start(&new_hash);
-    const char* problem = download("files/", name, take_package);
-    if (problem != NULL) {
-        return problem;
-    }
-    sha256_finish(&new_hash, hash);
-    if (new_file.size != wanted->size || memcmp(hash, wanted->hash, SHA256_SIZE) != 0) {
-        return "the file is not the one in the package list";
-    }
-    return NULL;
 }
 
 // ---- What is installed ----
@@ -251,8 +128,6 @@ enum PackageState {
 static enum FatResult get_state(const struct Package* package, enum PackageState* state) {
     struct FatVolume* volume = get_volume();
     struct FatEntry entry;
-    struct FatFile file;
-    struct Sha256 sha;
     uint8_t hash[SHA256_SIZE];
     char path[PATH_SIZE];
 
@@ -274,22 +149,10 @@ static enum FatResult get_state(const struct Package* package, enum PackageState
         return FAT_OK;
     }
 
-    sha256_start(&sha);
-    fat_open(volume, &entry, &file);
-    while (1) {
-        uint8_t data[SECTOR_SIZE];
-        uint32_t length;
-
-        result = fat_read(&file, data, &length);
-        if (result != FAT_OK) {
-            return result;
-        }
-        if (length == 0) {
-            break;
-        }
-        sha256_add(&sha, data, length);
+    result = package_site_hash(volume, &entry, hash);
+    if (result != FAT_OK) {
+        return result;
     }
-    sha256_finish(&sha, hash);
     if (memcmp(hash, package->hash, SHA256_SIZE) == 0) {
         *state = INSTALLED;
     }
@@ -298,7 +161,7 @@ static enum FatResult get_state(const struct Package* package, enum PackageState
 
 // Remove a program, unless it is being read. Nothing happens if there is none.
 static const char* remove_program(const char* name, bool* was_there) {
-    struct Location location = { .drive = permissions_is_portable() ? drives_find("ram") : permissions_installed_drive() };
+    struct Location location = { .drive = package_site_drive() };
     struct FatEntry entry;
 
     make_path(name, location.path);
@@ -322,6 +185,7 @@ static const char* remove_program(const char* name, bool* was_there) {
 // ---- Commands ----
 
 static bool install(const struct Package* package) {
+    static struct NewFile new_file;
     struct FatVolume* volume = get_volume();
     char path[PATH_SIZE];
     bool was_there;
@@ -331,9 +195,8 @@ static bool install(const struct Package* package) {
     print_str("...");
 
     // the old version stays until the new one is complete and checked
-    wanted = package;
     new_file_start(&new_file, volume);
-    const char* problem = download_package();
+    const char* problem = package_site_get_file(package->hash, package->size, &new_file);
     if (problem == NULL) {
         enum FatResult result = fat_make_folder(volume, "/programs");
         problem = result == FAT_OK || result == FAT_EXISTS ? remove_program(package->name, &was_there) : fat_error(result);
@@ -347,7 +210,7 @@ static bool install(const struct Package* package) {
     print_erase_line();
     if (problem != NULL) {
         new_file_cancel(&new_file);
-        print_problem(package->name, problem);
+        package_site_print_problem(package->name, problem);
         return false;
     }
     print_str(was_there ? "Updated " : "Installed ");
@@ -362,7 +225,7 @@ static bool check_state(const struct Package* package, enum PackageState* state)
     enum FatResult result = get_state(package, state);
 
     if (result != FAT_OK) {
-        print_problem(package->name, fat_error(result));
+        package_site_print_problem(package->name, fat_error(result));
     }
     return result == FAT_OK;
 }
@@ -404,7 +267,7 @@ static void install_by_name(const char* name) {
     }
     const struct Package* package = package_list_find(&list, name);
     if (package == NULL) {
-        print_problem(name, "there is no package with this name (see: pkg list)");
+        package_site_print_problem(name, "there is no package with this name (see: pkg list)");
     } else if (check_state(package, &state)) {
         if (state == INSTALLED) {
             print_str("The newest version is already installed\n");
@@ -442,16 +305,16 @@ static void remove_by_name(const char* name) {
         bool is_letter = to_lower(*character) >= 'a' && to_lower(*character) <= 'z';
 
         if ((!is_letter && (*character < '0' || *character > '9')) || character - name >= 8) {
-            print_problem(name, "not the name of a package");
+            package_site_print_problem(name, "not the name of a package");
             return;
         }
     }
 
     const char* problem = remove_program(name, &was_there);
     if (problem != NULL) {
-        print_problem(name, problem);
+        package_site_print_problem(name, problem);
     } else if (!was_there) {
-        print_problem(name, "not installed");
+        package_site_print_problem(name, "not installed");
     } else {
         print_str("Removed\n");
     }
@@ -474,7 +337,7 @@ void command_pkg(char* action, char* name) {
         return;
     }
     if (!permissions_is_portable() && !permissions_is_admin()) {
-        print_problem("pkg", "only admins can change programs");
+        package_site_print_problem("pkg", "only admins can change programs");
         return;
     }
 

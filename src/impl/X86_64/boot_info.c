@@ -111,9 +111,27 @@ static const struct Tag* next_tag(const struct Tag* tag) {
     return tag;
 }
 
+static bool has_word(const char* text, const char* word) {
+    size_t length = strlen(word);
+
+    while (*text != '\0') {
+        size_t end = 0;
+
+        while (text[end] != '\0' && text[end] != ' ') {
+            end++;
+        }
+        if (end == length && memcmp(text, word, length) == 0) {
+            return true;
+        }
+        text += text[end] == ' ' ? end + 1 : end;
+    }
+
+    return false;
+}
+
 bool boot_info_has_option(const char* option) {
     for (const struct Tag* tag = next_tag(NULL); tag != NULL; tag = next_tag(tag)) {
-        if (tag->type == TAG_OPTIONS && strcmp(((const struct OptionsTag*) tag)->text, option) == 0) {
+        if (tag->type == TAG_OPTIONS && has_word(((const struct OptionsTag*) tag)->text, option)) {
             return true;
         }
     }

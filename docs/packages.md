@@ -75,7 +75,9 @@ packages there still need the right signature.
 |---|---|
 | `tools/packages.py` | Makes the key and the site |
 | `kernel/package_command.c` | The `pkg` command |
-| `kernel/package_list.c` | Checks and reads the list |
+| `kernel/package_site.c` | Downloads from the site, and checks the hash |
+| `kernel/package_list.c` | Reads the list |
+| `kernel/signed_text.c` | Checks that a text file is signed |
 | `kernel/signature.c` | Checks Ed25519 signatures |
 | `kernel/sha512.c` | A hash that signatures need |
 | `kernel/number25519.c` | Calculating with very big numbers |
@@ -86,7 +88,7 @@ The highest list number that was seen is in `/boot/packages.a` and
 ## Limits
 
 - A package is one program of up to 16 MB, and there can be 100 packages.
-- Folf-OS itself can't be updated this way yet.
+- Folf-OS itself is updated in another way (see [updates.md](updates.md)).
 - If the power fails at the wrong moment during an update, that program can be
   missing. Install it again.
 - If your private key is stolen, the only solution is a new key in a new version

@@ -13,7 +13,7 @@ struct BootFile {
 // Call first, with the address GRUB gave to the kernel.
 void boot_info_init(uint64_t address);
 
-// Is this exactly what comes after the kernel's name on the multiboot2 line?
+// Is this one of the words after the kernel's name on the multiboot2 line?
 bool boot_info_has_option(const char* option);
 
 // Call a function for each part of memory that is RAM, or that already holds

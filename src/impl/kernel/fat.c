@@ -712,7 +712,7 @@ enum FatResult fat_remove(struct FatVolume* volume, const struct FatEntry* entry
     return result == FAT_OK ? flush(volume) : result;
 }
 
-enum FatResult fat_set_read_only(struct FatVolume* volume, const struct FatEntry* entry) {
+enum FatResult fat_set_read_only(struct FatVolume* volume, const struct FatEntry* entry, bool is_read_only) {
     uint8_t* data;
     enum FatResult result = load_entry(volume, entry->folder, entry->last_index, &data);
 
@@ -720,12 +720,23 @@ enum FatResult fat_set_read_only(struct FatVolume* volume, const struct FatEntry
         return result;
     }
 
-    data[11] |= ATTRIBUTE_READ_ONLY;
+    if (is_read_only) {
+        data[11] |= ATTRIBUTE_READ_ONLY;
+    } else {
+        data[11] &= ~ATTRIBUTE_READ_ONLY;
+    }
     result = save_entry(volume);
     return result == FAT_OK ? flush(volume) : result;
 }
 
 // ---- Files ----
+
+enum FatResult fat_rewrite_sector(struct FatVolume* volume, const struct FatEntry* entry, const uint8_t data[SECTOR_SIZE]) {
+    if (entry->is_folder || entry->size != SECTOR_SIZE || !is_cluster(volume, entry->cluster)) {
+        return FAT_DAMAGED;
+    }
+    return write_data(volume, cluster_sector(volume, entry->cluster), data) ? flush(volume) : FAT_DEVICE_ERROR;
+}
 
 void fat_open(struct FatVolume* volume, const struct FatEntry* entry, struct FatFile* file) {
     file->volume = volume;

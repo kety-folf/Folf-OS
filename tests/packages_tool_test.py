@@ -73,6 +73,40 @@ class PackagesTest(unittest.TestCase):
         with self.assertRaisesRegex(packages.Problem, "not the key"):
             packages.build(self.site, self.programs, other, self.header)
 
+    def system(self, number, version="1.0", kernel_number=None, key=None, about="Adds a clock"):
+        folder = self.site.parent
+        (folder / "version.h").write_text(f'#define SYSTEM_NUMBER {number}\n#define SYSTEM_VERSION "{version}"\n')
+        kernel = b"\x7fELF" + f"Folf-OS version {version}, number {kernel_number or number}\n".encode()
+        (folder / "kernel.bin").write_bytes(kernel + (key or packages.public_bytes(self.key)))
+        return packages.build_system(self.site, folder / "kernel.bin", about, self.key, self.header, folder / "version.h")
+
+    def test_system(self):
+        self.build()
+        self.assertEqual(self.system(1), ("1.0", 1))
+        first, second, signed = (self.site / "system.txt").read_bytes().split(b"\n", 2)
+        self.key.public_key().verify(bytes.fromhex(second.split()[1].decode()), signed)
+        file_hash = packages.read_system(self.site)[1]
+        self.assertEqual(hashlib.sha256((self.site / "files" / file_hash).read_bytes()).hexdigest(), file_hash)
+        self.assertEqual(self.system(1), ("1.0", 1))
+        with self.assertRaisesRegex(packages.Problem, "already offered"):
+            self.system(1, "1.1")
+        self.assertEqual(self.system(2, "1.1"), ("1.1", 2))
+        with self.assertRaisesRegex(packages.Problem, "already offered"):
+            self.system(1)
+        with self.assertRaisesRegex(packages.Problem, "Build Folf-OS again"):
+            self.system(3, kernel_number=2)
+        with self.assertRaisesRegex(packages.Problem, "your key"):
+            self.system(3, key=bytes(32))
+        with self.assertRaises(packages.Problem):
+            self.system(3, about="two\nlines")
+
+        # neither command may delete the other's files
+        self.build()
+        self.build()
+        self.system(3, "1.2")
+        names = {path.name for path in (self.site / "files").iterdir()}
+        self.assertLessEqual({packages.read_system(self.site)[1]} | {h for _, h in packages.read_old_list(self.site)[1].values()}, names)
+
     def test_mistakes(self):
         for line in ["hello 1.0", "Hello 1.0 x", "../hello 1.0 x", "toolongname 1.0 x", "hello v1 x", "hello 1.0 caf\u00e9",
                      "hello 1.0 " + "x" * 46, "missing 1.0 x", "hello 1.0 x\nhello 1.1 x"]:

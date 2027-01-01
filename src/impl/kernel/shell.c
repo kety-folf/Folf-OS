@@ -14,6 +14,7 @@
 #include "print.h"
 #include "program.h"
 #include "string.h"
+#include "system_update.h"
 
 #define LINE_SIZE 256
 #define LINES_PER_PAGE 23
@@ -476,6 +477,7 @@ static const struct Command commands[] = {
     { "ping", "<address>", "check a computer answers, like github.com", 1, command_ping },
     { "get", "<url> [file]", "download a file from the web", 1, command_get },
     { "pkg", "<what> [name]", "get more programs (type pkg to see how)", 0, command_pkg },
+    { "update", "[back]", "get a newer Folf-OS, or the old one back", 0, command_update },
     { "hardware", "", "list PCI devices", 0, command_hardware },
     { "memory", "", "show how much memory is used", 0, command_memory },
     { "crash", "<how>", "test the crash screen", 0, command_crash },

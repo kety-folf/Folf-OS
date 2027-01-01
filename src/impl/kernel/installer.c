@@ -1,5 +1,6 @@
 #include "installer.h"
 #include "boot_info.h"
+#include "boot_state.h"
 #include "drives.h"
 #include "input.h"
 #include "keyboard.h"
@@ -13,7 +14,7 @@
 // How an installed disk is laid out:
 //   sector 0        GRUB's first stage and the partition table
 //   sector 1...     the rest of GRUB
-//   sector 2048...  one FAT partition, with the kernel at /boot/kernel.bin
+//   sector 2048...  one FAT partition, with the kernel at /boot/kernel.a
 #define PARTITION_START 2048
 #define MIN_DISK_SECTORS (16 * 2048) // 16 MB
 #define BOOT_CODE_SIZE 440
@@ -22,6 +23,7 @@ struct InstallFiles {
     struct BootFile boot; // GRUB's first stage
     struct BootFile core; // the rest of GRUB
     struct BootFile kernel;
+    struct BootFile config; // tells GRUB what to start
 };
 
 static void print_disk(int number) {
@@ -123,15 +125,24 @@ static bool is_same_file(struct FatVolume* volume, const struct FatEntry* entry,
     return done == source->size;
 }
 
-static bool install_kernel(struct FatVolume* volume, const struct BootFile* kernel) {
+static bool install_file(struct FatVolume* volume, const char* path, const struct BootFile* file) {
     struct FatEntry entry;
 
     // read-only, so that rm can't stop Folf-OS from starting
+    return fat_write_whole(volume, path, file->data, file->size) == FAT_OK
+        && fat_find(volume, path, &entry) == FAT_OK
+        && is_same_file(volume, &entry, file)
+        && fat_set_read_only(volume, &entry, true) == FAT_OK;
+}
+
+static bool install_kernel(struct FatVolume* volume, const struct InstallFiles* files) {
+    const struct BootState state = { .good = 'a' };
+
     return fat_make_folder(volume, "/boot") == FAT_OK
-        && fat_write_whole(volume, "/boot/kernel.bin", kernel->data, kernel->size) == FAT_OK
-        && fat_find(volume, "/boot/kernel.bin", &entry) == FAT_OK
-        && is_same_file(volume, &entry, kernel)
-        && fat_set_read_only(volume, &entry) == FAT_OK;
+        && fat_make_folder(volume, "/boot/grub") == FAT_OK
+        && install_file(volume, boot_slot_path('a'), &files->kernel)
+        && install_file(volume, "/boot/grub/grub.cfg", &files->config)
+        && boot_state_write(volume, &state) == FAT_OK;
 }
 
 // A secret that GRUB gives to the kernel, so that it knows which disk it was
@@ -143,7 +154,7 @@ static bool install_disk_id(struct FatVolume* volume) {
     random_bytes(id, sizeof(id));
     return fat_write_whole(volume, DISK_ID_PATH, id, sizeof(id)) == FAT_OK
         && fat_find(volume, DISK_ID_PATH, &entry) == FAT_OK
-        && fat_set_read_only(volume, &entry) == FAT_OK;
+        && fat_set_read_only(volume, &entry, true) == FAT_OK;
 }
 
 static void set32(uint8_t* data, uint32_t value) {
@@ -193,7 +204,7 @@ static const char* install(struct BlockDevice* disk, const struct InstallFiles* 
     }
 
     print_str("Copying Folf-OS...\n");
-    if (!install_kernel(&volume, &files->kernel) || !install_disk_id(&volume)) {
+    if (!install_kernel(&volume, files) || !install_disk_id(&volume)) {
         return "can't copy the kernel";
     }
     if (program_copy_all(&volume) != FAT_OK) {
@@ -217,6 +228,7 @@ void installer_run() {
 
     if (!boot_info_find_file("boot.img", &files.boot) || files.boot.size != SECTOR_SIZE
         || !boot_info_find_file("core.img", &files.core) || files.core.size > (PARTITION_START - 1) * SECTOR_SIZE
+        || !boot_info_find_file("disk.cfg", &files.config)
         || !boot_info_find_file("kernel.bin", &files.kernel)) {
         print_str("The files needed to install are missing from the boot disc.\n");
         return;

@@ -364,7 +364,7 @@ static void test_long_names(void (*new_volume)()) {
 
     // read-only files can't be deleted
     CHECK(fat_find(&volume, "/a.txt", &entry) == FAT_OK);
-    CHECK(fat_set_read_only(&volume, &entry) == FAT_OK);
+    CHECK(fat_set_read_only(&volume, &entry, true) == FAT_OK);
     CHECK(raw_root()[11] == 0x21);
     CHECK(remove_path("/a.txt") == FAT_READ_ONLY);
 }
