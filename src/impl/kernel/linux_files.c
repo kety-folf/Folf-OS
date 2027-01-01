@@ -219,9 +219,28 @@ int64_t linux_open(int folder, uint64_t path, int flags) {
     return number;
 }
 
+int64_t linux_add_watch(struct LinuxWatch* watch, int flags) {
+    int number = find_number(0);
+
+    if (flags & ~FLAG_CLOSE_ON_START) {
+        return LINUX_BAD_VALUE;
+    }
+    struct LinuxFile* file = number < 0 ? NULL : make_file(LINUX_WATCH, flags | FLAG_BOTH);
+    if (file == NULL) {
+        return number < 0 ? number : LINUX_NO_MEMORY;
+    }
+    file->watch = watch;
+    set_number(number, file);
+    return number;
+}
+
 static int64_t release(struct LinuxFile* file) {
     if (--file->users > 0) {
         return 0;
+    }
+    linux_forget_watched(file);
+    if (file->kind == LINUX_WATCH) {
+        linux_close_watch(file->watch);
     }
     enum FatResult result = stream_release(file->stream);
     memory_free(file);
@@ -531,6 +550,9 @@ static int64_t read_any(uint64_t number, uint64_t address, uint64_t size, const 
     if (file->kind == LINUX_FOLDER) {
         return LINUX_IS_A_FOLDER;
     }
+    if (file->kind == LINUX_WATCH) {
+        return LINUX_BAD_VALUE;
+    }
     if (!user_memory_check(address, size, true)) {
         return LINUX_BAD_ADDRESS;
     }
@@ -563,6 +585,9 @@ static int64_t write_any(uint64_t number, uint64_t address, uint64_t size, const
 
     if (file == NULL || !linux_can_write(file)) {
         return LINUX_BAD_FILE;
+    }
+    if (file->kind == LINUX_WATCH) {
+        return LINUX_BAD_VALUE;
     }
     if (!user_memory_check(address, size, false)) {
         return LINUX_BAD_ADDRESS;

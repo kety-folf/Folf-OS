@@ -45,28 +45,35 @@ static int16_t get_socket_ready(const struct Socket* socket) {
         | (state.is_cut ? NO_WRITER : 0) | (state.has_problem ? NO_READER : 0);
 }
 
+bool linux_can_wait(const struct LinuxFile* file) {
+    return file->kind == LINUX_TERMINAL || file->kind == LINUX_PIPE || file->kind == LINUX_SOCKET || file->kind == LINUX_WATCH;
+}
+
+int16_t linux_get_ready(const struct LinuxFile* file, int16_t wanted) {
+    if (file->kind == LINUX_WATCH) {
+        return wanted & (linux_watch_is_ready(file->watch) ? READY_READ : 0);
+    }
+    if (file->kind == LINUX_SOCKET) {
+        return get_socket_ready(file->stream->socket) & (wanted | NO_WRITER | NO_READER);
+    }
+    if (file->kind == LINUX_PIPE) {
+        bool is_reader = linux_can_read(file);
+        int16_t ready = is_reader ? (stream_waiting(file->stream) > 0 ? READY_READ : 0) : stream_can_write(file->stream) ? READY_WRITE : 0;
+
+        return (wanted & ready) | (!stream_is_cut(file->stream) ? 0 : is_reader ? NO_WRITER : NO_READER);
+    }
+
+    bool can_read = file->kind != LINUX_TERMINAL || linux_terminal_has_keys();
+    return wanted & ((can_read ? READY_READ : 0) | READY_WRITE);
+}
+
 static int16_t get_ready(const struct Question* question) {
     if (question->number < 0) {
         return 0;
     }
 
     const struct LinuxFile* file = linux_get_file(question->number);
-    if (file == NULL) {
-        return NOT_OPEN;
-    }
-
-    if (file->kind == LINUX_SOCKET) {
-        return get_socket_ready(file->stream->socket) & (question->wanted | NO_WRITER | NO_READER);
-    }
-    if (file->kind == LINUX_PIPE) {
-        bool is_reader = linux_can_read(file);
-        int16_t ready = is_reader ? (stream_waiting(file->stream) > 0 ? READY_READ : 0) : stream_can_write(file->stream) ? READY_WRITE : 0;
-
-        return (question->wanted & ready) | (!stream_is_cut(file->stream) ? 0 : is_reader ? NO_WRITER : NO_READER);
-    }
-
-    bool can_read = file->kind != LINUX_TERMINAL || linux_terminal_has_keys();
-    return question->wanted & ((can_read ? READY_READ : 0) | READY_WRITE);
+    return file != NULL ? linux_get_ready(file, question->wanted) : NOT_OPEN;
 }
 
 int64_t linux_wait(uint64_t address, uint64_t count, int64_t wait) {
@@ -218,11 +225,12 @@ int64_t linux_select(int count, const uint64_t addresses[3], uint64_t time_addre
     return result;
 }
 
-int64_t linux_wait_time(uint64_t address, uint64_t count, uint64_t time_address) {
+int64_t linux_read_wait(uint64_t time_address, int64_t* wait) {
     struct Time time;
 
     if (time_address == 0) {
-        return linux_wait(address, count, -1); // as long as it takes
+        *wait = -1; // as long as it takes
+        return 0;
     }
     if (!user_memory_check(time_address, sizeof(time), false)) {
         return LINUX_BAD_ADDRESS;
@@ -233,5 +241,13 @@ int64_t linux_wait_time(uint64_t address, uint64_t count, uint64_t time_address)
     }
 
     int64_t seconds = time.seconds < UINT32_MAX ? time.seconds : UINT32_MAX;
-    return linux_wait(address, count, seconds * 1000 + (time.billionths + 999999) / 1000000);
+    *wait = seconds * 1000 + (time.billionths + 999999) / 1000000;
+    return 0;
+}
+
+int64_t linux_wait_time(uint64_t address, uint64_t count, uint64_t time_address) {
+    int64_t wait;
+    int64_t problem = linux_read_wait(time_address, &wait);
+
+    return problem != 0 ? problem : linux_wait(address, count, wait);
 }

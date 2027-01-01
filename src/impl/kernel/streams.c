@@ -14,6 +14,7 @@ struct Pipe {
     int writers;
     uint32_t start;
     uint32_t length;
+    uint64_t written; // ever
     uint8_t data[PIPE_SIZE];
 };
 
@@ -201,6 +202,7 @@ static int64_t write_pipe(struct Pipe* pipe, const uint8_t* data, uint64_t size,
         memcpy(pipe->data + end, data + done, first);
         memcpy(pipe->data, data + done + first, length - first);
         pipe->length += length;
+        pipe->written += length;
         done += length;
     }
 
@@ -303,6 +305,18 @@ bool stream_is_cut(const struct Stream* stream) {
     }
     return (stream->kind == STREAM_PIPE_READER && stream->pipe->writers == 0)
         || (stream->kind == STREAM_PIPE_WRITER && stream->pipe->readers == 0);
+}
+
+uint64_t stream_news(const struct Stream* stream) {
+    const struct Pipe* pipe = stream->pipe;
+
+    switch (stream->kind) {
+        case STREAM_SOCKET: return socket_news(stream->socket);
+        // the end is one more
+        case STREAM_PIPE_READER: return pipe->written + (pipe->writers == 0);
+        case STREAM_PIPE_WRITER: return pipe->written - pipe->length + (pipe->readers == 0);
+        default: return 0;
+    }
 }
 
 uint32_t stream_waiting(const struct Stream* stream) {

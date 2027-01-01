@@ -90,6 +90,7 @@ struct SocketState {
     uint32_t waiting; // bytes
 };
 void socket_get_state(const struct Socket* socket, struct SocketState* state);
+uint64_t socket_news(const struct Socket* socket); // as in streams.h
 
 // How many ms to wait at most, or 0 for no limit
 void socket_set_limits(struct Socket* socket, const uint32_t* reading, const uint32_t* writing);

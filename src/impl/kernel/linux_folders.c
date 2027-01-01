@@ -177,10 +177,10 @@ static int64_t give_info(uint64_t address, enum LinuxFileKind kind, const struct
     info.user = linux_get_user();
     info.group = info.user;
     if (entry == NULL) {
-        bool is_device = kind != LINUX_PIPE && kind != LINUX_SOCKET && kind != LINUX_TEXT;
+        bool is_device = kind != LINUX_PIPE && kind != LINUX_SOCKET && kind != LINUX_TEXT && kind != LINUX_WATCH;
 
         info.mode = kind == LINUX_PIPE ? TYPE_PIPE | 0600 : kind == LINUX_SOCKET ? TYPE_SOCKET | 0777
-            : kind == LINUX_TEXT ? TYPE_FILE | EVERYONE_READ : TYPE_DEVICE | 0666;
+            : kind == LINUX_TEXT ? TYPE_FILE | EVERYONE_READ : kind == LINUX_WATCH ? 0600 : TYPE_DEVICE | 0666;
         info.device_type = is_device ? get_device_type(kind) : 0;
         info.size = size;
         info.number = kind;

@@ -79,4 +79,7 @@ bool stream_can_write(const struct Stream* stream);
 // Is the other end of the pipe or socket gone?
 bool stream_is_cut(const struct Stream* stream);
 
+// Changes each time something happens that can be read, or that makes room for writing.
+uint64_t stream_news(const struct Stream* stream);
+
 uint32_t stream_waiting(const struct Stream* stream); // bytes that can be read from a pipe or socket

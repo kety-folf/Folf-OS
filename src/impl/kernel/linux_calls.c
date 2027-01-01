@@ -108,6 +108,7 @@ enum LinuxCall {
     CALL_gettid = 186,
     CALL_tkill = 200,
     CALL_time = 201,
+    CALL_epoll_create = 213,
     CALL_futex = 202,
     CALL_getdents64 = 217,
     CALL_set_tid_address = 218,
@@ -116,6 +117,8 @@ enum LinuxCall {
     CALL_clock_getres = 229,
     CALL_clock_nanosleep = 230,
     CALL_exit_group = 231,
+    CALL_epoll_wait = 232,
+    CALL_epoll_ctl = 233,
     CALL_tgkill = 234,
     CALL_openat = 257,
     CALL_mkdirat = 258,
@@ -129,7 +132,9 @@ enum LinuxCall {
     CALL_pselect6 = 270,
     CALL_ppoll = 271,
     CALL_set_robust_list = 273,
+    CALL_epoll_pwait = 281,
     CALL_accept4 = 288,
+    CALL_epoll_create1 = 291,
     CALL_dup3 = 292,
     CALL_pipe2 = 293,
     CALL_prlimit64 = 302,
@@ -137,6 +142,7 @@ enum LinuxCall {
     CALL_renameat2 = 316,
     CALL_getrandom = 318,
     CALL_faccessat2 = 439,
+    CALL_epoll_pwait2 = 441,
 };
 
 #define HERE LINUX_CURRENT_FOLDER
@@ -163,6 +169,16 @@ static int64_t select_time(int count, const uint64_t sets[3], uint64_t time, uin
     }
     int64_t problem = linux_block_for_call(signals[0], signals[1]);
     return problem != 0 ? problem : linux_unblock_after_call(linux_select(count, sets, time, false));
+}
+
+static int64_t wait_watch(const uint64_t values[6], bool is_exact) {
+    int64_t wait = (int) values[3];
+    int64_t problem = is_exact ? linux_read_wait(values[3], &wait) : 0;
+
+    if (problem == 0) {
+        problem = linux_block_for_call(values[4], values[5]);
+    }
+    return problem != 0 ? problem : linux_unblock_after_call(linux_wait_watch(values[0], values[1], values[2], wait));
 }
 
 static int64_t get_number() {
@@ -200,6 +216,13 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_ppoll: return wait_time(a, b, c, d, e);
         case CALL_select: return linux_select(a, &values[1], e, true);
         case CALL_pselect6: return select_time(a, &values[1], e, f);
+
+        case CALL_epoll_create: return (int) a > 0 ? linux_make_watch(0) : LINUX_BAD_VALUE;
+        case CALL_epoll_create1: return linux_make_watch(a);
+        case CALL_epoll_ctl: return linux_change_watch(a, b, c, d);
+        case CALL_epoll_wait: return linux_wait_watch(a, b, c, (int) d);
+        case CALL_epoll_pwait: return wait_watch(values, false);
+        case CALL_epoll_pwait2: return wait_watch(values, true);
 
         // sockets
         case CALL_socket: return linux_make_socket(a, b, c);

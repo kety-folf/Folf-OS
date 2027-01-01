@@ -14,13 +14,15 @@
 //
 // See docs/linux.md.
 
-#define LINUX_FILES 32
+#define LINUX_FILES 128
 #define LINUX_LINE_SIZE 256
 #define LINUX_TEXT_SIZE 64
 #define LINUX_SIGNALS 64
 
 // What an open file number stands for. Several numbers can share one, also in
 // different programs: a copy of a program has the same open files.
+struct LinuxWatch;
+
 enum LinuxFileKind {
     LINUX_NOTHING,
     LINUX_TERMINAL,
@@ -32,6 +34,7 @@ enum LinuxFileKind {
     LINUX_PIPE,
     LINUX_SOCKET,
     LINUX_TEXT, // a short file that isn't on the disk
+    LINUX_WATCH, // a list of files to wait for, see linux_watch.c
 };
 
 struct LinuxFile {
@@ -43,6 +46,7 @@ struct LinuxFile {
     struct SharedFile* file; // the one in the stream
     struct Location folder;
     char text[LINUX_TEXT_SIZE];
+    struct LinuxWatch* watch;
 };
 
 // Settings of the terminal, as Linux programs know them

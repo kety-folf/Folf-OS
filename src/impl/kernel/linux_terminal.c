@@ -126,6 +126,10 @@ bool linux_terminal_has_keys() {
     return get_input()->typed_start != get_input()->typed_end || (program_take_foreground() && keyboard_has_typed());
 }
 
+uint64_t linux_terminal_news() {
+    return console_current()->typed_end;
+}
+
 int64_t linux_terminal_read(uint8_t* data, uint64_t size) {
     struct LinuxInput* input = get_input();
 

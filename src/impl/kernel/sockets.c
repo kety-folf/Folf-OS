@@ -38,6 +38,8 @@ struct Socket {
     int room;
     int num_visitors; // that weren't accepted yet, only for local ones
     struct Socket* visitors[SOCKET_MOST_VISITORS];
+    uint32_t visitors_ever;
+    uint64_t news; // of what it had before, see socket_news
     struct Socket* next_named; // in the list of local ones with a name
 };
 
@@ -388,6 +390,7 @@ static int64_t connect_local(struct Socket* socket, const struct SocketAddress* 
             visitor->theirs = socket->ours;
             socket->theirs = server->ours;
             server->visitors[server->num_visitors++] = visitor;
+            server->visitors_ever++;
             return 0;
         }
 
@@ -680,6 +683,7 @@ int64_t socket_end(struct Socket* socket, bool reading, bool writing) {
             return SOCKET_NOT_CONNECTED; // both sides are done already
         }
     }
+    uint64_t news = socket_news(socket);
     if (reading) {
         socket->is_read_ended = true;
         stream_release(socket->input);
@@ -693,6 +697,7 @@ int64_t socket_end(struct Socket* socket, bool reading, bool writing) {
             net_poll();
         }
     }
+    socket->news += news - socket_news(socket) + 1; // the same as before, and one more
     return 0;
 }
 
@@ -740,6 +745,16 @@ void socket_get_state(const struct Socket* socket, struct SocketState* state) {
         state->can_read = info.has_visitor || info.waiting > 0 || state->is_ended;
         state->can_write = is_lost || info.is_ending || (info.state == CONNECTION_OPEN && info.room >= ROOM_TO_WRITE);
     }
+}
+
+uint64_t socket_news(const struct Socket* socket) {
+    struct ConnectionInfo info = { 0 };
+
+    if (socket->connection != NULL) {
+        connection_get_info(socket->connection, &info);
+    }
+    return socket->news + info.news + (socket->connection != NULL) + (socket->port != NULL ? socket->port->arrived : 0) + socket->visitors_ever + socket->is_connected
+        + (socket->input != NULL ? stream_news(socket->input) : 0) + (socket->output != NULL ? stream_news(socket->output) : 0);
 }
 
 void socket_set_limits(struct Socket* socket, const uint32_t* reading, const uint32_t* writing) {

@@ -47,6 +47,7 @@ struct ConnectionInfo {
     bool is_ending; // we won't send more
     bool is_delivered; // everything we sent has arrived, also the end
     bool has_visitor;
+    uint32_t news; // changes each time something arrives, or there is more room
     uint32_t our_address;
     uint32_t their_address;
     uint16_t our_port;

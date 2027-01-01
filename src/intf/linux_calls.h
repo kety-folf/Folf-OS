@@ -43,6 +43,7 @@ enum LinuxProblem {
     LINUX_NAME_TOO_LONG = -36,
     LINUX_UNKNOWN_CALL = -38,
     LINUX_NOT_EMPTY = -39,
+    LINUX_LOOP = -40,
     LINUX_NOT_A_SOCKET = -88,
     LINUX_NO_RECEIVER = -89,
     LINUX_TOO_LONG_MESSAGE = -90,
@@ -96,6 +97,7 @@ int64_t linux_make_pipe(uint64_t address, int flags);
 
 // Get a number for a socket, or close it if that doesn't work.
 int64_t linux_add_socket(struct Socket* socket, int flags);
+int64_t linux_add_watch(struct LinuxWatch* watch, int flags); // if it fails, the caller keeps it
 
 // Turn a result from streams.h or sockets.h into one for Linux programs. Writing when
 // nobody reads can end the program with a signal.
@@ -179,8 +181,27 @@ int64_t linux_terminal_settings(uint64_t command, uint64_t address);
 
 // True if something was typed that the program hasn't read.
 bool linux_terminal_has_keys();
+uint64_t linux_terminal_news(); // changes with every key
+
+// ---- linux_watch.c ----
+
+// Lists of files to wait for (epoll). Waiting is as in linux_wait.
+int64_t linux_make_watch(int flags);
+int64_t linux_change_watch(uint64_t list_number, int command, uint64_t number, uint64_t address);
+int64_t linux_wait_watch(uint64_t number, uint64_t address, int count, int64_t wait);
+
+void linux_close_watch(struct LinuxWatch* watch);
+bool linux_watch_is_ready(const struct LinuxWatch* watch);
+void linux_forget_watched(const struct LinuxFile* file); // it is closed now
 
 // ---- linux_wait.c ----
+
+// Can it ever make a program wait? And what of this can be done now without waiting?
+bool linux_can_wait(const struct LinuxFile* file);
+int16_t linux_get_ready(const struct LinuxFile* file, int16_t wanted);
+
+// Read a length of time in ms. 0, or what is wrong.
+int64_t linux_read_wait(uint64_t address, int64_t* wait);
 
 // Wait until one of the files is ready, for this many ms. Below 0 is forever.
 int64_t linux_wait(uint64_t address, uint64_t count, int64_t wait);

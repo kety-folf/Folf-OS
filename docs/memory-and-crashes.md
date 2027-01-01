@@ -43,6 +43,6 @@ To stop with a message when the kernel finds a problem itself, call
 ## Limits
 
 - Only the first 3 GB of RAM is used.
-- Folf-OS needs at least 12 MB, mostly for the 8 MB `ram:` drive.
+- Folf-OS needs at least 16 MB, mostly for the 8 MB `ram:` drive. The desktop needs 24 MB.
 - A mistake in the kernel stops everything. A mistake in a program only stops
   that program (see [programs.md](programs.md)).

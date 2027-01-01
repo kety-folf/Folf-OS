@@ -86,6 +86,7 @@ void udp_packet(uint32_t from, uint32_t to, const uint8_t* packet, uint32_t leng
         if (port->count < UDP_QUEUE_SIZE) {
             struct UdpPacket* place = &port->packets[(port->start + port->count++) % UDP_QUEUE_SIZE];
 
+            port->arrived++;
             place->from = from;
             place->from_port = from_port;
             place->length = length - UDP_HEADER_SIZE;

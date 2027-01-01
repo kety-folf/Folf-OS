@@ -36,7 +36,7 @@ void ram_disk_init(struct BlockDevice* device) {
         memory = memory_alloc(NUM_SECTORS * SECTOR_SIZE);
     }
     if (memory == NULL) {
-        crash("Not enough memory. Folf-OS needs at least 12 MB");
+        crash("Not enough memory. Folf-OS needs at least 16 MB");
     }
 
     *device = (struct BlockDevice) {

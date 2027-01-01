@@ -21,6 +21,7 @@
 #include <poll.h>
 #include <netinet/in.h>
 #include <signal.h>
+#include <sys/epoll.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -104,6 +105,7 @@ int64_t linux_terminal_read(uint8_t* data, uint64_t size) { (void) data; (void) 
 int64_t linux_terminal_write(const uint8_t* data, uint64_t size) { (void) data; return size; }
 int64_t linux_terminal_settings(uint64_t command, uint64_t address) { (void) command; (void) address; return 0; }
 bool linux_terminal_has_keys() { return has_keys; }
+uint64_t linux_terminal_news() { return 0; }
 void folder_find_home(struct Location* location) { *location = (struct Location) { .drive = &drive, .path = "/" }; }
 uint64_t timer_ms() { return now; }
 enum NetResult dhcp_get_address(const uint8_t mac[6]) { (void) mac; return NET_NO_ADDRESS; }
@@ -1049,6 +1051,187 @@ static void test_socket_cases() {
     remove("sock");
 }
 
+// ---- Lists of files to wait for (epoll) ----
+
+#define NEWS 0x80000000u
+#define ONCE 0x40000000u
+
+static int compare_events(const void* a, const void* b) {
+    uint64_t x = ((const struct epoll_event*) a)->data.u64, y = ((const struct epoll_event*) b)->data.u64;
+    return x < y ? -1 : x > y;
+}
+
+// Ask both lists what is ready. We may tell about news more often than Linux, but never less.
+static void compare_lists(int ours, int theirs, const uint32_t* wanted) {
+    struct epoll_event a[64], b[64];
+    int64_t count = OURS(232, ours, ADDRESS(a), 64, 0), real_count = real(232, theirs, ADDRESS(b), 64, 0);
+    CHECK(count >= 0 && real_count >= 0);
+    qsort(a, count, sizeof(a[0]), compare_events);
+    qsort(b, real_count, sizeof(b[0]), compare_events);
+    int j = 0;
+    for (int i = 0; i < count; i++) {
+        if (j < real_count && a[i].data.u64 == b[j].data.u64) {
+            if (a[i].events != b[j].events) { printf("file %d: %x but %x\n", (int) a[i].data.u64, a[i].events, b[j].events); CHECK(false); }
+            j++;
+        } else if (!(wanted[a[i].data.u64] & NEWS)) {
+            printf("file %d: only we say %x\n", (int) a[i].data.u64, a[i].events); CHECK(false);
+        }
+    }
+    if (j != real_count) { printf("file %d: only Linux says %x\n", (int) b[j].data.u64, b[j].events); CHECK(false); }
+}
+
+static void test_lists() {
+    static uint8_t data[2][6000];
+    for (int round = 0; round < 1500; round++) {
+        int32_t ours[8], theirs[8]; // pairs, and the last two are copies of others
+        bool is_closed[8] = { false };
+        int waiting[8] = { 0 };
+        uint32_t wanted[2][8] = { 0 };
+        int64_t lists[2], real_lists[2];
+        srand(round);
+        new_disk();
+        snprintf(step, sizeof(step), "lists, round %d", round);
+        for (int i = 0; i < 2; i++) { lists[i] = OURS(291, 02000000); real_lists[i] = real(291, 02000000, 0, 0, 0); }
+        same(__LINE__, OURS(293, ADDRESS(ours), 04000), real(293, ADDRESS(theirs), 04000, 0, 0));
+        for (flow_kind = 0; flow_kind < 2; flow_kind++) make_pairs(ours + 2 + flow_kind * 2, theirs + 2 + flow_kind * 2);
+        for (int i = 0; i < 2; i++) { ours[6 + i] = OURS(32, ours[i * 3]); theirs[6 + i] = real(32, theirs[i * 3], 0, 0, 0); }
+        settle();
+        for (int i = 0; i < 80; i++) {
+            int file = rand() % 8, call = rand() % 10, list = rand() % 2;
+            snprintf(step, sizeof(step), "lists, round %d, step %d: %d on %d", round, i, call, file);
+            if (call < 4) {
+                static const uint32_t some[] = { 1, 4, 5, 0x2001, 0x2005, 0, 0x1F, 0x41 };
+                uint32_t events = some[rand() % 8] | (rand() % 3 == 0 ? NEWS : rand() % 4 == 0 ? ONCE : 0);
+                struct epoll_event event = { .events = events, .data.u64 = file };
+                int command = rand() % 4;
+                int64_t result = OURS(233, lists[list], command, ours[file], ADDRESS(&event));
+                same(__LINE__, result, real(233, real_lists[list], command, is_closed[file] ? 999 : theirs[file], ADDRESS(&event)));
+                if (result == 0) wanted[list][file] = command == 2 ? 0 : events;
+            } else if (call < 6 && file < 6 && file != 0 && !is_closed[file]) {
+                uint64_t size = 1 + rand() % 1400;
+                if (waiting[file] > 5) continue;
+                if (is_closed[file ^ 1] || (file == 1 && is_closed[6] && is_closed[0])) continue;
+                same(__LINE__, OURS(1, ours[file], ADDRESS(data[0]), size), real(1, theirs[file], ADDRESS(data[0]), size, 0));
+                waiting[file]++;
+            } else if (call < 8 && file < 6 && file != 1 && !is_closed[file]) {
+                uint64_t size = rand() % 2 ? sizeof(data[0]) : 1u + rand() % 300;
+                same(__LINE__, OURS(0, ours[file], ADDRESS(data[0]), size), real(0, theirs[file], ADDRESS(data[1]), size, 0));
+                if (size == sizeof(data[0])) waiting[file ^ 1] = 0;
+            } else if (call == 8 && rand() % 5 == 0 && !is_closed[file]) {
+                // closing with something unread is different for connections
+                if (file >= 2 && (waiting[2] || waiting[3] || waiting[4] || waiting[5])) continue;
+                same(__LINE__, OURS(3, ours[file]), real(3, theirs[file], 0, 0, 0));
+                is_closed[file] = true;
+                // its number must not be used for anything else
+                ours[file] = 999;
+            }
+            settle();
+            if (rand() % 3) compare_lists(lists[list], real_lists[list], wanted[list]);
+        }
+        for (int i = 0; i < 8; i++) if (!is_closed[i]) real(3, theirs[i], 0, 0, 0);
+        for (int i = 0; i < 2; i++) real(3, real_lists[i], 0, 0, 0);
+        linux_close_all(task.linux_program);
+        for (int i = 0; i < 200; i++) { now += 1000; net_poll(); }
+        end_program();
+    }
+}
+
+static void test_list_cases() {
+    int32_t ours[2], theirs[2];
+    struct epoll_event event = { .events = 1, .data.u64 = 0x123456789ABCDEF0 }, found[4];
+    struct stat info[2];
+    new_disk();
+    snprintf(step, sizeof(step), "lists, special cases");
+    same(__LINE__, OURS(213, 0), real(213, 0, 0, 0, 0));
+    same(__LINE__, OURS(213, -1), real(213, -1, 0, 0, 0));
+    same(__LINE__, OURS(291, 1), real(291, 1, 0, 0, 0));
+    int64_t a = OURS(213, 5), b = real(213, 5, 0, 0, 0), a2 = OURS(291, 0), b2 = real(291, 0, 0, 0, 0), a3 = OURS(291, 0), b3 = real(291, 0, 0, 0, 0);
+    CHECK(a >= 0 && b >= 0 && a2 >= 0 && b2 >= 0 && a3 >= 0 && b3 >= 0);
+    same(__LINE__, OURS(293, ADDRESS(ours), 04000), real(293, ADDRESS(theirs), 04000, 0, 0));
+    BOTH(233, a, b, 1, 999, ADDRESS(&event));
+    BOTH(233, 999, 999, 1, 1, ADDRESS(&event));
+    same(__LINE__, OURS(233, a, 1, a, ADDRESS(&event)), real(233, b, 1, b, ADDRESS(&event)));
+    same(__LINE__, OURS(233, ours[0], 1, ours[1], ADDRESS(&event)), real(233, theirs[0], 1, theirs[1], ADDRESS(&event)));
+    same(__LINE__, OURS(233, a, 1, ours[0], 0), real(233, b, 1, theirs[0], 0));
+    same(__LINE__, OURS(233, a, 2, ours[0], 0), real(233, b, 2, theirs[0], 0));
+    same(__LINE__, OURS(233, a, 9, ours[0], ADDRESS(&event)), real(233, b, 9, theirs[0], ADDRESS(&event)));
+    event.events = 0x10000001;
+    same(__LINE__, OURS(233, a, 1, ours[0], ADDRESS(&event)), real(233, b, 1, theirs[0], ADDRESS(&event)));
+    same(__LINE__, OURS(233, a, 3, ours[0], ADDRESS(&event)), real(233, b, 3, theirs[0], ADDRESS(&event)));
+    event.events = 1;
+    same(__LINE__, OURS(233, a, 3, ours[0], ADDRESS(&event)), real(233, b, 3, theirs[0], ADDRESS(&event)));
+    same(__LINE__, OURS(233, a, 2, ours[0], 0), real(233, b, 2, theirs[0], 0));
+    same(__LINE__, OURS(233, a, 1, ours[0], ADDRESS(&event)), real(233, b, 1, theirs[0], ADDRESS(&event)));
+    BOTH(232, a, b, ADDRESS(found), 0, 0);
+    BOTH(232, a, b, ADDRESS(found), -1, 0);
+    BOTH(232, 999, 999, ADDRESS(found), 4, 0);
+    same(__LINE__, OURS(232, ours[0], ADDRESS(found), 4, 0), real(232, theirs[0], ADDRESS(found), 4, 0));
+    BOTH(0, a, b, ADDRESS(found), 4);
+    BOTH(1, a, b, ADDRESS(found), 4);
+    BOTH(72, a, b, 3, 0);
+    BOTH(5, a, b, ADDRESS(&info[0]));
+    OURS(5, a, ADDRESS(&info[0])); real(5, b, ADDRESS(&info[1]), 0, 0);
+    CHECK(info[0].st_mode == info[1].st_mode);
+
+    // files on the disk can't be in a list
+    int64_t file = OURS(2, ADDRESS("x"), 0102), real_file = real(2, ADDRESS("x"), 0102, 0644, 0);
+    same(__LINE__, OURS(233, a, 1, file, ADDRESS(&event)), real(233, b, 1, real_file, ADDRESS(&event)));
+    real(3, real_file, 0, 0, 0);
+
+    // a list in a list, which poll can wait for too, but not around in a circle
+    event.data.u64 = 7;
+    same(__LINE__, OURS(233, a2, 1, a, ADDRESS(&event)), real(233, b2, 1, b, ADDRESS(&event)));
+    same(__LINE__, OURS(233, a, 1, a2, ADDRESS(&event)), real(233, b, 1, b2, ADDRESS(&event)));
+    CHECK(OURS(233, a3, 1, a2, ADDRESS(&event)) == -40 && OURS(233, a, 1, a3, ADDRESS(&event)) == -40); // Linux allows a few more
+    for (int i = 0; i < 2; i++) {
+        struct pollfd c = { a2, 5, 0 }, d = { b2, 5, 0 };
+        same(__LINE__, OURS(7, ADDRESS(&c), 1, 0), real(7, ADDRESS(&d), 1, 0, 0));
+        CHECK(c.revents == d.revents);
+        memset(found, 0, sizeof(found));
+        same(__LINE__, OURS(232, a2, ADDRESS(found), 4, 0), i);
+        CHECK(i == 0 || (found[0].events == 1 && found[0].data.u64 == 7));
+        same(__LINE__, OURS(1, ours[1], ADDRESS("abc"), 3), real(1, theirs[1], ADDRESS("abc"), 3, 0));
+    }
+    CHECK(OURS(232, a, ADDRESS(found), 4, -1) == 1 && found[0].data.u64 == 0x123456789ABCDEF0);
+    same(__LINE__, OURS(232, a, 0, 4, 0), -14);
+
+    // news, but only once
+    event.events = 1 | NEWS | ONCE;
+    OURS(233, a, 3, ours[0], ADDRESS(&event)); real(233, b, 3, theirs[0], ADDRESS(&event));
+    for (int i = 0; i < 6; i++) {
+        if (i == 2) { OURS(1, ours[1], ADDRESS("abc"), 3); real(1, theirs[1], ADDRESS("abc"), 3, 0); }
+        if (i == 3) { OURS(233, a, 3, ours[0], ADDRESS(&event)); real(233, b, 3, theirs[0], ADDRESS(&event)); }
+        BOTH(232, a, b, ADDRESS(found), 4, 0);
+    }
+
+    // waiting for a time
+    uint64_t start = now, times[2] = { 0, 20000000 }, wrong[2] = { 0, 1000000000 };
+    CHECK(OURS(232, a, ADDRESS(found), 4, 50) == 0 && now - start >= 50 && now - start < 60);
+    start = now;
+    CHECK(OURS(441, a, ADDRESS(found), 4, ADDRESS(times), 0, 8) == 0 && now - start >= 20 && now - start < 30);
+    BOTH(441, a, b, ADDRESS(found), 4, ADDRESS(wrong), 0, 8);
+    BOTH(281, a, b, ADDRESS(found), 4, 0, 0, 8);
+
+    // with room for one answer, each file gets its turn
+    int32_t pipes[3][2];
+    int seen[3] = { 0 };
+    for (int i = 0; i < 3; i++) {
+        event = (struct epoll_event) { .events = 1, .data.u64 = i };
+        CHECK(OURS(22, ADDRESS(pipes[i])) == 0 && OURS(1, pipes[i][1], ADDRESS("a"), 1) == 1);
+        CHECK(OURS(233, a3, 1, pipes[i][0], ADDRESS(&event)) == 0);
+    }
+    for (int i = 0; i < 30; i++) { CHECK(OURS(232, a3, ADDRESS(found), 1, 0) == 1); seen[found[0].data.u64]++; }
+    CHECK(seen[0] == 10 && seen[1] == 10 && seen[2] == 10);
+
+    // closing one list, or a file while it is in two
+    event.events = 1;
+    CHECK(OURS(233, a2, 1, pipes[0][0], ADDRESS(&event)) == 0 && OURS(3, pipes[0][0]) == 0);
+    CHECK(OURS(3, a2) == 0 && OURS(232, a3, ADDRESS(found), 4, 0) == 2);
+    for (int i = 0; i < 2; i++) real(3, theirs[i], 0, 0, 0);
+    real(3, b, 0, 0, 0); real(3, b2, 0, 0, 0); real(3, b3, 0, 0, 0);
+    end_program();
+}
+
 static void test_full() {
     static uint8_t data[30000], back[30000];
     int64_t result, total = 0;
@@ -1133,6 +1316,8 @@ int main() {
     test_pipes();
     test_sockets();
     test_socket_cases();
+    test_lists();
+    test_list_cases();
     test_full();
     test_power_cuts();
     test_dates();

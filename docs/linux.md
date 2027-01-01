@@ -133,7 +133,7 @@ rustc -O --target x86_64-unknown-linux-musl hello.rs
 | Libraries | Shared libraries, also when a program loads one later with `dlopen` |
 | Programs | Starting others (`fork`, `exec`, `wait`), pipes, groups of programs |
 | Signals | Sending them, and functions that are called when one comes |
-| Waiting | `poll`, `select`, and timers such as `alarm` |
+| Waiting | `poll`, `select`, `epoll`, and timers such as `alarm` |
 | Time | The date and time, and waiting |
 | Devices | `/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom` and `/dev/tty` |
 
@@ -144,7 +144,8 @@ windows work as usual. Ctrl+D ends what you type, as on Linux.
 
 - Programs with a fixed address, such as Python from Debian
 - Threads
-- `epoll`. `poll` and `select` work.
+- `eventfd`, `timerfd`, `signalfd` and `inotify`. Some programs need them together with
+  `epoll`.
 - Its own stack for signals. They use the normal one.
 - Pausing: Ctrl+Z moves a program to the background, where it goes on. So `bg` of a
   Linux shell has nothing to do.
@@ -172,7 +173,8 @@ Other differences:
 - `fork` copies all memory of the program, so it is slow for a program that uses a
   lot. A program can only start others while more than 8 places are free (see
   [multitasking.md](multitasking.md)).
-- A file can be open only 32 times in one program, and the stack is 1 MB.
+- A program can have 128 files open, and the stack is 1 MB.
+- A list of `epoll` can be in another one, but not deeper.
 - Moving a folder into another one isn't possible, but renaming is. `mv` programs
   copy it instead.
 - `/` is the top of the drive you are on. `hd1:/notes.txt` also works.
@@ -212,6 +214,7 @@ updated when the last one closes it, or with `fsync`.
 | `kernel/linux_screen.c` | The screen |
 | `kernel/linux_sockets.c` | The network |
 | `kernel/linux_wait.c` | Waiting until something can be read |
+| `kernel/linux_watch.c` | The same with lists that are kept (`epoll`) |
 | `kernel/linux_start.c` | `fork`, `exec` and waiting for other programs |
 | `kernel/linux_signals.c` | Signals |
 | `kernel/linux_info.c` | Time and other information |

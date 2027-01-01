@@ -46,6 +46,7 @@ struct Connection {
     bool is_visitor; // they started it
     struct Connection* listener; // until it is accepted
     int room; // for visitors
+    uint32_t num_visitors; // that ever came
     uint32_t our_address;
     uint32_t their_address;
     uint16_t our_port;
@@ -435,6 +436,9 @@ static void become_open(struct Connection* connection) {
     connection->tries = 0;
     connection->wait = FIRST_WAIT;
     connection->state = CONNECTION_OPEN;
+    if (connection->listener != NULL) {
+        connection->listener->num_visitors++;
+    }
 }
 
 static void finish_starting(struct Connection* connection, const uint8_t* packet, uint32_t header) {
@@ -797,6 +801,8 @@ void connection_get_info(const struct Connection* connection, struct ConnectionI
         .is_ending = connection->is_ending,
         .is_delivered = connection->confirmed == get_last(connection),
         .has_visitor = connection->state == CONNECTION_LISTENING && find_visitor(connection) != NULL,
+        // all of these only grow
+        .news = connection->receive_next + connection->confirmed + connection->state + connection->is_ended + connection->num_visitors,
         .our_address = connection->our_address,
         .their_address = connection->their_address,
         .our_port = connection->our_port,

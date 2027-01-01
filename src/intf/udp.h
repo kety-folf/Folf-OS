@@ -25,6 +25,7 @@ struct UdpPort {
     uint16_t their_port; // the same
     uint32_t start; // of the queue
     uint32_t count;
+    uint32_t arrived; // ever
     struct UdpPacket packets[UDP_QUEUE_SIZE];
 };
 
