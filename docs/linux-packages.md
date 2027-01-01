@@ -17,6 +17,23 @@ pkg install linux
 The names are those on [packages.debian.org](https://packages.debian.org/trixie/). Only
 admins can change programs. How well they run is in [linux.md](linux.md).
 
+Version 1.1 needs Folf-OS 2.6 or newer, so type `update` first.
+
+## Programs with the same name
+
+Debian's programs have a folder of their own, `/usr/bin`, so `sort` and `find` can be there
+twice. Which one runs depends on who starts it:
+
+| Where | First | Then |
+|---|---|---|
+| The command line of Folf-OS | `/programs` | `/usr/bin` |
+| Linux programs and scripts | `/usr/bin` | `/programs` |
+
+Type the whole path to get the other one, like `/usr/bin/sort -u names.txt`. Commands of the
+command line itself, such as `ls`, always come first there.
+
+Version 1.0 put everything in `/programs`. `linux update` moves it.
+
 ## Why it is safe
 
 - Debian signs its lists of packages, and the lists have the SHA-256 hash of every package.
@@ -34,7 +51,7 @@ person who runs it can do.
 
 | On Debian | On Folf-OS |
 |---|---|
-| `/usr/bin`, `/usr/sbin`, `/usr/games` | `/programs` |
+| `/bin`, `/sbin`, `/usr/sbin`, `/usr/games` | `/usr/bin` |
 | `/usr/lib/x86_64-linux-gnu`, `/usr/lib64` | `/lib` |
 | `/usr/lib/terminfo`, `/usr/share/terminfo` | `/lib/terminfo` |
 | Everything else | The same folder, like `/etc` and `/usr/share` |
@@ -49,12 +66,14 @@ Updates don't change files in `/etc` that are there already, because those are s
 - **Setup scripts don't run.** Most programs don't need theirs, but servers often do. `linux`
   adds a few names itself that these scripts would make, such as `pager` and `awk`.
 - **Links become copies**, because the drive can't have links. This takes more room. If a big
-  program has more than 8 links, only those in `/programs` are made.
+  program has more than 8 links, only those in `/usr/bin` are made.
 - Capital letters make no difference here. If two files of a package have the same name
   otherwise, only the first one is used. Files with names that aren't allowed are left out.
 - Two packages can't both have a file with the same name. This also counts for programs that
-  you copied yourself, and for those that come with Folf-OS. For example, `coreutils` has a
-  `sort` too, so type `rm /programs/sort` first if you want it.
+  you copied to `/usr/bin` or `/lib` yourself.
+- Debian expects that small programs like `rm` and `sed` are always there, so its packages
+  don't say that they need them. `linux` adds them for `git`, `make` and `bash`. If a script of
+  another program says "not found", type `linux install coreutils findutils grep sed`.
 - Files that a program made itself stay after removing it, like those that Python makes to
   start faster.
 - Only what a package really needs is installed, not what Debian recommends with it.

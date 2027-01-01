@@ -76,9 +76,16 @@ bool program_find(const char* name, struct Location* location) {
         }
     }
 
-    location->drive = location_current()->drive;
-    memcpy(location->path, "/programs", sizeof("/programs"));
-    return location_add(location->path, name, strlen(name)) && is_file(location);
+    // ours come before those for Linux
+    static const char* const folders[] = { "/programs", LINUX_PROGRAMS };
+    for (int i = 0; i < 2; i++) {
+        location->drive = location_current()->drive;
+        memcpy(location->path, folders[i], strlen(folders[i]) + 1);
+        if (location_add(location->path, name, strlen(name)) && is_file(location)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // ---- Loading ----
@@ -289,7 +296,22 @@ struct Script {
 };
 
 static bool find_script_program(const char* name, struct Location* location) {
-    return name[0] == '/' && linux_find_system(name, location) ? is_file(location) : program_find(name, location);
+    if (name[0] == '/' && linux_find_system(name, location)) {
+        linux_find_other_program(location);
+        return is_file(location);
+    }
+    return program_find(name, location);
+}
+
+// Scripts are from Linux, so they want its programs first.
+static bool find_by_name(const char* name, struct Location* location) {
+    char path[SCRIPT_LINE + sizeof(LINUX_PROGRAMS "/")] = LINUX_PROGRAMS "/";
+
+    if (name[0] == '/') {
+        return find_script_program(name, location);
+    }
+    memcpy(path + strlen(path), name, strlen(name) + 1);
+    return (linux_find_system(path, location) && is_file(location)) || program_find(name, location);
 }
 
 // Make a plan for the program that runs a script. NULL if it isn't there.
@@ -313,12 +335,13 @@ static struct Script* make_script(const struct ProgramPlan* old, const uint8_t* 
     rest = script->line;
     bool has_name = command_line_next_word(&rest, &name);
     bool has_argument = has_name && command_line_next_word(&rest, &argument);
-    if (has_argument && (strcmp(name, "/usr/bin/env") == 0 || strcmp(name, "/bin/env") == 0)) {
+    bool is_by_name = has_argument && (strcmp(name, "/usr/bin/env") == 0 || strcmp(name, "/bin/env") == 0);
+    if (is_by_name) {
         name = argument; // that one only looks for the program
         has_argument = command_line_next_word(&rest, &argument);
     }
     script->plan = *old;
-    if (!has_name || !find_script_program(name, &script->plan.location)) {
+    if (!has_name || !(is_by_name ? find_by_name : find_script_program)(name, &script->plan.location)) {
         memory_free(script);
         return NULL;
     }

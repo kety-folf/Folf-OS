@@ -195,11 +195,18 @@ static void add_link(struct Work* work, const char* path, const char* target) {
     add_to_paths(work, path, false);
 }
 
+static bool is_inside(const char* path, const char* folder) {
+    size_t length = strlen(folder);
+
+    return strlen(path) > length && memcmp(path, folder, length) == 0 && path[length] == '/';
+}
+
 // Look at everything in the package, before anything on the disk changes.
 static bool read_items(struct Work* work, const struct Buffer* tar) {
     static struct TarItem item;
     char path[PATH_SIZE];
     size_t position = 0;
+    bool has_programs = false;
     int result;
 
     num_items = 0;
@@ -217,6 +224,15 @@ static bool read_items(struct Work* work, const struct Buffer* tar) {
         }
         if (!is_new_name(path, false)) {
             continue;
+        }
+        if (is_inside(path, PROGRAM_FOLDER) && !has_programs) {
+            // the package may only have a folder like /usr/sbin
+            const struct TarItem folder = { .is_folder = true };
+
+            add_item(&folder, "/usr");
+            add_item(&folder, PROGRAM_FOLDER);
+            add_to_paths(work, PROGRAM_FOLDER, true);
+            has_programs = true;
         }
         if (num_items > NUM_PLACES / 2) {
             print("It has too many files.\n");
@@ -243,12 +259,6 @@ static bool read_items(struct Work* work, const struct Buffer* tar) {
         print("The package is damaged.\n");
     }
     return result == 0;
-}
-
-static bool is_inside(const char* path, const char* folder) {
-    size_t length = strlen(folder);
-
-    return strlen(path) > length && memcmp(path, folder, length) == 0 && path[length] == '/';
 }
 
 static bool write_items() {
@@ -391,7 +401,7 @@ static bool follow(struct Link* link) {
     }
     link->is_done = true;
     if (kind == A_FILE) {
-        return (!is_inside(link->path, "/programs") && has_many_links(link->target)) || copy_file(target, link->path);
+        return (!is_inside(link->path, PROGRAM_FOLDER) && has_many_links(link->target)) || copy_file(target, link->path);
     }
     return copy_folder(link->work, target, link->path, false) && save(link->work, false) && copy_folder(link->work, target, link->path, true);
 }
@@ -465,6 +475,81 @@ bool put_remove(struct Installed* installed) {
         result = installed_forget(installed);
     }
     return result >= 0 || say_problem(INSTALLED_FOLDER, result);
+}
+
+// ---- From version 1.0 ----
+
+#define OLD_FOLDER "/programs"
+
+static bool get_line(struct Text line, char path[PATH_SIZE]) {
+    if (line.size >= PATH_SIZE) {
+        return false;
+    }
+    memcpy(path, line.at, line.size);
+    path[line.size] = '\0';
+    return true;
+}
+
+static bool get_new_place(const char* path, char new_path[PATH_SIZE]) {
+    return is_inside(path, OLD_FOLDER) && join(new_path, PROGRAM_FOLDER, path + strlen(OLD_FOLDER "/"));
+}
+
+static bool move_programs(struct Installed* installed) {
+    struct Buffer paths = { 0 };
+    struct Text old_paths = installed->paths;
+    struct Text rest = old_paths;
+    struct Text line;
+    char path[PATH_SIZE], new_path[PATH_SIZE];
+    bool has_old = false;
+
+    buffer_add_text(&paths, PROGRAM_FOLDER "/\n");
+    while (text_next(&rest, '\n', &line)) {
+        if (get_line(line, path) && get_new_place(path, new_path)) {
+            // Nobody else may have that one. If this was interrupted, it is its own.
+            if (get_kind(new_path) != NOTHING && !installed_has_path(installed, new_path)) {
+                print(new_path);
+                print(" is there already. Remove or rename it first.\n");
+                return false;
+            }
+            buffer_add_text(&paths, new_path);
+            has_old = true;
+        } else {
+            buffer_add(&paths, line);
+        }
+        buffer_add_text(&paths, "\n");
+    }
+    if (!has_old) {
+        return true;
+    }
+
+    // until all of them are there, it has both places
+    struct Text new_paths = { paths.data, paths.size };
+    struct Buffer both = { 0 };
+    buffer_add(&both, old_paths);
+    buffer_add(&both, new_paths);
+    installed->paths = (struct Text) { both.data, both.size };
+    int64_t result = installed_save(installed);
+    folder_make("/usr");
+    folder_make(PROGRAM_FOLDER); // moving shows the problems
+    for (rest = old_paths; result >= 0 && text_next(&rest, '\n', &line);) {
+        if (get_line(line, path) && get_new_place(path, new_path) && get_kind(path) == A_FILE && get_kind(new_path) == NOTHING) {
+            result = path_rename(path, new_path);
+        }
+    }
+    if (result >= 0) {
+        installed->paths = new_paths;
+        result = installed_save(installed);
+    }
+    return result >= 0 || say_problem(PROGRAM_FOLDER, result);
+}
+
+bool put_move_programs() {
+    for (struct Installed* installed = installed_first; installed != NULL; installed = installed->next) {
+        if (!move_programs(installed)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // ---- Packages ----

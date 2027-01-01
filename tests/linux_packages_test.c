@@ -78,6 +78,8 @@ int64_t read_input(void* data, size_t size) { (void) size; strcpy(data, "y\n"); 
 const char* problem_name(int64_t problem) { return problem == -8 ? "the disk is full" : "a problem"; }
 
 static const char* drive = "hd0";
+static uint32_t system_number = SYSTEM_NEEDED;
+bool computer_details(struct ComputerDetails* details) { details->version_number = system_number; return system_number > 0; }
 bool full_path(const char* path, char full[PATH_SIZE]) { strcpy(full, path ? drive : "hd0"); strcat(full, path ? ":/" : ":/home/me"); return true; }
 
 static void change() {
@@ -288,6 +290,8 @@ static void make_first() {
     package("big", "1", "");
     file("./usr/bin/APP", "clash"); package("clash", "1", "Depends: big\n");
     folder("./usr/bin/"); file("./usr/bin/less", "less 1"); package("less", "1", "");
+    for (int i = 0; i < 4; i++) { static const char* const names[] = { "coreutils", "findutils", "grep", "sed" }; char name[50]; sprintf(name, "./usr/sbin/%s", names[i]); file(name, "small"); package(names[i], "1", ""); }
+    file("./usr/bin/git", "git 1"); package("git", "1", "");
     package("needy", "1", "Depends: nowhere (>= 1)\n"); package("picky", "1", "Depends: liba (>= 1.5)\n");
     publish("21");
 }
@@ -343,7 +347,7 @@ static int run(const char* command, int changes) {
 } while (0)
 
 static void check_first() {
-    CHECK(has("/programs/app", "app 1") && has("/programs/app-again", "app 1") && has("/programs/thing", "thing") && has("/programs/other", NULL));
+    CHECK(has("/usr/bin/app", "app 1") && has("/usr/bin/app-again", "app 1") && has("/usr/bin/thing", "thing") && has("/usr/bin/other", NULL));
     CHECK(has("/lib/liba.so.1.0", "liba 1") && has("/lib/liba.so.1", "liba 1") && has("/lib/libb.so.1", "libb 2") && has("/lib/libfromother.so", "libb 2"));
     CHECK(has("/usr/share/app/old.txt", "old") && path_kind("/usr/share/man") == 0 && has("/etc/app.conf", "setting 1") && path_kind("/usr/share/app/empty") == 2);
     CHECK(has("/usr/share/app/1.0/deep/x", "deep") && has("/usr/share/app/1/deep/x", "deep") && has("/usr/share/app/loop", NULL) && has("/usr/share/app/gone", NULL));
@@ -351,20 +355,21 @@ static void check_first() {
     CHECK(has("/programs/mine", "mine") && path_kind("/usr/share/app/bad:name") == 0 && path_kind("/boot") == 0 && has("/usr/share/app/top", NULL));
 }
 static void check_second() {
-    CHECK(has("/programs/app", "app 2") && has("/programs/app-again", "app 2") && has("/programs/thing", "thing"));
+    CHECK(has("/usr/bin/app", "app 2") && has("/usr/bin/app-again", "app 2") && has("/usr/bin/thing", "thing"));
     CHECK(has("/lib/liba.so.1.0", NULL) && has("/lib/liba.so.1.1", "liba 1.1") && has("/lib/liba.so.1", "liba 1.1") && has("/lib/libb.so.1", "libb 3") && has("/lib/libfromother.so", "libb 3"));
     CHECK(has("/usr/share/app/old.txt", NULL) && has("/usr/share/app/new.txt", "new") && path_kind("/usr/share/app/1") == 0 && path_kind("/usr/share/app/1.0") == 0);
     CHECK(path_kind("/usr/share/app/empty") == 0 && has("/programs/mine", "mine"));
 }
-static void check_empty() {
-    FILE* list = popen("cd " ROOT " && find . -type f | grep -v '^./lib/debian/trixie' | sort | tr '\\n' ' '; find usr/share/* usr/lib/* etc/* lib/* 2>/dev/null | grep -v lib/debian", "r");
+static void check_empty_at(int line) {
+    FILE* list = popen("cd " ROOT " && find . -type f | grep -v '^./lib/debian/trixie' | sort | tr '\\n' ' '; find usr/bin usr/share/* usr/lib/* etc/* lib/* 2>/dev/null | grep -v lib/debian", "r");
     char text[2000] = "";
     size_t size = fread(text, 1, sizeof(text) - 1, list);
     text[size] = 0;
     pclose(list);
-    if (strcmp(text, "./programs/mine ") != 0) { printf("FAILED: left after removing: %s\n", text); exit(1); }
+    if (strcmp(text, "./programs/mine ") != 0) { printf("FAILED line %d: left after removing: %s\n", line, text); exit(1); }
 }
 
+#define check_empty() check_empty_at(__LINE__)
 static void test_commands() {
     reset(); make_first();
     RUN("", 1, "linux install nano"); RUN("list", 0, "Nothing is installed"); RUN("remove app", 1, "isn't installed"); CHECK(path_kind("/lib") == 0);
@@ -374,24 +379,54 @@ static void test_commands() {
     RUN("list", 0, "app 1.0-1\n"); CHECK(strstr(printed, "liba 1.0 (needed by others)") && !strstr(printed, "not finished"));
     RUN("install app", 0, "already installed"); RUN("update", 0, "up to date");
     RUN("remove liba", 0, "liba stays"); CHECK(!strstr(printed, "Done"));
-    RUN("install clash", 1, "/programs/APP is there already, from the package app"); check_first(); CHECK(path_kind("/programs/big") == 1);
+    RUN("install clash", 1, "/usr/bin/APP is there already, from the package app"); check_first(); CHECK(path_kind("/usr/bin/big") == 1);
     CHECK(path_kind("/usr/lib/big/big") == 1 && path_kind("/usr/lib/big/big-3") == 0);
     write_real("/etc/app.conf", "changed");
-    RUN("install less", 0, "Done"); CHECK(has("/programs/pager", "less 1")); RUN("remove less", 0, "Done"); CHECK(has("/programs/pager", NULL));
-    write_real("/programs/pager", "mine"); RUN("install less", 0, "Done"); RUN("remove less", 0, "Done"); CHECK(has("/programs/pager", "mine")); remove(real_path("/programs/pager"));
+    RUN("install less", 0, "Done"); CHECK(has("/usr/bin/pager", "less 1")); RUN("remove less", 0, "Done"); CHECK(has("/usr/bin/pager", NULL));
+    write_real("/usr/bin/pager", "mine"); RUN("install less", 0, "Done"); RUN("remove less", 0, "Done"); CHECK(has("/usr/bin/pager", "mine")); remove(real_path("/usr/bin/pager"));
 
     make_second(); // also to see that everything gets updated if one needs it
     RUN("install extra", 0, "Done"); check_second(); CHECK(has("/etc/app.conf", "changed"));
     RUN("update", 0, "up to date"); RUN("install giver", 0, "already installed");
     make_first(); RUN("update", 1, "this list is older than the last one"); make_second();
-    RUN("remove app extra", 0, "Done"); RUN("list", 0, "giver 1\n"); CHECK(path_kind("/programs/thing") == 1 && path_kind("/programs/app") == 0 && !strstr(printed, "liba"));
+    RUN("remove app extra", 0, "Done"); RUN("list", 0, "giver 1\n"); CHECK(path_kind("/usr/bin/thing") == 1 && path_kind("/usr/bin/app") == 0 && !strstr(printed, "liba"));
     RUN("remove giver", 0, "Done"); check_empty();
 
     // never replace or remove the files of others
     write_real("/lib/libb.so.1", "my own"); RUN("install app", 1, "/lib/libb.so.1 is there already. Remove or rename it first.");
-    CHECK(has("/lib/libb.so.1", "my own") && path_kind("/programs/app") == 0);
+    CHECK(has("/lib/libb.so.1", "my own") && path_kind("/usr/bin/app") == 0);
     remove(real_path("/lib/libb.so.1")); RUN("install app", 0, "Done"); RUN("remove app", 0, "Done"); check_empty();
     is_site_broken = true; RUN("install app", 1, "this isn't the file that Debian signed"); check_empty(); is_site_broken = false;
+}
+
+// Make everything as it was with version 1.0.
+static void make_old() {
+    CHECK(system("cd " ROOT " && for f in usr/bin/*; do mv $f programs/; done && rmdir usr/bin && sed -i '/^.usr.bin.$/d; s/^.usr.bin/\\/programs/; s/coreutils findutils grep sed //' lib/debian/*.txt") == 0);
+}
+static void test_moving() {
+    reset(); make_first();
+    for (system_number = 0; system_number < SYSTEM_NEEDED; system_number += SYSTEM_NEEDED - 1) { RUN("install git", 1, "needs Folf-OS 2.6"); CHECK(path_kind("/lib") == 0); }
+    RUN("install git", 0, "6 packages"); RUN("install app", 0, "Done"); CHECK(has("/usr/bin/sed", "small") && has("/usr/bin/git", "git 1"));
+    RUN("remove sed", 0, "sed stays"); make_old(); CHECK(has("/programs/git", "git 1") && path_kind("/usr/bin") == 0);
+    RUN("update", 0, "up to date"); check_first(); CHECK(has("/usr/bin/git", "git 1") && has("/programs/git", NULL) && has("/programs/app", NULL));
+    RUN("remove sed", 0, "sed stays"); CHECK(has("/usr/bin/sed", "small"));
+    // the package from 1.0 didn't have them yet
+    make_old(); RUN("remove sed grep findutils coreutils", 0, "Done"); CHECK(has("/programs/sed", NULL)); RUN("update", 0, "4 packages"); CHECK(has("/usr/bin/sed", "small") && has("/usr/bin/git", "git 1"));
+    make_old(); RUN("remove app git", 0, "Done"); check_empty();
+    // something else is in the way
+    RUN("install app", 0, "Done"); make_old(); mkdir(real_path("/usr/bin"), 0755); write_real("/usr/bin/app", "my own");
+    RUN("update", 1, "/usr/bin/app is there already. Remove"); CHECK(has("/programs/app", "app 1") && has("/usr/bin/app", "my own"));
+    remove(real_path("/usr/bin/app")); RUN("update", 0, "up to date"); RUN("remove app", 0, "Done"); check_empty();
+
+    for (int i = 0, code = 77; code == 77; i++) {
+        reset(); make_first(); RUN("install app", 0, "Done"); make_old(); if (i % 3 == 0) make_second();
+        code = run("update", i); CHECK(has("/programs/mine", "mine"));
+        if (i % 3 == 2) { // the next one is stopped as well
+            run("update", 2);
+        }
+        if (i % 2 == 0) { RUN("update", 0, ""); if (i % 3 == 0) check_second(); else check_first(); CHECK(has("/programs/app", NULL)); }
+        RUN("remove app", 0, ""); check_empty();
+    }
 }
 
 // Stop at every change to the disk and every download, and then do it again.
@@ -504,6 +539,7 @@ int main() {
     test_signature();
     test_damaged_packages();
     test_commands();
+    test_moving();
     test_stops();
     snprintf(command, sizeof(command), "rm -r %s", folder);
     CHECK(system(command) == 0);

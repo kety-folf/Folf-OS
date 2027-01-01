@@ -66,7 +66,7 @@ disk, so only the first start takes long.
 ## Shells and scripts
 
 Shells from Linux work, for example `dash`, the `/bin/sh` of Debian. Copy it to
-`/programs` as `sh`, and its libraries to `/lib`:
+`/usr/bin` as `sh`, and its libraries to `/lib`:
 
 ```
 sh
@@ -74,8 +74,12 @@ for i in 1 2 3; do echo $i; done | sort -r
 ```
 
 Also copy the small programs that scripts use, such as `cat` and `mkdir`: each one is
-a file of its own. `/bin`, `/usr/bin` and `/usr/local/bin` all mean `/programs`, so
-scripts that start with `#!/bin/sh` or `#!/usr/bin/env` run if you type their name.
+a file of its own. `/bin`, `/sbin`, `/usr/sbin`, `/usr/games` and `/usr/local/bin` all mean
+`/usr/bin` here, so scripts that start with `#!/bin/sh` or `#!/usr/bin/env` run if you type
+their name. What isn't in `/usr/bin` can also be in `/programs`.
+
+Some programs have the same name as one of Folf-OS, such as `sort` and `find`. Linux programs
+and scripts take the one in `/usr/bin` first, and the command line the one in `/programs`.
 Programs of Folf-OS and of Linux can start each other and use the same pipes.
 
 ## Programs that use the whole screen

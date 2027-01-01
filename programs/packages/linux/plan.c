@@ -12,11 +12,16 @@ static const char* const not_needed[] = {
     "ucf", "udev",
 };
 
+// The small programs that scripts use, such as rm and sed
+#define SCRIPT_PROGRAMS "coreutils, findutils, grep, sed"
+
 // Some things come with every Debian, so that no package says that it needs them.
 static const char* const also_needed[][2] = {
     { "libtinfo6", "ncurses-base" }, // knows how to draw on the terminal
     { "libc6", "dash" }, // the program "sh", which many others start
-    { "git", "less" }, // shows what is longer than the screen
+    { "git", "less, " SCRIPT_PROGRAMS }, // less shows what is longer than the screen
+    { "bash", SCRIPT_PROGRAMS },
+    { "make", SCRIPT_PROGRAMS },
 };
 
 static bool is_not_needed(struct Text name) {
@@ -161,6 +166,44 @@ bool plan_add(struct Package* package) {
     struct Installed* installed = installed_find(package->name);
     bool is_update = installed != NULL && installed->is_finished;
     return !is_update || plan_add_updates();
+}
+
+static bool has_name(struct Text names, struct Text name) {
+    struct Text other;
+
+    while (text_next(&names, ' ', &other)) {
+        if (text_same(other, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool plan_renew_needs() {
+    for (struct Installed* installed = installed_first; installed != NULL; installed = installed->next) {
+        struct Text rest = get_also_needed(installed->name);
+        struct Buffer names = { 0 };
+        struct Text name;
+
+        if (!installed->is_finished) {
+            continue; // it gets new ones anyway
+        }
+        buffer_add(&names, installed->needs);
+        while (text_next(&rest, ',', &name)) {
+            if (!has_name(installed->needs, text_trim(name))) {
+                buffer_add(&names, text_trim(name));
+                buffer_add_text(&names, " ");
+            }
+        }
+        if (names.size > installed->needs.size) {
+            installed->needs = (struct Text) { names.data, names.size };
+            if (installed_save(installed) < 0) {
+                print("Can't write in " INSTALLED_FOLDER ".\n");
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 bool plan_add_missing() {

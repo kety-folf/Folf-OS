@@ -15,3 +15,6 @@ void put_expect(const struct Package* package);
 bool put_finish();
 
 bool put_remove(struct Installed* installed);
+
+// Version 1.0 of this program put programs in /programs, where those of Folf-OS are.
+bool put_move_programs();

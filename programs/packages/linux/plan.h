@@ -19,5 +19,8 @@ bool plan_add_updates();
 // Add what installed packages need but isn't there, because removing it was interrupted.
 bool plan_add_missing();
 
+// Installed packages may be from before this knew about something that they also need.
+bool plan_renew_needs();
+
 // The names of everything that a package needs, with a space after each.
 struct Text plan_needs(const struct Package* package);

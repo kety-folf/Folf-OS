@@ -7,7 +7,8 @@ hello Folf
 count notes.txt
 ```
 
-Folf-OS looks in the current folder, then in `/programs` on the same drive. A
+Folf-OS looks in the current folder, then in `/programs` and `/usr/bin` on the same
+drive. Programs for Linux are in `/usr/bin`, see [linux-packages.md](linux-packages.md). A
 path such as `hd0:/games/snake` works too. Ctrl+C stops a program, and `&` after
 it runs it in the background.
 

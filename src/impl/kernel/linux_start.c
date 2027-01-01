@@ -133,6 +133,7 @@ static int64_t find_file(uint64_t path, struct Location* location) {
     int64_t result = linux_find_path(LINUX_CURRENT_FOLDER, path, location);
 
     if (result == 0) {
+        linux_find_other_program(location);
         result = linux_problem(permissions_check(location, ACCESS_READ));
     }
     if (result == 0) {

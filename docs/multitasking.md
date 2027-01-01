@@ -41,7 +41,7 @@ the first one is stopped. Error messages of the command line always go to the sc
 Put quotes around a name or text that contains `|`, `<`, `>`, `&` or a space.
 
 A text file that starts with `#!` and a program, such as `#!/bin/sh`, can be started
-like a program. That one then reads it. `/bin` and `/usr/bin` mean `/programs`.
+like a program. That one then reads it. `/bin` means `/usr/bin`, where programs for Linux are.
 Folf-OS has no such program itself, but the ones from Linux work, see
 [linux.md](linux.md).
 

@@ -679,6 +679,39 @@ static uint32_t get_mode(const char* path) {
 }
 
 // Only "can it be changed" is kept, as the read-only label of the disk.
+static void test_program_folders() {
+    struct Location location;
+    const char* others[] = { "/bin/sort", "/usr/local/bin/sort", "/usr/sbin/sort", "/sbin/sort", "/usr/games/sort" };
+
+    new_disk();
+    CHECK(run(83, ADDRESS("/programs"), 0, 0, 0) == 0 && run(83, ADDRESS("/usr"), 0, 0, 0) == 0 && run(83, ADDRESS("/usr/bin"), 0, 0, 0) == 0);
+    for (int i = 0; i < 2; i++) {
+        int64_t file = run(2, ADDRESS(i == 0 ? "/programs/sort" : "/programs/sh"), 0102, 0, 0);
+        CHECK(file >= 0 && run(3, file, 0, 0, 0) == 0);
+    }
+    CHECK(linux_find_system("/bin/sort", &location) && strcmp(location.path, "/usr/bin/sort") == 0);
+    linux_find_other_program(&location);
+    CHECK(strcmp(location.path, "/programs/sort") == 0 && run(21, ADDRESS("/usr/bin/sort"), 0, 0, 0) == -2);
+
+    // its own one comes first, and writing it doesn't change ours
+    int64_t file = run(2, ADDRESS("/bin/sort"), 0102, 0, 0);
+    CHECK(run(1, file, ADDRESS("abc"), 3, 0) == 3 && run(3, file, 0, 0, 0) == 0);
+    for (int i = 0; i < 5; i++) {
+        CHECK(linux_find_system(others[i], &location) && run(21, ADDRESS(others[i]), 0, 0, 0) == 0);
+        linux_find_other_program(&location);
+        CHECK(strcmp(location.path, "/usr/bin/sort") == 0);
+    }
+    CHECK(run(87, ADDRESS("/bin/sort"), 0, 0, 0) == 0 && run(21, ADDRESS("/programs/sort"), 0, 0, 0) == 0);
+
+    const char* same[] = { "/usr/bin/nothing", "/usr/bin", "/usr/binary/sh", "/sh" };
+    for (int i = 0; i < 4; i++) {
+        memcpy(location.path, same[i], strlen(same[i]) + 1);
+        linux_find_other_program(&location);
+        CHECK(strcmp(location.path, same[i]) == 0);
+    }
+    end_program();
+}
+
 static void test_read_only() {
     new_disk();
     int64_t file = run(2, ADDRESS("hd0:/a.txt"), 0102, 0, 0);
@@ -1805,6 +1838,7 @@ int main() {
     CHECK(mkdtemp(folder) != NULL && chdir(folder) == 0);
 
     test_special_cases();
+    test_program_folders();
     test_read_only();
     test_waiting();
     test_like_linux();

@@ -1,6 +1,7 @@
 #include "linux/plan.h"
 #include "linux/put.h"
 #include "linux/sources.h"
+#include "computer.h"
 #include "files.h"
 #include "start.h"
 #include "words.h"
@@ -8,6 +9,7 @@
 // Installs programs from Debian. See docs/linux-packages.md.
 
 #define MAX_COLUMNS 78
+#define SYSTEM_NEEDED 17 // older ones don't look for programs in /usr/bin
 
 static struct Text get_text(const char* text) {
     return (struct Text) { text, strlen(text) };
@@ -66,6 +68,16 @@ static bool is_right_drive() {
     return false;
 }
 
+static bool is_system_new() {
+    static struct ComputerDetails computer;
+
+    if (computer_details(&computer) && computer.version_number >= SYSTEM_NEEDED) {
+        return true;
+    }
+    print("This needs Folf-OS 2.6 or newer. Type this first: update\n");
+    return false;
+}
+
 static bool prepare(bool needs_lists) {
     int64_t result = 0;
 
@@ -73,6 +85,9 @@ static bool prepare(bool needs_lists) {
         return false;
     }
     if (needs_lists) {
+        if (!is_system_new()) {
+            return false;
+        }
         folder_make("/lib"); // the next one shows problems
         result = folder_make(INSTALLED_FOLDER);
         result = result == PROBLEM_EXISTS ? 0 : result;
@@ -84,7 +99,7 @@ static bool prepare(bool needs_lists) {
         print_problem(INSTALLED_FOLDER, result);
         return false;
     }
-    return !needs_lists || sources_load();
+    return !needs_lists || (put_move_programs() && plan_renew_needs() && sources_load());
 }
 
 // ---- Installing ----

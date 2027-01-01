@@ -143,9 +143,15 @@ bool linux_program_copy(struct Task* child, const struct Task* parent);
 // The program became another one, which keeps the open files.
 void linux_program_take(struct LinuxProgram* to, struct LinuxProgram* from);
 
+// Programs for Linux have their own folder, because some have the same name as one of ours.
+#define LINUX_PROGRAMS "/usr/bin"
+
 // Linux has shared libraries and programs in several folders. Here they are all in /lib
-// and /programs, on the drive with Folf-OS. False if the path isn't in one of those.
+// and /usr/bin, on the drive with Folf-OS. False if the path isn't in one of those.
 bool linux_find_system(const char* path, struct Location* location);
+
+// To start a program that isn't in /usr/bin, take the one in /programs, if it is there.
+void linux_find_other_program(struct Location* location);
 
 // Close its files. Does nothing for other programs.
 void linux_program_end(struct Task* task);

@@ -12,7 +12,7 @@
 enum FatResult program_copy_all(struct FatVolume* volume);
 
 // Find the program for a name that was typed: a path, or just the name of
-// something in this folder or in /programs. False if there isn't one.
+// something in this folder, in /programs or in /usr/bin. False if there isn't one.
 bool program_find(const char* name, struct Location* location);
 
 // The location of a program from built_in.h. It has no drive.

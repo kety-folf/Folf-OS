@@ -4,8 +4,7 @@ static const char* const places[][2] = {
     // the longer ones first
     { "/usr/lib/x86_64-linux-gnu", "/lib" }, { "/lib/x86_64-linux-gnu", "/lib" }, { "/usr/lib64", "/lib" }, { "/lib64", "/lib" },
     { "/usr/share/terminfo", "/lib/terminfo" }, { "/usr/lib/terminfo", "/lib/terminfo" },
-    { "/usr/bin", "/programs" }, { "/bin", "/programs" }, { "/usr/sbin", "/programs" }, { "/sbin", "/programs" },
-    { "/usr/games", "/programs" },
+    { "/bin", PROGRAM_FOLDER }, { "/usr/sbin", PROGRAM_FOLDER }, { "/sbin", PROGRAM_FOLDER }, { "/usr/games", PROGRAM_FOLDER },
 };
 
 static const char* const unwanted[] = {

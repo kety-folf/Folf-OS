@@ -102,7 +102,7 @@ static bool fill_stack(struct Task* task, const struct LinuxImage* image, const 
         list[count++] = push_text(&stack, "HOME=", home.path);
         list[count++] = push_text(&stack, "USER=", permissions_is_portable() ? "portable" : permissions_user());
         list[count++] = push_text(&stack, "PWD=", location_current()->path);
-        list[count++] = push_text(&stack, "PATH=", "/programs");
+        list[count++] = push_text(&stack, "PATH=", LINUX_PROGRAMS ":/programs");
         list[count++] = push_text(&stack, "TERM=", "linux"); // see linux_screen.c
     }
     list[count++] = 0;

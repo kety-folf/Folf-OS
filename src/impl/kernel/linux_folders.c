@@ -91,7 +91,8 @@ bool linux_find_system(const char* path, struct Location* location) {
     static const char* const folders[][2] = {
         { "/usr/lib/x86_64-linux-gnu", "/lib" }, { "/lib/x86_64-linux-gnu", "/lib" }, { "/usr/lib64", "/lib" }, { "/lib64", "/lib" }, { "/lib", "/lib" },
         { "/usr/share/terminfo", "/lib/terminfo" },
-        { "/usr/local/bin", "/programs" }, { "/usr/bin", "/programs" }, { "/bin", "/programs" },
+        { "/usr/local/bin", LINUX_PROGRAMS }, { "/usr/bin", LINUX_PROGRAMS }, { "/bin", LINUX_PROGRAMS },
+        { "/usr/sbin", LINUX_PROGRAMS }, { "/sbin", LINUX_PROGRAMS }, { "/usr/games", LINUX_PROGRAMS },
     };
 
     for (size_t i = 0; i < sizeof(folders) / sizeof(folders[0]); i++) {
@@ -113,6 +114,19 @@ bool linux_find_system(const char* path, struct Location* location) {
     }
 
     return false;
+}
+
+void linux_find_other_program(struct Location* location) {
+    struct Location other = { location->drive, "/programs" };
+    struct FatEntry entry;
+    size_t length = strlen(LINUX_PROGRAMS);
+
+    if (memcmp(location->path, LINUX_PROGRAMS "/", length + 1) == 0
+        && fat_find(&location->drive->volume, location->path, &entry) == FAT_NOT_FOUND
+        && location_add(other.path, location->path + length + 1, strlen(location->path + length + 1))
+        && fat_find(&other.drive->volume, other.path, &entry) == FAT_OK) {
+        *location = other;
+    }
 }
 
 int64_t linux_find_path(int folder, uint64_t path, struct Location* location) {
