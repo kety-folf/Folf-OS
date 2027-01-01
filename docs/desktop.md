@@ -56,7 +56,7 @@ These close all windows, so you have to choose them twice if there are any.
 |---|---|
 | Video card | A graphics mode of at least 800 x 600 with 32-bit color. 1024 x 768 is used if there is one, until you [choose another](settings.md#the-size-of-the-screen). |
 | Memory | About 3 MB at 1024 x 768 and 8 MB at 1920 x 1080, and as much again for a picture as the background |
-| Mouse | PS/2, or a USB one that the BIOS makes look like that. Without one, use the keyboard. |
+| Mouse | PS/2 or [USB](usb.md). Without one, use the keyboard. |
 
 If there is no such graphics mode, it says so and the text screen stays.
 
@@ -104,4 +104,4 @@ If there is no such graphics mode, it says so and the text screen stays.
 - Programs can show text, one picture and a game made of characters in their window,
   see clicks, and open a window with another program. They can't see the mouse move.
 - The pointer stands still while Folf-OS is busy with a disk.
-- There is no driver for USB mice, so on many newer PCs there is no pointer.
+- Mice with USB need a PC from about 2012 or newer (see [usb.md](usb.md)).

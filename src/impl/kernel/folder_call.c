@@ -152,8 +152,9 @@ int64_t folder_call_free(uint64_t number) {
     uint32_t cluster = 2;
     uint32_t num_free = 0;
 
-    while (number < (uint64_t) drives_count() && !tasks_current()->is_stop_wanted) {
-        struct FatVolume* volume = &drives_get(number)->volume;
+    struct FatVolume* volume = number < (uint64_t) drives_count() ? &drives_get(number)->volume : NULL;
+
+    while (volume != NULL && !tasks_current()->is_stop_wanted) {
         enum FatResult result = fat_count_free(volume, &cluster, CLUSTERS_PER_TURN, &num_free);
 
         if (result != FAT_OK) {

@@ -8,6 +8,8 @@
 #include "interrupts.h"
 #include "layout.h"
 #include "port.h"
+#include "keyboard.h"
+#include "usb.h"
 #include "power.h"
 #include "print.h"
 #include "processors.h"
@@ -142,13 +144,13 @@ static void finish_screen() {
     text_screen_update();
 
     // interrupts are off, so ask the keyboard directly
-    while (port_read(0x64) & 1) {
-        port_read(0x60);
-    }
+    keyboard_forget();
+    keyboard_start_crash();
     while (1) {
         uint8_t status = port_read(0x64);
 
-        if (status & 1) {
+        usb_tick();
+        if ((status & 1) && status != 0xFF) { // that would be no controller
             uint8_t data = port_read(0x60);
             bool is_from_mouse = status & 0x20;
 

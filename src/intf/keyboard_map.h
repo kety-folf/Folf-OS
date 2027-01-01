@@ -24,19 +24,12 @@ unsigned char keyboard_map[128] =
     0,	/* < ... F10 */
     0,	/* 69 - Num lock*/
     0,	/* Scroll Lock */
-    0,	/* Home key */
-    0,	/* Up Arrow */
-    0,	/* Page Up */
+  '7', '8', '9',	/* Number pad. The arrows etc. on it are not used. */
   '-',
-    0,	/* Left Arrow */
-    0,
-    0,	/* Right Arrow */
+  '4', '5', '6',
   '+',
-    0,	/* 79 - End key*/
-    0,	/* Down Arrow */
-    0,	/* Page Down */
-    0,	/* Insert Key */
-    0,	/* Delete Key */
+  '1', '2', '3',	/* 79 */
+  '0', '.',
     0,   0,   0,
     0,	/* F11 Key */
     0,	/* F12 Key */
@@ -59,6 +52,5 @@ unsigned char keyboard_map_shift[128] =
   '*',
     0,	/* Alt */
   ' ',	/* Space bar */
-  [74] = '-',	/* Number pad */
-  [78] = '+',
+  [71] = '7', '8', '9', '-', '4', '5', '6', '+', '1', '2', '3', '0', '.',	/* Number pad */
 };

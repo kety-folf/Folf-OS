@@ -10,3 +10,6 @@
 // Make a disk that is the same as the real one, but remembers. Every use must go through
 // it from then on. False if that isn't possible; then use the real one.
 bool disk_cache_init(struct BlockDevice* cached, struct BlockDevice* real);
+
+// The real disk was pulled out. From now on, using the other one always fails.
+void disk_cache_remove(struct BlockDevice* cached);

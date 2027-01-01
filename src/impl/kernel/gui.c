@@ -91,6 +91,7 @@ bool gui_take_mouse(struct MouseChange* change) {
     if (!mouse_take_change(change)) {
         return false;
     }
+    has_mouse = true; // one with USB can come at any time
     mouse_x = limit(mouse_x + change->x, 0, canvas_width() - 1);
     mouse_y = limit(mouse_y + change->y, 0, canvas_height() - 1);
     return true;

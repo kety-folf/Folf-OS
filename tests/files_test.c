@@ -100,12 +100,16 @@ static int64_t show_pixels(const uint32_t* pixels, int place, int size) {
     return 0;
 }
 
+extern int num_test_drives;
+static bool is_idle = false;
+
 int64_t system_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
     switch (number) {
         case 18: return a == KEY_SHIFT ? is_shift_down : a == KEY_CTRL ? is_control_down : a == KEY_ESCAPE ? is_escape_down : 0;
         case 20: return columns_now | rows_now << 16;
         case 21: return columns_now | rows_now << 16;
         case 22: return get_key();
+        case 58: CHECK(a >= 100); return (is_idle = !is_idle) ? 0 : get_key(); // nothing happens now and then
         case 24: return show_pixels((const uint32_t*) a, b, c);
         case 25: return click;
         case 26: return 1024 | 768 << 16;
@@ -653,6 +657,24 @@ static void test_properties() {
     click_at(5, TOP_ROWS + 1, 0);
 }
 
+static void test_pulled_out() {
+    go_to("hd1:/", "");
+    num_test_drives = 1;
+    press(KEY_CHANGED); press(KEY_CHANGED);
+    CHECK(num_drives == 1 && folder[0] == '\0' && num_things == 1 && strstr(message, "pulled out"));
+    save("u1-pulled-out");
+    num_test_drives = 2;
+    press(KEY_CHANGED); press(KEY_CHANGED);
+    CHECK(num_drives == 2 && num_things == 2);
+    go_to("hd0:/home/kety", "");
+    mark_only(0);
+    num_test_drives = 1;
+    press(KEY_CHANGED); press(KEY_CHANGED);
+    CHECK(num_drives == 1 && strcmp(folder, "hd0:/home/kety") == 0 && count_marked() == 1);
+    num_test_drives = 2;
+    press(KEY_CHANGED); press(KEY_CHANGED);
+}
+
 static void test_on_desktop() {
     click_at(5, TOP_ROWS + 1, 0);
     test_desktop();
@@ -742,6 +764,7 @@ int main(int argc, char** argv) {
     test_looking();
     test_properties();
     test_changing();
+    test_pulled_out();
     test_on_desktop();
     test_sizes();
     printf("All file explorer tests passed\n");

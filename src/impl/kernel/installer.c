@@ -18,6 +18,7 @@
 // UEFI doesn't use GRUB. It starts a file from the partition. Both are always there, so
 // the disk also works in another computer.
 #define PARTITION_START 2048
+#define MOST_DISKS 9 // one digit
 #define MIN_DISK_SECTORS (16 * 2048) // 16 MB
 #define BOOT_CODE_SIZE 440
 #define LOADER_PATH "/EFI/BOOT/BOOTX64.EFI" // where UEFI looks for it
@@ -31,8 +32,7 @@ struct InstallFiles {
     struct BootFile loader; // instead of GRUB, on computers with UEFI
 };
 
-static void print_disk(int number) {
-    struct BlockDevice* disk = drives_get_disk(number);
+static void print_disk(int number, struct BlockDevice* disk) {
     uint8_t data[SECTOR_SIZE];
 
     print_number(number + 1);
@@ -49,18 +49,21 @@ static void print_disk(int number) {
     print_newline();
 }
 
-// Returns the disk number, or -1 to cancel.
-static int choose_disk() {
-    int count = drives_disk_count();
+// Returns NULL to cancel. Disks with USB can come and go while we wait, so the numbers are
+// only for what was printed.
+static struct BlockDevice* choose_disk(int* number) {
+    struct BlockDevice* disks[MOST_DISKS];
+    int count = drives_disk_count() < MOST_DISKS ? drives_disk_count() : MOST_DISKS;
 
     if (count == 0) {
-        print_str("No disks found. IDE, SATA (AHCI) and NVMe disks are supported.\n");
-        return -1;
+        print_str("No disks found. IDE, SATA (AHCI), NVMe and USB disks are supported.\n");
+        return NULL;
     }
 
     print_str("\nDisks:\n");
     for (int i = 0; i < count; i++) {
-        print_disk(i);
+        disks[i] = drives_get_disk(i);
+        print_disk(i, disks[i]);
     }
 
     while (1) {
@@ -69,21 +72,22 @@ static int choose_disk() {
         print_str("Which disk? (q to cancel) ");
         input_read_line(line, sizeof(line));
         if (same_name(line, "q")) {
-            return -1;
+            return NULL;
         }
         if (line[0] >= '1' && line[0] < '1' + count && line[1] == '\0') {
-            return line[0] - '1';
+            *number = line[0] - '1';
+            return disks[*number];
         }
     }
 }
 
-static bool confirm(int number) {
+static bool confirm(int number, struct BlockDevice* disk) {
     char line[8];
 
     print_set_color(PRINT_COLOR_LIGHT_RED, PRINT_COLOR_BLACK);
     print_str("\nEVERYTHING on this disk will be erased. This can't be undone.\n");
     print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_BLACK);
-    print_disk(number);
+    print_disk(number, disk);
     print_str("Type ERASE to continue, or anything else to cancel: ");
     input_read_line(line, sizeof(line));
 
@@ -244,13 +248,13 @@ void installer_run() {
         return;
     }
 
-    int number = choose_disk();
-    if (number < 0) {
+    int number;
+    struct BlockDevice* disk = choose_disk(&number);
+    if (disk == NULL) {
         print_str("Cancelled. No disk was changed.\n");
         return;
     }
 
-    struct BlockDevice* disk = drives_get_disk(number);
     if (disk->num_sectors < MIN_DISK_SECTORS) {
         print_str("This disk is too small. It must be at least 16 MB.\n");
         return;
@@ -264,7 +268,7 @@ void installer_run() {
         return;
     }
 
-    if (!confirm(number)) {
+    if (!confirm(number, disk)) {
         print_str("Cancelled. No disk was changed.\n");
         return;
     }

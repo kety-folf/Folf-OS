@@ -5,7 +5,8 @@ also type `files`, or `files hd1:/photos` to start in another folder. It doesn't
 the text screen.
 
 On the left are your home folder, [the desktop](#on-the-desktop) and all drives. A small
-window has no room for that. There, go up until you see all drives.
+window has no room for that. There, go up until you see all drives. [Flash drives](usb.md) show up
+when you plug them in.
 
 ## Using it
 

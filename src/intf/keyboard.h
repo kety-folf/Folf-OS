@@ -1,13 +1,23 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #define KEY_STOP 3
 #define KEY_END_OF_INPUT 4 // Ctrl+D
 
 // Call after interrupts_init().
 void keyboard_init();
-bool keyboard_exists(); // false if this computer can only have USB keyboards
+bool keyboard_exists();
+
+// For usb_input.c: how many keyboards with USB there are, and what one did. The key is a
+// number that PS/2 keyboards send ("scan code"), and extended ones come after 0xE0. Only
+// for the interrupts of the first processor, like those of other keyboards.
+void keyboard_count_others(int change);
+void keyboard_handle_key(uint8_t key, bool is_extended, bool is_pressed);
+
+// For crash.c: the next key restarts the computer.
+void keyboard_start_crash();
 
 // Throw away keys that weren't handled. The keyboard sends no more interrupts
 // until old data has been read.

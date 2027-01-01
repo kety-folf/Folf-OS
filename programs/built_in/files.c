@@ -67,6 +67,7 @@ static bool is_reversed;
 static char message[MESSAGE_SIZE];
 static struct DriveDetails drives[MOST_DRIVES];
 static int num_drives;
+#define LOOK_TIME 1000 // ms until we look for new drives
 
 // What was cut or copied: names after each other, each with a '/' at the end if it is a
 // folder, which no name can have.
@@ -432,6 +433,13 @@ static void draw() {
 
 // ---- Folders ----
 
+static void read_drives() {
+    num_drives = 0;
+    while (num_drives < MOST_DRIVES && drive_details(num_drives, &drives[num_drives])) {
+        num_drives++;
+    }
+}
+
 // Read the folder again, and mark a thing, or nothing if the name is empty.
 static void refresh(const char* name) {
     int64_t result = things_read(folder);
@@ -440,10 +448,7 @@ static void refresh(const char* name) {
     if (folder[0] != '\0') {
         things_sort(order, is_reversed);
     }
-    num_drives = 0;
-    while (num_drives < MOST_DRIVES && drive_details(num_drives, &drives[num_drives])) {
-        num_drives++;
-    }
+    read_drives();
     current = current >= num_things ? num_things - 1 : current;
     current = current < 0 ? 0 : current;
     if (name[0] != '\0' && things_find(name) >= 0) {
@@ -462,6 +467,41 @@ static void show_folder(const char* path, const char* name) {
     current = 0;
     top = 0;
     refresh(kept);
+}
+
+// Is the open folder on a drive that is still there?
+static bool has_folder_drive() {
+    for (int i = 0; i < num_drives; i++) {
+        size_t length = strlen(drives[i].name);
+
+        if (memcmp(folder, drives[i].name, length) == 0 && folder[length] == ':') {
+            return true;
+        }
+    }
+    return folder[0] == '\0';
+}
+
+// Was something plugged in or pulled out?
+static void look_for_drives() {
+    static struct DriveDetails drive;
+    int count = 0;
+    bool is_same = true;
+
+    while (count < MOST_DRIVES && is_same && drive_details(count, &drive)) {
+        is_same = count < num_drives && memcmp(&drive, &drives[count], sizeof(drive)) == 0;
+        count++;
+    }
+    if (is_same && count == num_drives) {
+        return;
+    }
+
+    read_drives();
+    if (!has_folder_drive()) {
+        show_folder("", "");
+        add_text(message, sizeof(message), "The drive was pulled out.");
+    } else if (folder[0] == '\0') {
+        refresh("");
+    }
 }
 
 static void go_to(const char* path, const char* name) {
@@ -1216,7 +1256,11 @@ int main(int argc, char** argv) {
         draw();
         paint_show();
 
-        int key = paint_read_key();
+        int key = paint_read_key_within(LOOK_TIME);
+        if (key == 0) {
+            look_for_drives();
+            continue;
+        }
         if (key != KEY_CHANGED) {
             message[0] = '\0';
         }

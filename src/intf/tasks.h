@@ -138,6 +138,7 @@ void tasks_free(struct Task* task);
 // Let other tasks run. tasks_rest also saves power if they have nothing to do.
 void tasks_yield();
 void tasks_rest();
+void tasks_rest_for(uint32_t ms);
 
 // Called on each processor for every tick of its timer.
 void tasks_tick(struct CpuState* state);

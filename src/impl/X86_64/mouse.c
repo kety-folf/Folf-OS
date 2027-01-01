@@ -31,8 +31,6 @@
 #define TRIES 50000 // reading a port takes about 1 microsecond
 
 // What it sends: these, then how far it moved right, then up
-#define BUTTON_LEFT (1 << 0)
-#define BUTTON_RIGHT (1 << 1)
 #define ALWAYS_SET (1 << 3)
 #define X_IS_NEGATIVE (1 << 4)
 #define Y_IS_NEGATIVE (1 << 5)
@@ -40,7 +38,9 @@
 #define PACKET_SIZE 3
 #define PACKET_TIME 50 // ms. Bytes further apart don't belong together.
 
-static volatile bool is_on = false;
+static volatile bool is_on = false; // the PS/2 one
+static volatile bool is_wanted = false;
+static volatile int num_others = 0;
 static volatile bool is_answering = false;
 static uint8_t packet[PACKET_SIZE];
 static int packet_length = 0;
@@ -52,7 +52,7 @@ static int moved_y = 0;
 static bool is_changed = false;
 static bool was_clicked = false;
 static bool was_right_clicked = false;
-static bool is_right_down = false; // only used by the interrupt handler
+static uint8_t buttons_down[2]; // of each kind, only used by the interrupt handler
 static bool is_down = false;
 
 static bool send(uint16_t port, uint8_t value) {
@@ -145,19 +145,22 @@ bool mouse_start() {
     was_clicked = false;
     was_right_clicked = false;
     is_down = false;
-    is_right_down = false;
+    buttons_down[MOUSE_PS2] = 0;
+    buttons_down[MOUSE_USB] = 0;
     is_on = set_up();
     end_answers();
+    is_wanted = true;
 
     if (were_enabled) {
         interrupts_enable();
     }
-    return is_on;
+    return is_on || num_others > 0;
 }
 
 void mouse_stop() {
     bool were_enabled = interrupts_disable();
 
+    is_wanted = false;
     if (is_on) {
         is_on = false;
         is_answering = true;
@@ -167,6 +170,31 @@ void mouse_stop() {
     if (were_enabled) {
         interrupts_enable();
     }
+}
+
+void mouse_count_others(int change) {
+    num_others += change;
+}
+
+void mouse_move(int kind, int x, int y, uint8_t buttons) {
+    uint8_t before = buttons_down[0] | buttons_down[1];
+
+    if (!is_wanted) {
+        return;
+    }
+    __atomic_fetch_add(&moved_x, x, __ATOMIC_SEQ_CST);
+    __atomic_fetch_add(&moved_y, y, __ATOMIC_SEQ_CST);
+
+    buttons_down[kind] = buttons;
+    buttons = buttons_down[0] | buttons_down[1];
+    if (buttons & ~before & MOUSE_BUTTON_LEFT) {
+        __atomic_store_n(&was_clicked, true, __ATOMIC_SEQ_CST);
+    }
+    if (buttons & ~before & MOUSE_BUTTON_RIGHT) {
+        __atomic_store_n(&was_right_clicked, true, __ATOMIC_SEQ_CST);
+    }
+    __atomic_store_n(&is_down, (buttons & MOUSE_BUTTON_LEFT) != 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&is_changed, true, __ATOMIC_SEQ_CST);
 }
 
 void mouse_handle_byte(uint8_t byte) {
@@ -190,26 +218,11 @@ void mouse_handle_byte(uint8_t byte) {
     }
     packet_length = 0;
 
-    if (!(packet[0] & TOO_FAR)) {
-        int x = packet[1] - (packet[0] & X_IS_NEGATIVE ? 256 : 0);
-        int y = packet[2] - (packet[0] & Y_IS_NEGATIVE ? 256 : 0);
+    bool is_too_far = packet[0] & TOO_FAR;
+    int x = packet[1] - (packet[0] & X_IS_NEGATIVE ? 256 : 0);
+    int y = packet[2] - (packet[0] & Y_IS_NEGATIVE ? 256 : 0);
 
-        __atomic_fetch_add(&moved_x, x, __ATOMIC_SEQ_CST);
-        __atomic_fetch_sub(&moved_y, y, __ATOMIC_SEQ_CST);
-    }
-
-    bool pressed = packet[0] & BUTTON_LEFT;
-    if (pressed && !is_down) {
-        __atomic_store_n(&was_clicked, true, __ATOMIC_SEQ_CST);
-    }
-    __atomic_store_n(&is_down, pressed, __ATOMIC_SEQ_CST);
-
-    bool is_right = packet[0] & BUTTON_RIGHT;
-    if (is_right && !is_right_down) {
-        __atomic_store_n(&was_right_clicked, true, __ATOMIC_SEQ_CST);
-    }
-    is_right_down = is_right;
-    __atomic_store_n(&is_changed, true, __ATOMIC_SEQ_CST);
+    mouse_move(MOUSE_PS2, is_too_far ? 0 : x, is_too_far ? 0 : -y, packet[0] & (MOUSE_BUTTON_LEFT | MOUSE_BUTTON_RIGHT));
 }
 
 bool mouse_take_change(struct MouseChange* change) {

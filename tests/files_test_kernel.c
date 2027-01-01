@@ -24,7 +24,8 @@ static struct Drive drives[2] = { { .name = "hd0" }, { .name = "hd1" } };
 static struct Task task = { .state = TASK_RUNNING };
 static struct Task nobody;
 
-int drives_count() { return 2; }
+int num_test_drives = 2;
+int drives_count() { return num_test_drives; }
 struct Drive* drives_get(int number) { return &drives[number]; }
 struct Drive* drives_find(const char* name) {
     return same_name(name, "hd0") ? &drives[0] : same_name(name, "hd1") ? &drives[1] : NULL;

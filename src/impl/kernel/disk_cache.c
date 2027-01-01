@@ -19,8 +19,7 @@ struct Slot {
 };
 
 static struct Slot* slots = NULL;
-static struct BlockDevice* real_disks[DISK_CACHE_DISKS];
-static int num_disks = 0;
+static struct BlockDevice* real_disks[DISK_CACHE_DISKS]; // NULL for none
 
 static struct Slot* find_slot(uint32_t disk, uint64_t sector) {
     uint64_t page = sector / SECTORS_PER_PAGE;
@@ -120,16 +119,54 @@ bool disk_cache_init(struct BlockDevice* cached, struct BlockDevice* real) {
     if (slots == NULL) {
         slots = memory_alloc(NUM_SLOTS * sizeof(*slots));
     }
-    if (slots == NULL || num_disks == DISK_CACHE_DISKS) {
+    uint32_t number = 0;
+    while (number < DISK_CACHE_DISKS && real_disks[number] != NULL) {
+        number++;
+    }
+    if (slots == NULL || number == DISK_CACHE_DISKS) {
         return false;
     }
 
     *cached = *real;
-    cached->id = num_disks;
+    cached->id = number;
     cached->read = cache_read;
     cached->read_many = cache_read_many;
     cached->write = cache_write;
     cached->flush = cache_flush;
-    real_disks[num_disks++] = real;
+    real_disks[number] = real;
     return true;
+}
+
+static bool fail_read(struct BlockDevice* device, uint64_t sector, void* data) {
+    (void) device, (void) sector, (void) data;
+    return false;
+}
+
+static bool fail_read_many(struct BlockDevice* device, uint64_t sector, uint32_t count, void* data) {
+    (void) device, (void) sector, (void) count, (void) data;
+    return false;
+}
+
+static bool fail_write(struct BlockDevice* device, uint64_t sector, const void* data) {
+    (void) device, (void) sector, (void) data;
+    return false;
+}
+
+static bool fail_flush(struct BlockDevice* device) {
+    (void) device;
+    return false;
+}
+
+void disk_cache_remove(struct BlockDevice* cached) {
+    // another disk can get the same number
+    for (int i = 0; i < NUM_SLOTS; i++) {
+        if (slots[i].disk == cached->id) {
+            slots[i].known = 0;
+        }
+    }
+    real_disks[cached->id] = NULL;
+    cached->read = fail_read;
+    cached->read_many = fail_read_many;
+    cached->write = fail_write;
+    cached->flush = fail_flush;
 }

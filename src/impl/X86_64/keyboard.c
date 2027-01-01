@@ -5,6 +5,7 @@
 #include "keyboard_map.h"
 #include "mouse.h"
 #include "port.h"
+#include "power.h"
 #include "program.h"
 #include "tasks.h"
 #include "timer.h"
@@ -207,18 +208,19 @@ static bool handle_desktop_key(uint8_t key, bool was_extended, bool pressed) {
     return true;
 }
 
-static void handle_scancode(uint8_t scancode) {
-    if (scancode == KEY_EXTENDED) {
-        extended = true;
+static bool is_crashing = false;
+
+void keyboard_start_crash() {
+    is_crashing = true;
+}
+
+void keyboard_handle_key(uint8_t key, bool was_extended, bool pressed) {
+    if (is_crashing) {
+        if (pressed) {
+            power_reboot();
+        }
         return;
     }
-
-    bool was_extended = extended;
-    extended = false;
-
-    bool pressed = !(scancode & KEY_RELEASED);
-    uint8_t key = scancode & ~KEY_RELEASED;
-
     if (handle_desktop_key(key, was_extended, pressed)) {
         return;
     }
@@ -317,6 +319,15 @@ static void handle_scancode(uint8_t scancode) {
     }
 }
 
+static void handle_scancode(uint8_t scancode) {
+    bool was_extended = extended;
+
+    extended = scancode == KEY_EXTENDED;
+    if (!extended) {
+        keyboard_handle_key(scancode & ~KEY_RELEASED, was_extended, !(scancode & KEY_RELEASED));
+    }
+}
+
 // The keyboard and mouse share a controller, so either interrupt can find data
 // from the other one.
 static void read_controller() {
@@ -383,12 +394,22 @@ static void prepare_controller() {
     receive(); // it says that this is fine
 }
 
-bool keyboard_exists() {
+static volatile int num_others = 0;
+
+static bool has_controller() {
     return port_read(KEYBOARD_STATUS) != STATUS_NOTHING;
 }
 
+void keyboard_count_others(int change) {
+    num_others += change;
+}
+
+bool keyboard_exists() {
+    return has_controller() || num_others > 0;
+}
+
 void keyboard_init() {
-    if (boot_info_get_screen(NULL) && keyboard_exists()) {
+    if (boot_info_get_screen(NULL) && has_controller()) {
         prepare_controller();
     }
     keyboard_forget(); // pressed during boot
