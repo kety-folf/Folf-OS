@@ -15,5 +15,6 @@ enum Key {
     KEY_END = 143,
     KEY_DELETE = 144,
     KEY_BACK_TAB = 145, // Shift+Tab
+    KEY_CLICK = 147, // the mouse. window.h turns these into other keys.
     KEY_CHANGED = 146, // not a key: show everything again, maybe in another size
 };

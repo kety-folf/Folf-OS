@@ -193,6 +193,17 @@ void canvas_fill(int x, int y, int width, int height, uint32_t color) {
     }
 }
 
+void canvas_picture(int x, int y, int width, int height, const uint32_t* pixels) {
+    int left = x > clip_left ? x : clip_left;
+    int top = y > clip_top ? y : clip_top;
+    int right = x + width < clip_right ? x + width : clip_right;
+    int bottom = y + height < clip_bottom ? y + height : clip_bottom;
+
+    for (int row = top; row < bottom && left < right; row++) {
+        copy_pixels(&picture[(uint64_t) row * screen.width + left], &pixels[(uint64_t) (row - y) * width + left - x], right - left);
+    }
+}
+
 void canvas_char(int x, int y, const uint8_t rows[FONT_HEIGHT], uint32_t color, uint32_t background) {
     int first = clip_left > x ? clip_left - x : 0;
     int last = clip_right < x + FONT_WIDTH ? clip_right - x : FONT_WIDTH;

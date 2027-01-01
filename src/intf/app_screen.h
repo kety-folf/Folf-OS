@@ -15,5 +15,17 @@ int64_t app_screen_size();
 int64_t app_screen_show(uint64_t address, uint64_t size, int64_t cursor);
 
 // Wait for a key, including those that don't type anything (see keyboard.h).
-// KEY_CHANGED means that the picture must be shown again.
+// KEY_CHANGED means that the picture must be shown again, and KEY_CLICK that
+// app_screen_click says where.
 int64_t app_screen_read_key();
+
+// Ask for clicks from now on. Returns where the last one was: column | row << 16
+int64_t app_screen_click();
+
+// Put pixels (0xRRGGBB) on top of a part of the text. Place is column | row << 16,
+// and size is columns | rows << 16, in cells of 8 x 16 pixels. Size 0 removes
+// them. They disappear when the window gets another size.
+int64_t app_screen_show_pixels(uint64_t address, uint64_t place, uint64_t size);
+
+// Call when a program ends.
+void app_screen_end();

@@ -772,8 +772,8 @@ void shell_run_window(const char* program) {
         print_str("Type help for a list of commands.\n\n");
     }
 
-    // a game is over, but other programs leave something to read
-    if (!console_current()->had_game) {
+    // a game or an app is over, but other programs leave something to read
+    if (!console_current()->had_game || program_is_any_left()) {
         run_lines();
     }
     program_stop_all();

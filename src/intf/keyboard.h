@@ -44,6 +44,7 @@ void keyboard_forget_typed();
 #define KEY_END 143
 #define KEY_DELETE 144
 #define KEY_BACK_TAB 145 // Shift+Tab
+#define KEY_CLICK 147 // of the mouse, for programs that want them
 #define KEY_CHANGED 146 // not a key: the window has another size, or was hidden
 
 // Keep these keys for the desktop, or all keys while its menu is open.

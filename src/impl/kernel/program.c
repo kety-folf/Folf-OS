@@ -1,5 +1,7 @@
 #include "program.h"
+#include "app_screen.h"
 #include "boot_info.h"
+#include "built_in.h"
 #include "console.h"
 #include "elf.h"
 #include "game.h"
@@ -41,6 +43,11 @@ enum FatResult program_copy_all(struct FatVolume* volume) {
     return result;
 }
 
+void program_find_built_in(const char* name, struct Location* location) {
+    location->drive = NULL;
+    memcpy(location->path, name, strlen(name) + 1);
+}
+
 static bool is_file(const struct Location* location) {
     struct FatEntry entry;
 
@@ -49,6 +56,13 @@ static bool is_file(const struct Location* location) {
 }
 
 bool program_find(const char* name, struct Location* location) {
+    const uint8_t* data;
+    uint32_t size;
+
+    if (built_in_find(name, &data, &size)) {
+        program_find_built_in(name, location);
+        return true;
+    }
     if (location_find(name, location) == NULL && is_file(location)) {
         return true;
     }
@@ -172,10 +186,16 @@ static bool make_stack(int argc, char** argv, uint64_t* stack, uint64_t* user_ar
 static const char* load(const struct Location* location, int argc, char** argv, uint64_t* start, uint64_t* stack, uint64_t* user_argv) {
     const char* problem = NULL;
     uint32_t size;
-    uint8_t* file = read_file(location, &size, &problem);
+    const uint8_t* file;
+    uint8_t* memory = NULL;
 
-    if (file == NULL) {
-        return problem;
+    if (location->drive != NULL) {
+        file = memory = read_file(location, &size, &problem);
+        if (file == NULL) {
+            return problem;
+        }
+    } else if (!built_in_find(location->path, &file, &size)) {
+        return "not a program";
     }
 
     if (!elf_check(file, size, USER_START, USER_IMAGE_END, start)) {
@@ -194,7 +214,7 @@ static const char* load(const struct Location* location, int argc, char** argv, 
         }
     }
 
-    memory_free(file);
+    memory_free(memory);
     return problem;
 }
 
@@ -314,6 +334,16 @@ static bool is_here(const struct Task* task) {
     return !task->is_system && task->console == console_current();
 }
 
+bool program_is_any_left() {
+    for (int i = 1; i < MAX_TASKS; i++) {
+        if (tasks_get(i)->state != TASK_FREE && is_here(tasks_get(i))) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 bool program_has_ended() {
     for (int i = 1; i < MAX_TASKS; i++) {
         if (tasks_get(i)->state == TASK_ENDED && is_here(tasks_get(i))) {
@@ -361,6 +391,7 @@ static void end(enum Ending ending) {
     // a program that ended by itself gets to keep what it was writing
     open_files_end(ending == ENDED);
     game_end();
+    app_screen_end();
     user_memory_destroy();
     tasks_end();
 }

@@ -13,6 +13,9 @@ enum FatResult program_copy_all(struct FatVolume* volume);
 // something in this folder or in /programs. False if there isn't one.
 bool program_find(const char* name, struct Location* location);
 
+// The location of a program from built_in.h. It has no drive.
+void program_find_built_in(const char* name, struct Location* location);
+
 enum Ending {
     ENDED,
     STOPPED,
@@ -32,7 +35,10 @@ void program_print_background(const struct Task* task);
 
 // Tell the user about programs in the background that have ended.
 void program_report_ended();
-bool program_has_ended(); // is there anything to report?
+bool program_has_ended();
+
+// Is any program of this command line still there?
+bool program_is_any_left(); // is there anything to report?
 
 // These are about the programs of this console. Stopping one of another console
 // doesn't wait for it.

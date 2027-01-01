@@ -1,4 +1,5 @@
 #include "desktop.h"
+#include "background.h"
 #include "canvas.h"
 #include "console.h"
 #include "fat.h"
@@ -24,7 +25,6 @@
 #define BLINK_TIME 500
 #define NOTICE_TIME 6000
 
-#define COLOR_DESKTOP 0x1F6F78
 #define COLOR_FACE 0xC0C0C0
 #define COLOR_LIGHT 0xFFFFFF
 #define COLOR_SHADOW 0x707070
@@ -112,6 +112,7 @@ struct Window {
     bool is_game;
     bool is_resized; // everything must be drawn
     uint32_t font_version;
+    uint32_t pixels_version;
 };
 
 #define CELL_CURSOR (1 << 16)
@@ -157,7 +158,7 @@ static uint64_t notice_end;
 #define MENU_WIDTH 232
 #define ITEM_HEIGHT 22
 #define MAX_ITEMS 24
-#define NUM_FIXED_ITEMS 6 // besides the programs
+#define NUM_FIXED_ITEMS 8 // besides the programs
 
 enum Action {
     ACTION_OPEN,
@@ -410,6 +411,12 @@ static void draw_window_text(const struct Window* window, const struct Area* are
         }
         cell.y += cell.height;
     }
+    if (picture.pixels != NULL && window->pixels_version == picture.pixels_version) {
+        const struct ConsoleBox* box = &picture.pixels_box;
+
+        canvas_picture(text.x + box->column * FONT_WIDTH, text.y + box->row * FONT_HEIGHT, box->columns * FONT_WIDTH,
+            box->rows * FONT_HEIGHT, picture.pixels);
+    }
     canvas_set_clip(area->x, area->y, area->width, area->height);
 }
 
@@ -490,7 +497,7 @@ static void draw_area(struct Area area) {
         }
     }
     if (first == num_open) {
-        canvas_fill(area.x, area.y, area.width, area.height, COLOR_DESKTOP);
+        background_draw(area.x, area.y, area.width, area.height);
         first = 0;
     }
     for (int i = first; i < num_open; i++) {
@@ -552,12 +559,14 @@ static void update_text(struct Window* window, bool is_cursor_visible) {
 
     console_get_picture(window->console, &picture);
     bool is_all_new = window->is_resized || picture.columns != window->columns || picture.rows != window->rows
-        || picture.is_game != window->is_game || picture.font_version != window->font_version;
+        || picture.is_game != window->is_game || picture.font_version != window->font_version
+        || picture.pixels_version != window->pixels_version;
     window->is_resized = false;
     window->columns = picture.columns;
     window->rows = picture.rows;
     window->is_game = picture.is_game;
     window->font_version = picture.font_version;
+    window->pixels_version = picture.pixels_version;
     if (is_all_new && !window->is_minimized) {
         add_damage(text_area(window));
     }
@@ -877,6 +886,8 @@ static void add_programs() {
 static void open_menu() {
     num_items = 0;
     add_item(ACTION_OPEN, "Command line", "");
+    add_item(ACTION_OPEN, NULL, "Pictures");
+    add_item(ACTION_OPEN, NULL, "Settings");
     add_programs();
     if (top_window() != NULL) {
         add_item(ACTION_FULL_SCREEN, top_window()->is_full_screen ? "Leave full screen" : "Full screen", "");
@@ -1049,6 +1060,19 @@ static void press_bar() {
     }
 }
 
+// Tell the program in a window where it was clicked.
+static void press_text(struct Window* window) {
+    struct Console* console = window->console;
+    struct Area text = text_area(window);
+    int column = (mouse_x - text.x) / FONT_WIDTH;
+    int row = (mouse_y - text.y) / FONT_HEIGHT;
+
+    if (console->foreground->wants_clicks && is_inside(&text, mouse_x, mouse_y) && column < console->columns && row < console->rows) {
+        console->click = column | row << 16;
+        console->is_click_waiting = true;
+    }
+}
+
 static void press_window() {
     for (int i = num_open - 1; i >= 0; i--) {
         struct Window* window = order[i];
@@ -1066,6 +1090,8 @@ static void press_window() {
             old_size = window->normal;
             old_mouse_x = mouse_x;
             old_mouse_y = mouse_y;
+        } else if (part == PART_TEXT) {
+            press_text(window);
         } else if (part == PART_MINIMIZE || part == PART_MAXIMIZE || part == PART_CLOSE) {
             pressed_window = window;
             pressed_part = part;
@@ -1250,6 +1276,33 @@ static bool handle_mouse() {
     return true;
 }
 
+// ---- The background ----
+
+// The program that reads the settings and the picture, or NULL
+static struct Task* background_task;
+
+void desktop_show_background() {
+    add_damage((struct Area) { 0, 0, canvas_width(), canvas_height() });
+}
+
+static void start_background() {
+    struct Location location;
+    char* words[] = { "settings", "apply" };
+
+    program_find_built_in("settings", &location);
+    background_task = program_start(&location, 2, words);
+    if (background_task != NULL) {
+        background_task->is_background = true;
+    }
+}
+
+static void collect_background() {
+    if (background_task != NULL && background_task->state == TASK_ENDED) {
+        tasks_free(background_task);
+        background_task = NULL;
+    }
+}
+
 // ---- Starting and ending ----
 
 static void run() {
@@ -1261,6 +1314,7 @@ static void run() {
 
         net_idle();
         collect_ended();
+        collect_background();
         while ((key = keyboard_next_desktop_key()) != 0) {
             handle_key(key);
         }
@@ -1282,7 +1336,11 @@ static void close_all() {
         close_window(order[num_open - 1]);
     }
     draw_damage();
-    while (collect_ended() > 0) {
+    if (background_task != NULL) {
+        background_task->is_stop_wanted = true;
+    }
+    while (collect_ended() > 0 || background_task != NULL) {
+        collect_background();
         timer_rest();
     }
 }
@@ -1302,6 +1360,7 @@ static const char* start() {
         return "not enough memory";
     }
 
+    background_start();
     is_running = true;
     is_end_wanted = false;
     is_menu_open = false;
@@ -1329,6 +1388,7 @@ const char* desktop_run(enum DesktopEnd* end) {
 
     tasks_set_urgent(tasks_current());
     add_damage((struct Area) { 0, 0, canvas_width(), canvas_height() });
+    start_background();
     open_window("");
     if (mouse_start()) {
         canvas_move_pointer(mouse_x, mouse_y, POINTER_ARROW);
@@ -1345,6 +1405,7 @@ const char* desktop_run(enum DesktopEnd* end) {
     graphics_end();
     is_running = false;
     console_move_main(false);
+    background_end();
     canvas_end();
     console_focus(console_main());
     *end = wanted_end;

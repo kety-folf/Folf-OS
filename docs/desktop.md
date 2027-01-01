@@ -30,7 +30,8 @@ smaller than that.
 There can be 8 windows. Closing one also stops the programs in it, and those in
 its background. Only one window can use the network at a time.
 
-The menu has a command line, every program in `/programs`, and:
+The menu has a command line, [Pictures and Settings](settings.md), every program in
+`/programs`, and:
 
 | | |
 |---|---|
@@ -46,7 +47,7 @@ These close all windows, so you have to choose them twice if there are any.
 | | |
 |---|---|
 | Video card | A graphics mode of at least 800 x 600 with 32-bit color. 1024 x 768 is used if there is one. |
-| Memory | About 3 MB |
+| Memory | About 3 MB, and as much again for a picture as the background |
 | Mouse | PS/2, or a USB one that the BIOS makes look like that. Without one, use the keyboard. |
 
 If there is no such graphics mode, it says so and the text screen stays.
@@ -79,7 +80,8 @@ If there is no such graphics mode, it says so and the text screen stays.
 |---|---|
 | `kernel/desktop.c` | Windows, the bar and the menu |
 | `kernel/console.c` | The text, keys and game of each window |
-| `kernel/canvas.c` | Draws boxes, letters and the pointer |
+| `kernel/canvas.c` | Draws boxes, letters, pictures and the pointer |
+| `kernel/background.c` | What is behind the windows |
 | `X86_64/graphics.c` | Finds and starts a graphics mode |
 | `X86_64/bios.c`, `bios_call.asm` | Ask the BIOS something |
 | `X86_64/mouse.c` | Reads the mouse |
@@ -87,7 +89,7 @@ If there is no such graphics mode, it says so and the text screen stays.
 
 ## Limits
 
-- Programs can only show text in windows, or a game made of characters. They can't
-  draw their own windows or use the mouse yet.
+- Programs can show text, one picture and a game made of characters in their window,
+  and see clicks. They can't open more windows, or see the mouse move.
 - The pointer stands still while Folf-OS is busy with a disk.
 - There is no driver for USB mice, so on many newer PCs there is no pointer.

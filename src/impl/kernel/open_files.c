@@ -36,6 +36,7 @@ const char* problem_text(int64_t problem) {
         case PROBLEM_BAD_PATH: return "no such drive, or the path is too long";
         case PROBLEM_IN_USE: return "the file is in use";
         case PROBLEM_NO_MEMORY: return "not enough memory";
+        case PROBLEM_NO_DESKTOP: return "this only works on the desktop";
         case PROBLEM_WEB: return "couldn't get it from the web";
     }
 

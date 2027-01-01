@@ -1,4 +1,6 @@
 #include "console.h"
+#include "canvas.h"
+#include "pages.h"
 #include "print.h"
 #include "string.h"
 #include "tasks.h"
@@ -52,7 +54,42 @@ struct Console* console_open() {
     return NULL;
 }
 
+#define KEEP_FREE_PAGES 256 // 1 MB for everything else
+
+static uint64_t count_pixel_pages(const struct ConsoleBox* box) {
+    uint64_t size = (uint64_t) box->columns * FONT_WIDTH * box->rows * FONT_HEIGHT * sizeof(uint32_t);
+
+    return (size + PAGE_SIZE - 1) / PAGE_SIZE;
+}
+
+void console_remove_pixels(struct Console* console) {
+    if (console->pixels != NULL) {
+        pages_free(console->pixels, count_pixel_pages(&console->pixels_box));
+        console->pixels = NULL;
+    }
+}
+
+bool console_show_pixels(const struct ConsoleBox* box, const uint32_t* pixels) {
+    struct Console* console = console_current();
+    uint64_t num_pages = count_pixel_pages(box);
+
+    console_remove_pixels(console);
+    if (pages_available() < num_pages + KEEP_FREE_PAGES) {
+        return false;
+    }
+    console->pixels = pages_alloc(num_pages);
+    if (console->pixels == NULL) {
+        return false;
+    }
+    memcpy(console->pixels, pixels, (uint64_t) box->columns * FONT_WIDTH * box->rows * FONT_HEIGHT * sizeof(uint32_t));
+    console->pixels_box = *box;
+    console->pixels_owner = tasks_current();
+    console->pixels_version = console->pixels_version == UINT32_MAX ? 1 : console->pixels_version + 1;
+    return true;
+}
+
 void console_release(struct Console* console) {
+    console_remove_pixels(console);
     console->is_used = false;
 }
 
@@ -80,6 +117,7 @@ static void remove_command(struct Console* console) {
 }
 
 void console_resize(struct Console* console, int columns, int rows) {
+    console_remove_pixels(console); // the program puts it at a new place
     if (columns != console->columns) {
         remove_command(console);
     }
@@ -131,6 +169,9 @@ void console_start_crash() {
 }
 
 void console_get_picture(const struct Console* console, struct ConsolePicture* picture) {
+    // not while its program is in the background
+    bool has_pixels = console->pixels != NULL && !console->is_game_shown && console->pixels_owner == console->foreground;
+
     *picture = (struct ConsolePicture) {
         .cells = console->is_game_shown ? console->game_cells : console->cells,
         .stride = console->is_game_shown ? VGA_WIDTH : console->stride,
@@ -139,7 +180,10 @@ void console_get_picture(const struct Console* console, struct ConsolePicture* p
         .is_game = console->is_game_shown,
         .font = console->is_game_shown ? console->game_font : vga_font(),
         .font_version = console->font_version,
-        .cursor = console->is_game_shown ? -1 : console->column + console->stride * console->row,
+        .cursor = console->is_game_shown || (console->foreground != NULL && console->foreground->hides_cursor) ? -1 : console->column + console->stride * console->row,
+        .pixels = has_pixels ? console->pixels : NULL,
+        .pixels_box = console->pixels_box,
+        .pixels_version = has_pixels ? console->pixels_version : 0,
     };
 }
 

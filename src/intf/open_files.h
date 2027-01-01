@@ -15,6 +15,7 @@
 #define PROBLEM_IN_USE -55
 #define PROBLEM_NO_MEMORY -56
 #define PROBLEM_WEB -57
+#define PROBLEM_NO_DESKTOP -58
 
 const char* problem_text(int64_t problem);
 

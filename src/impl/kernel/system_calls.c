@@ -1,5 +1,7 @@
 #include "app_screen.h"
+#include "background.h"
 #include "cpu_state.h"
+#include "folder_call.h"
 #include "game.h"
 #include "input.h"
 #include "keyboard.h"
@@ -13,7 +15,7 @@
 #include "web_call.h"
 
 // What programs can ask the kernel to do. These numbers must match
-// programs/lib/folf.c, game.c and app.c, and must never change once programs use them.
+// programs/lib/folf.c, game.c, app.c and window.c, and must never change once programs use them.
 enum SystemCall {
     CALL_EXIT = 0,
     CALL_PRINT = 1,
@@ -39,6 +41,12 @@ enum SystemCall {
     CALL_SCREEN_SHOW = 21,
     CALL_ANY_KEY = 22,
     CALL_WEB_GET = 23,
+    CALL_SCREEN_PIXELS = 24,
+    CALL_CLICK = 25,
+    CALL_BACKGROUND_SIZE = 26,
+    CALL_BACKGROUND_SET = 27,
+    CALL_FOLDER_NEXT = 28,
+    CALL_FULL_PATH = 29,
 };
 
 // Let others run after this much work
@@ -186,6 +194,18 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return app_screen_read_key();
         case CALL_WEB_GET:
             return web_call_get(a, b, c);
+        case CALL_SCREEN_PIXELS:
+            return app_screen_show_pixels(a, b, c);
+        case CALL_CLICK:
+            return app_screen_click();
+        case CALL_BACKGROUND_SIZE:
+            return background_size();
+        case CALL_BACKGROUND_SET:
+            return background_set(a, b, c);
+        case CALL_FOLDER_NEXT:
+            return folder_call_next(a, b);
+        case CALL_FULL_PATH:
+            return folder_call_full_path(a, b, c);
         default:
             return PROBLEM_BAD_CALL;
     }

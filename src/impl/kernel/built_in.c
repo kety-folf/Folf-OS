@@ -1,0 +1,31 @@
+#include "built_in.h"
+#include "string.h"
+
+#include <stddef.h>
+
+// From built_in_files.asm
+extern const uint8_t settings_start[];
+extern const uint8_t settings_end[];
+extern const uint8_t pictures_start[];
+extern const uint8_t pictures_end[];
+
+static const struct {
+    const char* name;
+    const uint8_t* start;
+    const uint8_t* end;
+} programs[] = {
+    { "settings", settings_start, settings_end },
+    { "pictures", pictures_start, pictures_end },
+};
+
+bool built_in_find(const char* name, const uint8_t** data, uint32_t* size) {
+    for (size_t i = 0; i < sizeof(programs) / sizeof(programs[0]); i++) {
+        if (same_name(programs[i].name, name)) {
+            *data = programs[i].start;
+            *size = programs[i].end - programs[i].start;
+            return true;
+        }
+    }
+
+    return false;
+}

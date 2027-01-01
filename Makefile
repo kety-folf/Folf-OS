@@ -35,25 +35,39 @@ PROGRAM_FLAGS := -I programs/lib -ffreestanding -fpie -fno-stack-protector -Os -
 # Those in programs/packages are only for packages (see docs/packages.md)
 package_files := $(patsubst programs/packages/%.c, build/programs/%, $(wildcard programs/packages/*.c))
 
+# Those in programs/built_in are in the kernel file itself
+built_in_files := $(patsubst programs/built_in/%.c, build/programs/%, $(wildcard programs/built_in/*.c))
+
 program_library := $(wildcard programs/lib/*) $(wildcard programs/packages/*/*)
 
 # The bigger libraries are in an archive, so that only programs that use them
-# contain them. A program can have more files in a folder with its name.
+# contain them.
+library_object_files := $(patsubst programs/lib/%.c, build/lib/%.o, $(wildcard programs/lib/*.c))
+
+$(library_object_files): build/lib/%.o : programs/lib/%.c $(wildcard programs/lib/*.h)
+	mkdir -p build/lib && \
+	$(CC) -c $(PROGRAM_FLAGS) $< -o $@
+
+build/lib/more.a: $(filter-out build/lib/folf.o, $(library_object_files))
+	rm -f $@ && $(AR) rcs $@ $^
+
+# A program can have more files in a folder with its name.
 define build_program
 	mkdir -p build/programs && \
-	$(CC) -c $(PROGRAM_FLAGS) programs/lib/folf.c -o $@.lib.o && \
-	$(CC) -c $(PROGRAM_FLAGS) programs/lib/game.c -o $@.game.o && \
-	$(CC) -c $(PROGRAM_FLAGS) programs/lib/app.c -o $@.app.o && \
-	rm -f $@.more.a && $(AR) rcs $@.more.a $@.game.o $@.app.o && \
 	$(CC) $(if $(wildcard $(basename $<)/*.c),-r -nostdlib,-c) $(PROGRAM_FLAGS) $< $(wildcard $(basename $<)/*.c) -o $@.o && \
-	$(LD) -s -z max-page-size=4096 -z noexecstack -T programs/lib/program.ld -o $@ $@.o $@.lib.o $@.more.a
+	$(LD) -s -z max-page-size=4096 -z noexecstack -T programs/lib/program.ld -o $@ $@.o build/lib/folf.o build/lib/more.a
 endef
 
-build/programs/%: programs/%.c $(program_library)
+build/programs/%: programs/%.c $(program_library) build/lib/folf.o build/lib/more.a
 	$(build_program)
 
-build/programs/%: programs/packages/%.c $(program_library)
+build/programs/%: programs/packages/%.c $(program_library) build/lib/folf.o build/lib/more.a
 	$(build_program)
+
+build/programs/%: programs/built_in/%.c $(program_library) build/lib/folf.o build/lib/more.a
+	$(build_program)
+
+build/x86_64/built_in_files.o: $(built_in_files)
 
 .PHONY: build-x86_64
 build-x86_64: $(kernel_object_files) $(x86_64_object_files) $(program_files) $(package_files)
@@ -82,6 +96,7 @@ test:
 	$(TEST_CC) -O1 tests/update_test.c src/impl/kernel/fat.c src/impl/kernel/names.c src/impl/kernel/new_file.c -o build/tests/update_test && \
 	$(TEST_CC) -O1 tests/desktop_test.c -o build/tests/desktop_test && \
 	$(TEST_CC) -O1 -I programs/lib tests/browser_test.c -o build/tests/browser_test && \
+	$(TEST_CC) -O1 -I programs/lib tests/picture_test.c programs/lib/png.c programs/lib/jpeg.c programs/lib/bmp.c programs/lib/inflate.c -o build/tests/picture_test && \
 	$(TEST_CC) tests/memory_test.c src/impl/kernel/pages.c src/impl/kernel/memory.c -o build/tests/memory_test && \
 	$(TEST_CC) tests/elf_test.c src/impl/kernel/elf.c -o build/tests/elf_test && \
 	$(TEST_CC) -DPASSWORD_ROUNDS=100 tests/accounts_test.c src/impl/kernel/accounts.c src/impl/kernel/permissions.c src/impl/kernel/sha256.c src/impl/kernel/location.c src/impl/kernel/fat.c src/impl/kernel/names.c -o build/tests/accounts_test && \
@@ -93,6 +108,7 @@ test:
 	build/tests/update_test && \
 	build/tests/desktop_test && \
 	build/tests/browser_test && \
+	build/tests/picture_test && \
 	build/tests/memory_test && \
 	build/tests/elf_test && \
 	build/tests/accounts_test

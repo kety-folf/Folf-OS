@@ -32,6 +32,9 @@ void canvas_char(int x, int y, const uint8_t rows[FONT_HEIGHT], uint32_t color, 
 // The same in another size
 void canvas_big_char(int x, int y, int width, int height, const uint8_t rows[FONT_HEIGHT], uint32_t color, uint32_t background);
 
+// Copy pixels, row after row.
+void canvas_picture(int x, int y, int width, int height, const uint32_t* pixels);
+
 void canvas_text(int x, int y, const char* text, Font font, uint32_t color, uint32_t background);
 
 // Copy a part of the picture to the screen.

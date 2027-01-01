@@ -35,6 +35,10 @@ Programs that use their whole window, or get something from the web, also need
 [app.h](../programs/lib/app.h). The [browser](browser.md) shows how. A bigger
 program can have more files, in a folder with its name next to it.
 
+For buttons, clicks and pictures there is [window.h](../programs/lib/window.h), and
+[picture.h](../programs/lib/picture.h) reads picture files. These only work on the
+desktop of Folf-OS 1.2 or newer. [Settings](settings.md) shows how.
+
 Any program can read from the web without asking. So a bad program could also send
 away what it can read. Only run programs that you trust.
 

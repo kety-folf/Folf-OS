@@ -29,6 +29,14 @@ struct Input {
     uint64_t covered_time;
 };
 
+// A part of the text, in cells
+struct ConsoleBox {
+    int column;
+    int row;
+    int columns;
+    int rows;
+};
+
 struct Console {
     bool is_used;
     struct Task* owner; // its command line
@@ -56,6 +64,17 @@ struct Console {
     volatile bool is_stop_pressed;
     volatile bool is_background_wanted;
     struct Input input;
+
+    // The last click of the mouse: column | row << 16
+    uint32_t click;
+    bool is_click_waiting;
+
+    // A picture on top of the text, or NULL. It covers whole cells, and belongs to
+    // one task.
+    uint32_t* pixels;
+    struct ConsoleBox pixels_box;
+    struct Task* pixels_owner;
+    uint32_t pixels_version; // never 0
 
     // The second screen, for games. Not used on the video card.
     bool is_game_shown;
@@ -97,8 +116,16 @@ struct ConsolePicture {
     const uint8_t (*font)[VGA_CHARACTER_SIZE];
     uint32_t font_version;
     int cursor; // the number of the cell, or -1 for none
+    const uint32_t* pixels; // on top of the text, or NULL
+    struct ConsoleBox pixels_box;
+    uint32_t pixels_version; // 0 if there are none
 };
 void console_get_picture(const struct Console* console, struct ConsolePicture* picture);
+
+// Put pixels on top of the text of the current console. The box must fit, and has
+// FONT_WIDTH x FONT_HEIGHT pixels for each cell. False if there is no memory.
+bool console_show_pixels(const struct ConsoleBox* box, const uint32_t* pixels);
+void console_remove_pixels(struct Console* console);
 
 // ---- For games, on the current console. The same as in vga.h. ----
 

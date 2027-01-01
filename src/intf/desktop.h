@@ -19,6 +19,9 @@ const char* desktop_run(enum DesktopEnd* end);
 
 bool desktop_is_running();
 
+// Draw again after the background has changed.
+void desktop_show_background();
+
 // For a command line in a window: leave the desktop.
 void desktop_end(enum DesktopEnd end);
 

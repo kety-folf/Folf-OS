@@ -3,6 +3,7 @@
 #include "keyboard.h"
 #include "open_files.h"
 #include "print.h"
+#include "canvas.h"
 #include "tasks.h"
 #include "timer.h"
 #include "user_memory.h"
@@ -37,12 +38,14 @@ int64_t app_screen_show(uint64_t address, uint64_t size, int64_t cursor) {
 
     task->wants_all_keys = true;
     task->screen_size = get_size();
+    console->had_game = true; // it clears the screen, so there is nothing left to read
     if (size != task->screen_size) {
         return task->screen_size;
     }
     for (int i = 0; i < count; i++) {
         console->cells[i / console->columns * console->stride + i % console->columns] = cells[i];
     }
+    task->hides_cursor = cursor < 0;
     if (cursor < 0 || cursor >= count) {
         cursor = count - console->columns;
     }
@@ -60,10 +63,54 @@ int64_t app_screen_read_key() {
             was_hidden = true; // something else may be on the screen now
         } else if (was_hidden || (task->screen_size != 0 && task->screen_size != get_size())) {
             return KEY_CHANGED;
+        } else if (console_current()->is_click_waiting) {
+            console_current()->is_click_waiting = false;
+            return KEY_CLICK;
         } else if (keyboard_has_typed()) {
             return (uint8_t) keyboard_read_char();
         }
         timer_rest();
     }
     return KEY_STOP;
+}
+
+int64_t app_screen_click() {
+    tasks_current()->wants_clicks = true;
+    return console_current()->click;
+}
+
+int64_t app_screen_show_pixels(uint64_t address, uint64_t place, uint64_t size) {
+    struct Task* task = tasks_current();
+    struct Console* console = console_current();
+    struct ConsoleBox box = { place & 0xFFFF, place >> 16 & 0xFFFF, size & 0xFFFF, size >> 16 & 0xFFFF };
+
+    if (console == console_main()) {
+        return PROBLEM_NO_DESKTOP; // there are no pixels in text mode
+    }
+    if (!user_memory_check(address, (uint64_t) box.columns * FONT_WIDTH * box.rows * FONT_HEIGHT * sizeof(uint32_t), false)) {
+        return PROBLEM_BAD_ADDRESS;
+    }
+    while (task != tasks_foreground()) {
+        if (task->is_stop_wanted) {
+            return 0;
+        }
+        timer_rest();
+    }
+
+    if (box.columns == 0 || box.rows == 0) {
+        console_remove_pixels(console);
+        return 0;
+    }
+    // the window may have another size since the program asked
+    if (box.column + box.columns > console->columns || box.row + box.rows > console->rows) {
+        return PROBLEM_BAD_CALL;
+    }
+    return console_show_pixels(&box, (const uint32_t*) address) ? 0 : PROBLEM_NO_MEMORY;
+}
+
+void app_screen_end() {
+    if (console_current()->pixels_owner == tasks_current()) {
+        console_remove_pixels(console_current());
+        console_current()->pixels_owner = NULL;
+    }
 }

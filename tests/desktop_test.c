@@ -102,7 +102,16 @@ static void test_canvas() {
     for (int round = 0; round < 20000; round++) {
         int x = pick(WIDTH), y = pick(HEIGHT), width = pick(WIDTH), height = pick(HEIGHT);
         uint32_t color = rand() & 0xFFFFFF;
-        switch (rand() % 7) {
+        switch (rand() % 8) {
+            case 7: {
+                if (width <= 0 || height <= 0) break;
+                uint32_t* pixels = malloc(width * height * 4);
+                for (int i = 0; i < width * height; i++) draw(x + i % width, y + i / width, pixels[i] = rand() & 0xFFFFFF);
+                canvas_picture(x, y, width, height, pixels);
+                free(pixels);
+                canvas_show(x, y, width, height);
+                break;
+            }
             case 6: {
                 const uint8_t* rows = font[rand() % 256];
                 width = 8 + rand() % 20; height = 16 + rand() % 40;
