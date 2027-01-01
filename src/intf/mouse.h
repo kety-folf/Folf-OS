@@ -3,9 +3,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// A PS/2 mouse, or a USB one that the BIOS makes look like that.
+// A PS/2 mouse, or a USB one. Some BIOSes make that look like the old kind.
 
-// Switch the mouse on or off. False if there is none.
+// Switch the mouse on or off. False if there is none, but one with USB can come later.
 bool mouse_start();
 void mouse_stop();
 
@@ -16,6 +16,14 @@ void mouse_stop();
 bool mouse_is_answering();
 
 void mouse_handle_byte(uint8_t byte);
+
+// For usb_input.c: how many other mice there are, and what one did. Down is positive.
+#define MOUSE_PS2 0
+#define MOUSE_USB 1
+#define MOUSE_BUTTON_LEFT (1 << 0)
+#define MOUSE_BUTTON_RIGHT (1 << 1)
+void mouse_count_others(int change);
+void mouse_move(int kind, int x, int y, uint8_t buttons);
 
 struct MouseChange {
     int x; // how far it moved since the last call

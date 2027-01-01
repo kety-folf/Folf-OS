@@ -7,6 +7,7 @@
 #include "speaker.h"
 #include "tasks.h"
 #include "text_screen.h"
+#include "usb.h"
 
 #define TIMER_IRQ 0
 #define TIMER_DATA 0x40
@@ -26,6 +27,7 @@ void timer_tick(struct CpuState* state) {
     ticks++;
     speaker_tick();
     text_screen_tick();
+    usb_tick();
     interrupts_end_irq(TIMER_IRQ);
     tasks_tick(state);
 }

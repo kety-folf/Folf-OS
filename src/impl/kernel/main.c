@@ -27,6 +27,7 @@
 #include "system_update.h"
 #include "tasks.h"
 #include "timer.h"
+#include "usb.h"
 #include "user_memory.h"
 #include "user_mode.h"
 #include "version.h"
@@ -63,9 +64,19 @@ static struct Drive* find_installed_drive() {
     return NULL;
 }
 
+#define TIME_FOR_DISKS 8000 // ms
+
 // Without its disk or accounts, Folf-OS can't tell who may do what.
 static void run_installed() {
     struct Drive* drive = find_installed_drive();
+    uint64_t start = timer_ms();
+
+    // some disks with USB need a while
+    while (drive == NULL && timer_ms() - start < TIME_FOR_DISKS) {
+        timer_rest();
+        drive = find_installed_drive();
+    }
+
     const char* problem = drive != NULL ? accounts_load(&drive->volume) : "can't find the disk Folf-OS started from";
 
     if (problem != NULL) {
@@ -172,10 +183,11 @@ void kernel_main(uint64_t boot_info_address) {
     fat_use_clock(file_date_now);
     processors_start();
     drives_init();
+    usb_start();
     net_init(e1000_find());
     keyboard_set_idle(idle);
     if (!keyboard_exists()) {
-        print_str("\nNo keyboard was found. Folf-OS can't use keyboards with USB yet.\n");
+        print_str("\nNo keyboard was found. You can plug in one with USB now.\n");
     }
 
     if (boot_info_has_option("installed")) {

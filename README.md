@@ -12,7 +12,7 @@ this needs Linux (WSL works) or the Docker image in `buildenv`. On Debian or Ubu
 sudo apt install gcc make nasm grub-pc-bin grub-common xorriso mtools
 ```
 
-boot `dist/x86_64/kernel.iso` in a virtual machine (use an IDE, SATA or NVMe disk and an Intel e1000 network card), then choose to run
+boot `dist/x86_64/kernel.iso` in a virtual machine (use an IDE, SATA, NVMe or USB disk and an Intel e1000 network card), then choose to run
 portable or install. **Installing erases the whole disk.** It starts with a BIOS and with UEFI (switch Secure Boot off),
 see [docs/uefi.md](docs/uefi.md).
 
@@ -23,7 +23,7 @@ make test
 
 type `help` in the OS for a list of commands. When running portable, files on `ram:` are lost at shutdown,
 copy them to another drive to keep them (`cp notes.txt hd0:`).
-More in [docs/files-and-installer.md](docs/files-and-installer.md), [docs/files.md](docs/files.md), [docs/computer.md](docs/computer.md), [docs/networking.md](docs/networking.md), [docs/memory-and-crashes.md](docs/memory-and-crashes.md), [docs/programs.md](docs/programs.md), [docs/accounts.md](docs/accounts.md), [docs/packages.md](docs/packages.md), [docs/games.md](docs/games.md), [docs/updates.md](docs/updates.md), [docs/desktop.md](docs/desktop.md), [docs/settings.md](docs/settings.md), [docs/uefi.md](docs/uefi.md), [docs/linux.md](docs/linux.md), [docs/browser.md](docs/browser.md) and [docs/multitasking.md](docs/multitasking.md)
+More in [docs/files-and-installer.md](docs/files-and-installer.md), [docs/files.md](docs/files.md), [docs/computer.md](docs/computer.md), [docs/networking.md](docs/networking.md), [docs/memory-and-crashes.md](docs/memory-and-crashes.md), [docs/programs.md](docs/programs.md), [docs/accounts.md](docs/accounts.md), [docs/packages.md](docs/packages.md), [docs/games.md](docs/games.md), [docs/updates.md](docs/updates.md), [docs/desktop.md](docs/desktop.md), [docs/settings.md](docs/settings.md), [docs/uefi.md](docs/uefi.md), [docs/usb.md](docs/usb.md), [docs/linux.md](docs/linux.md), [docs/browser.md](docs/browser.md) and [docs/multitasking.md](docs/multitasking.md)
 
 made from following this repo 
 https://github.com/davidcallanan/os-series

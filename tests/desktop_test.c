@@ -214,10 +214,30 @@ static void test_mouse() {
     send_packet(4, 0, 0);
     CHECK(mouse_take_change(&change) && change.x == 4 && change.y == 0);
 
+    // another one with USB: both can hold a button
+    send_packet(0, 0, 1); mouse_move(MOUSE_USB, 3, 2, 1);
+    CHECK(mouse_take_change(&change) && change.x == 3 && change.y == 2 && change.was_clicked && change.is_down);
+    send_packet(0, 0, 0);
+    CHECK(mouse_take_change(&change) && !change.was_clicked && change.is_down);
+    mouse_move(MOUSE_USB, 0, 0, 2);
+    CHECK(mouse_take_change(&change) && change.was_right_clicked && !change.is_down);
+    mouse_move(MOUSE_USB, 0, 0, 0);
+    CHECK(mouse_take_change(&change));
+
     mouse_stop();
     CHECK(commands[num_commands - 1] == 0xF5);
+    mouse_move(MOUSE_USB, 3, 2, 1);
     send_packet(1, 1, 0);
     CHECK(!mouse_take_change(&change));
+
+    // only one with USB
+    mouse_exists = 0;
+    mouse_count_others(1);
+    CHECK(mouse_start());
+    mouse_move(MOUSE_USB, 7, 0, 0);
+    CHECK(mouse_take_change(&change) && change.x == 7);
+    mouse_count_others(-1);
+    mouse_stop();
 }
 
 int main() {

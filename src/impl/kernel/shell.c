@@ -25,6 +25,7 @@
 #include "string.h"
 #include "system_update.h"
 #include "timer.h"
+#include "usb.h"
 
 #define LINE_SIZE 256
 
@@ -389,7 +390,7 @@ static void command_drives(char* unused1, char* unused2) {
         struct FatVolume* volume = &drive->volume;
 
         print_str(drive->name);
-        print_str(":");
+        print_str(strlen(drive->name) < 4 ? ": " : ":");
         print_size((uint64_t) volume->num_clusters * volume->sectors_per_cluster);
         print_str(volume->is_fat32 ? "FAT32  " : "FAT16  ");
         print_str(volume->device->name);
@@ -405,12 +406,43 @@ static void command_drives(char* unused1, char* unused2) {
             is_used |= drives_get(j)->volume.device == disk;
         }
         if (!is_used) {
-            print_str("-   ");
+            print_str("-    ");
             print_size(disk->num_sectors);
             print_str("no FAT partition: ");
             print_str(disk->name);
             print_newline();
         }
+    }
+}
+
+static void command_usb(char* unused1, char* unused2) {
+    static const char* const kinds[] = { "keyboard", "mouse", "drive", "hub" };
+    static const char* const speeds[] = { "", "12 Mbit/s", "1.5 Mbit/s", "480 Mbit/s", "5 Gbit/s", "10 Gbit/s" };
+    const struct UsbDevice* device;
+    int position = 0;
+    bool has_any = false;
+    (void) unused1;
+    (void) unused2;
+
+    while ((device = usb_next(&position)) != NULL) {
+        bool has_kind = false;
+
+        has_any = true;
+        print_str(device->name[0] != '\0' ? device->name : "No name");
+        print_str(" (");
+        for (int i = 0; i < 4; i++) {
+            if (device->kinds & 1 << i) {
+                print_str(has_kind ? ", " : "");
+                print_str(kinds[i]);
+                has_kind = true;
+            }
+        }
+        print_str(has_kind ? ", " : "no driver, ");
+        print_str(speeds[device->speed <= 5 ? device->speed : 5]);
+        print_str(")\n");
+    }
+    if (!has_any) {
+        print_str("Nothing is plugged in.\n");
     }
 }
 
@@ -561,6 +593,7 @@ static const struct Command commands[] = {
     { "adduser", "<name>", "make an account (admin only)", 1, command_adduser, false },
     { "deluser", "<name>", "delete an account (admin only)", 1, command_deluser, false },
     { "drives", "", "list drives", 0, command_drives, false },
+    { "usb", "", "list what is plugged in with USB", 0, command_usb, false },
     { "net", "", "show network settings", 0, command_net, true },
     { "ping", "<address>", "check a computer answers, like github.com", 1, command_ping, true },
     { "get", "<url> [file]", "download a file from the web", 1, command_get, true },

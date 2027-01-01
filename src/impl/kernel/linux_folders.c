@@ -187,7 +187,7 @@ static int64_t give_info(uint64_t address, enum LinuxFileKind kind, const struct
         info.size = size;
         info.number = kind;
     } else {
-        info.device = drive - drives_get(0) + 1;
+        info.device = drive->id + 1;
         info.number = get_number(entry);
         info.mode = (entry->is_folder ? TYPE_FOLDER : TYPE_FILE) | EVERYONE_READ | (entry->is_read_only ? 0 : OWNER_WRITE);
         info.size = size;

@@ -152,7 +152,7 @@ void tasks_yield() {
     run_next();
 }
 
-void tasks_rest() {
+void tasks_rest_for(uint32_t ms) {
     struct Task* task = tasks_current();
 
     if (task == NULL) {
@@ -160,9 +160,13 @@ void tasks_rest() {
         return;
     }
 
-    task->rest_end = timer_ms() + 1;
+    task->rest_end = timer_ms() + ms;
     task->state = TASK_RESTING;
     run_next();
+}
+
+void tasks_rest() {
+    tasks_rest_for(1);
 }
 
 void tasks_wake(struct Task* task) {

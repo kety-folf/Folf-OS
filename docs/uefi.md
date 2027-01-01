@@ -52,9 +52,6 @@ from the list that there already is a graphics mode, and then never asks the BIO
 
 ## Limits
 
-- Folf-OS only has drivers for PS/2 keyboards and mice. Most PCs without a BIOS have USB
-  ones. Folf-OS starts on those, but can't use them yet. Laptops often still have a PS/2
-  keyboard inside.
 - It was only tried in VMware until now.
 - Only 64-bit UEFI.
 - The screen must have 32-bit color in the order blue, green, red, which nearly all have.

@@ -16,6 +16,7 @@ be moved off it.
   Copy a file off with `cp notes.txt hd0:` or `mv notes.txt hd0:`.
 - **Disk drivers:** IDE (ATA) disks on the two standard channels (`ata.c`), SATA disks
   (`ahci.c`) and NVMe disks (`nvme.c`). Up to 8 disks are used.
+- **Flash drives** are `usb0:`, `usb1:`... and can come and go (see [usb.md](usb.md)).
 - **Partitions** (`partitions.c`): both kinds of partition table, MBR and GPT. If the GPT at
   the start of a disk is damaged, its copy at the end is used.
 - **Disk cache** (`disk_cache.c`): keeps up to 32 MB of what was read or written in
@@ -38,7 +39,6 @@ be moved off it.
 
 ## Limits
 
-- No USB drivers, so those drives are not detected.
 - SATA disks must be in AHCI mode. If the BIOS is set to RAID, Intel RST or Optane, they
   aren't found, and NVMe disks may be hidden too. Windows may need a change before it
   starts again in AHCI mode, so look that up first if it is on the same PC.

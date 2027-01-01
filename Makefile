@@ -144,6 +144,7 @@ test:
 	$(TEST_CC) -O1 tests/pipe_test.c src/impl/kernel/streams.c src/impl/kernel/sockets.c src/impl/kernel/connections.c src/impl/kernel/udp.c src/impl/kernel/net_user.c src/impl/kernel/net.c src/impl/kernel/command_line.c src/impl/kernel/shared_files.c src/impl/kernel/fat.c src/impl/kernel/names.c -o build/tests/pipe_test && \
 	$(TEST_CC) -O1 tests/screen_test.c src/impl/kernel/linux_screen.c -o build/tests/screen_test && \
 	$(TEST_CC) -O1 tests/partition_test.c src/impl/kernel/partitions.c src/impl/kernel/disk_info.c -o build/tests/partition_test && \
+	$(TEST_CC) -O1 tests/usb_test.c src/impl/kernel/usb_disk.c src/impl/kernel/usb_input.c src/impl/kernel/usb_keys.c src/impl/kernel/drives.c src/impl/kernel/disk_cache.c src/impl/kernel/disk_info.c src/impl/kernel/partitions.c src/impl/kernel/ram_disk.c src/impl/kernel/fat.c src/impl/kernel/names.c -o build/tests/usb_test && \
 	$(TEST_CC) -O1 tests/cache_test.c src/impl/kernel/disk_cache.c -o build/tests/cache_test && \
 	$(TEST_CC) tests/memory_test.c src/impl/kernel/pages.c src/impl/kernel/memory.c -o build/tests/memory_test && \
 	$(TEST_CC) -O1 tests/uefi_test.c src/uefi/memory_map.c src/impl/kernel/fat.c src/impl/kernel/names.c src/impl/kernel/boot_state.c src/impl/kernel/screen_size_file.c -o build/tests/uefi_test && \
@@ -167,6 +168,7 @@ test:
 	build/tests/pipe_test && \
 	build/tests/screen_test && \
 	build/tests/partition_test && \
+	build/tests/usb_test && \
 	build/tests/cache_test && \
 	build/tests/memory_test && \
 	build/tests/uefi_test && \

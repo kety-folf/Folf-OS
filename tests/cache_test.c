@@ -77,6 +77,16 @@ int main() {
         }
     }
     CHECK(pages_left >= 250000);
+    // another disk in the same place
+    is_broken = false;
+    struct BlockDevice next;
+    struct BlockDevice old = cached[0];
+    CHECK(cached[0].read(&cached[0], 7, data));
+    disk_cache_remove(&cached[0]);
+    CHECK(!cached[0].read(&cached[0], 7, data) && !cached[0].read_many(&cached[0], 7, 2, data) && !cached[0].write(&cached[0], 7, data) && !cached[0].flush(&cached[0]));
+    CHECK(disk_cache_init(&next, &real[0]) && next.id == old.id);
+    memset(contents[0] + 7 * SECTOR_SIZE, 5, SECTOR_SIZE);
+    CHECK(next.read(&next, 7, data) && data[0] == 5 && cached[1].read(&cached[1], 7, data) && memcmp(data, contents[1] + 7 * SECTOR_SIZE, SECTOR_SIZE) == 0);
     printf("All disk cache tests passed\n");
     return 0;
 }
