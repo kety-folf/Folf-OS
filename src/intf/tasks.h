@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cpu_state.h"
 #include "location.h"
 
 #include <stdbool.h>
@@ -15,13 +16,14 @@
 // switches where it calls tasks_yield or timer_rest. So kernel code never has
 // to worry about another task changing something halfway.
 
-#define MAX_TASKS 24
+#define MAX_TASKS 48
 #define TASK_NAME_SIZE 24
 
 struct OpenFile; // see open_files.c
 struct Game; // see game.c
 struct LinuxProgram; // see linux_program.h
 struct Console; // see console.h
+struct Stream; // see streams.h
 
 enum TaskState {
     TASK_FREE,
@@ -53,6 +55,28 @@ struct Task {
     uint64_t thread_pointer; // see user_mode.h
 
     bool is_system; // the command line of a window, not a program
+
+    // Programs that belong together, such as those joined with "|". Ctrl+C stops all
+    // of them, and each can read what is typed. 0 for a command line.
+    int group;
+    struct Task* parent; // the program that started it, or NULL for a command line
+    int job; // what the command line waits for, or 0 if it wasn't started there
+    bool is_quiet; // don't say how it ended
+    struct Task* last_reader; // who got the keys before Ctrl+Z
+
+    // Instead of the keyboard and the screen, or NULL
+    struct Stream* input;
+    struct Stream* output;
+    bool had_end; // it was told that there is no more input
+    struct Stream* command_output; // what the kernel itself prints, for commands
+
+    // Signals, with a bit for each. Only Linux programs can choose what they do; they
+    // stop all others. The keyboard interrupt uses these too.
+    volatile uint64_t signals_waiting;
+    volatile uint64_t signals_blocked;
+    volatile uint64_t signals_caught;
+    volatile uint64_t signals_ignored;
+    volatile int signal; // the one that ended it
 
     // the rest is for program.c
     char name[TASK_NAME_SIZE];
@@ -91,7 +115,7 @@ void tasks_yield();
 void tasks_rest();
 
 // Called on each processor for every tick of its timer.
-void tasks_tick(bool was_in_program);
+void tasks_tick(struct CpuState* state);
 
 // For processors after the first: run programs forever.
 __attribute__((noreturn)) void tasks_run_idle();
@@ -100,6 +124,32 @@ __attribute__((noreturn)) void tasks_run_idle();
 // console.
 void tasks_set_foreground(struct Task* task);
 struct Task* tasks_foreground();
+
+// Is the current task in the group that gets what is typed?
+bool tasks_is_foreground();
+bool tasks_is_same_group(const struct Task* a, const struct Task* b);
+
+// The program that was started first, if programs started each other.
+const struct Task* tasks_first(const struct Task* task);
+int tasks_count_free();
+
+// Should the current task stop waiting, because it must end or got a signal?
+bool tasks_is_interrupted();
+
+// Ask for a program to end. For a Linux program that is a signal, which it may catch
+// or ignore. This can be used in interrupts.
+#define SIGNAL_INTERRUPT 2 // Ctrl+C
+#define SIGNAL_KILL 9 // always works
+#define SIGNAL_PIPE 13
+#define SIGNAL_TERMINATE 15
+#define SIGNAL_CHILD 17
+#define SIGNAL_BIT(signal) (1ull << ((signal) - 1))
+
+// Child, continue, urgent and window changes do nothing unless a program asks. Neither do
+// those that would only make it pause.
+#define HARMLESS_SIGNALS (SIGNAL_BIT(17) | SIGNAL_BIT(18) | SIGNAL_BIT(19) | SIGNAL_BIT(20) | SIGNAL_BIT(21) | SIGNAL_BIT(22) | SIGNAL_BIT(23) | SIGNAL_BIT(28))
+void tasks_interrupt(struct Task* task, int signal);
+void tasks_interrupt_group(const struct Task* task, int signal);
 
 // This one runs as soon as it can, before all others. NULL for none.
 void tasks_set_urgent(struct Task* task);

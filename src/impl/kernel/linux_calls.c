@@ -4,6 +4,8 @@
 #include "program.h"
 #include "tasks.h"
 
+#include <stddef.h>
+
 // The names are the ones from Linux, so that they can be looked up.
 enum LinuxCall {
     CALL_read = 0,
@@ -21,19 +23,27 @@ enum LinuxCall {
     CALL_brk = 12,
     CALL_rt_sigaction = 13,
     CALL_rt_sigprocmask = 14,
+    CALL_rt_sigreturn = 15,
     CALL_ioctl = 16,
     CALL_pread64 = 17,
     CALL_pwrite64 = 18,
     CALL_readv = 19,
     CALL_writev = 20,
     CALL_access = 21,
+    CALL_pipe = 22,
     CALL_sched_yield = 24,
     CALL_mincore = 27,
     CALL_dup = 32,
     CALL_dup2 = 33,
+    CALL_pause = 34,
     CALL_nanosleep = 35,
     CALL_getpid = 39,
+    CALL_clone = 56,
+    CALL_fork = 57,
+    CALL_vfork = 58,
+    CALL_execve = 59,
     CALL_exit = 60,
+    CALL_wait4 = 61,
     CALL_kill = 62,
     CALL_uname = 63,
     CALL_fcntl = 72,
@@ -52,6 +62,7 @@ enum LinuxCall {
     CALL_readlink = 89,
     CALL_chmod = 90,
     CALL_fchmod = 91,
+    CALL_umask = 95,
     CALL_gettimeofday = 96,
     CALL_getrlimit = 97,
     CALL_getrusage = 98,
@@ -60,8 +71,13 @@ enum LinuxCall {
     CALL_getgid = 104,
     CALL_geteuid = 107,
     CALL_getegid = 108,
+    CALL_setpgid = 109,
     CALL_getppid = 110,
     CALL_getpgrp = 111,
+    CALL_setsid = 112,
+    CALL_getpgid = 121,
+    CALL_getsid = 124,
+    CALL_rt_sigsuspend = 130,
     CALL_sigaltstack = 131,
     CALL_sched_getparam = 143,
     CALL_sched_getscheduler = 145,
@@ -88,6 +104,7 @@ enum LinuxCall {
     CALL_ppoll = 271,
     CALL_set_robust_list = 273,
     CALL_dup3 = 292,
+    CALL_pipe2 = 293,
     CALL_prlimit64 = 302,
     CALL_renameat2 = 316,
     CALL_getrandom = 318,
@@ -98,6 +115,7 @@ enum LinuxCall {
 #define CREATE_FLAGS 01101 // O_CREAT, O_TRUNC and O_WRONLY
 #define CLOSE_ON_START 02000000 // O_CLOEXEC
 #define REMOVE_FOLDER 0x200 // AT_REMOVEDIR
+#define NEW_FILE_LIMITS 022
 
 static int64_t get_number() {
     return tasks_number(tasks_current());
@@ -128,6 +146,8 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_dup3: return a == b ? LINUX_BAD_VALUE : linux_set_number(a, b, c & CLOSE_ON_START);
         case CALL_fcntl: return linux_file_settings(a, b, c);
         case CALL_ioctl: return linux_device_settings(a, b, c);
+        case CALL_pipe: return linux_make_pipe(a, 0);
+        case CALL_pipe2: return linux_make_pipe(a, b);
         case CALL_poll: return linux_wait(a, b, (int) c);
         case CALL_ppoll: return linux_wait_time(a, b, c);
 
@@ -170,8 +190,8 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_gettimeofday: return linux_get_time_of_day(a);
         case CALL_time: return linux_get_seconds(a);
         case CALL_times: return linux_get_times(a);
-        case CALL_nanosleep: return linux_sleep(1, 0, a);
-        case CALL_clock_nanosleep: return linux_sleep(a, b, c);
+        case CALL_nanosleep: return linux_sleep(1, 0, a, b);
+        case CALL_clock_nanosleep: return linux_sleep(a, b, c, d);
         case CALL_uname: return linux_get_names(a);
         case CALL_getrlimit: return linux_get_limit(a, b);
         case CALL_prlimit64: return c == 0 ? linux_get_limit(b, d) : LINUX_NOT_PERMITTED;
@@ -187,24 +207,40 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_exit_group: program_exit(a & 0xFF);
         case CALL_getpid:
         case CALL_gettid:
-        case CALL_getpgrp:
         case CALL_set_tid_address: return get_number();
-        case CALL_getppid: return 0;
+        case CALL_getppid: return tasks_current()->parent != NULL ? tasks_number(tasks_current()->parent) : 0;
         case CALL_arch_prctl: return linux_set_thread(a, b);
         case CALL_rt_sigaction: return linux_set_signal(a, b, c, d);
+        case CALL_rt_sigprocmask: return linux_block_signals(a, b, c, d);
+        case CALL_rt_sigsuspend: return linux_wait_signal(a, b);
+        case CALL_pause: return linux_wait_signal(0, 0);
+        case CALL_rt_sigreturn: return linux_end_signal(tasks_current()->linux_program->state);
         case CALL_kill:
-        case CALL_tkill: return linux_send_signal(a, b);
-        case CALL_tgkill: return linux_send_signal(b, c);
+        case CALL_tkill: return linux_send_signal((int) a, b);
+        case CALL_tgkill: return linux_send_signal((int) b, c);
+        case CALL_umask: return NEW_FILE_LIMITS; // files have no permissions of their own
+
+        // other programs
+        case CALL_fork:
+        case CALL_vfork: return linux_fork(0, 0, 0, 0);
+        case CALL_clone: return linux_fork(a, b, c, d);
+        case CALL_execve: return linux_replace(a, b, c);
+        case CALL_wait4: return linux_wait_child((int) a, b, c, d);
+        case CALL_getpgrp: return linux_get_group(0);
+        case CALL_getpgid: return linux_get_group((int) a);
+        case CALL_getsid: return tasks_number(tasks_first(tasks_current()));
+        case CALL_setpgid: return linux_set_group((int) a, (int) b);
+        case CALL_setsid: return linux_leave_group();
+
         case CALL_sched_getparam: return linux_get_priority(b);
         case CALL_sched_getscheduler: return 0; // the normal kind
         case CALL_sched_yield:
             tasks_yield();
             return 0;
 
-        // these only matter with signals or threads, which don't work yet
+        // these only matter with threads, which don't work yet
         case CALL_futex: return linux_wait_number(a, b, c, d);
-        case CALL_rt_sigprocmask:
-        case CALL_sigaltstack:
+        case CALL_sigaltstack: // functions for signals always use the normal stack
         case CALL_set_robust_list: return 0;
 
         default: return LINUX_UNKNOWN_CALL;
@@ -217,9 +253,20 @@ void linux_call(struct CpuState* state) {
     kernel_lock();
 
     const uint64_t values[6] = { state->rdi, state->rsi, state->rdx, state->r10, state->r8, state->r9 };
-    state->rax = tasks_current()->linux_program != NULL ? linux_run_call(state->rax, values) : LINUX_UNKNOWN_CALL;
+    struct LinuxProgram* program = tasks_current()->linux_program;
+    int64_t call = state->rax;
+
+    if (program != NULL) {
+        program->state = state;
+        state->rax = linux_run_call(call, values);
+    } else {
+        state->rax = LINUX_UNKNOWN_CALL;
+    }
     if (tasks_current()->is_stop_wanted) {
         program_stop();
+    }
+    if (program != NULL) {
+        linux_run_signals(state, call);
     }
 
     kernel_unlock();

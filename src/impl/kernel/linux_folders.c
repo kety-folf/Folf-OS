@@ -12,6 +12,7 @@
 #define TYPE_FOLDER 0040000
 #define TYPE_FILE 0100000
 #define TYPE_DEVICE 0020000
+#define TYPE_PIPE 0010000
 #define EVERYONE_READ 0555
 #define OWNER_WRITE 0200
 
@@ -76,14 +77,17 @@ static void go_to_temporary() {
     }
 }
 
-bool linux_find_library(const char* path, struct Location* location) {
+bool linux_find_system(const char* path, struct Location* location) {
     // the longer ones first
-    static const char* const folders[] = { "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib64", "/lib64", "/lib" };
+    static const char* const folders[][2] = {
+        { "/usr/lib/x86_64-linux-gnu", "/lib" }, { "/lib/x86_64-linux-gnu", "/lib" }, { "/usr/lib64", "/lib" }, { "/lib64", "/lib" }, { "/lib", "/lib" },
+        { "/usr/local/bin", "/programs" }, { "/usr/bin", "/programs" }, { "/bin", "/programs" },
+    };
 
     for (size_t i = 0; i < sizeof(folders) / sizeof(folders[0]); i++) {
-        size_t length = strlen(folders[i]);
+        size_t length = strlen(folders[i][0]);
 
-        if (strlen(path) >= length && memcmp(path, folders[i], length) == 0 && (path[length] == '\0' || path[length] == '/')) {
+        if (strlen(path) >= length && memcmp(path, folders[i][0], length) == 0 && (path[length] == '\0' || path[length] == '/')) {
             struct Location start = *location_current();
             const char* rest = path + length;
 
@@ -91,7 +95,7 @@ bool linux_find_library(const char* path, struct Location* location) {
                 rest++;
             }
             folder_find_home(location_current()); // for the drive
-            memcpy(location_current()->path, "/lib", 5);
+            memcpy(location_current()->path, folders[i][1], strlen(folders[i][1]) + 1);
             bool is_found = location_find(rest, location) == NULL;
             *location_current() = start;
             return is_found;
@@ -113,7 +117,7 @@ int64_t linux_find_path(int folder, uint64_t path, struct Location* location) {
         return LINUX_NOT_FOUND;
     }
 
-    if (linux_find_library(text, location)) {
+    if (linux_find_system(text, location)) {
         return 0;
     }
 
@@ -171,8 +175,8 @@ static int64_t give_info(uint64_t address, enum LinuxFileKind kind, const struct
     info.user = linux_get_user();
     info.group = info.user;
     if (entry == NULL) {
-        info.mode = TYPE_DEVICE | 0666;
-        info.device_type = get_device_type(kind);
+        info.mode = kind == LINUX_PIPE ? TYPE_PIPE | 0600 : TYPE_DEVICE | 0666;
+        info.device_type = kind == LINUX_PIPE ? 0 : get_device_type(kind);
         info.number = kind;
     } else {
         info.device = drive - drives_get(0) + 1;

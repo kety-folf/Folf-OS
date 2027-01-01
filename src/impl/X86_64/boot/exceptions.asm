@@ -1,9 +1,14 @@
 global exception_table
 global system_call_entry
 global linux_call_entry
+global timer_entry
+global processor_timer_entry
+global user_continue
 extern crash_from_exception
 extern system_call
 extern linux_call
+extern timer_tick
+extern processor_timer_tick
 
 USER_DATA equ 0x20 | 3 ; see gdt.c
 USER_CODE equ 0x28 | 3
@@ -88,6 +93,27 @@ linux_call_entry:
 	mov rbx, rsp
 	and rsp, -16
 	call linux_call
+
+	jmp back_to_program
+
+; The timers need all registers too, because a signal can come at any time.
+%macro timer 2
+%1:
+	push 0
+	push 0
+	save_registers
+	mov rbx, rsp
+	and rsp, -16
+	call %2
+	jmp back_to_program
+%endmacro
+
+	timer timer_entry, timer_tick
+	timer processor_timer_entry, processor_timer_tick
+
+; void user_continue(const struct CpuState* state)
+user_continue:
+	mov rbx, rdi
 
 back_to_program:
 	mov rsp, rbx

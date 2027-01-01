@@ -3,6 +3,7 @@
 #include <stdbool.h>
 
 #define KEY_STOP 3
+#define KEY_END_OF_INPUT 4 // Ctrl+D
 
 // Call after interrupts_init().
 void keyboard_init();

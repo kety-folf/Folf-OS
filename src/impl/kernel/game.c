@@ -3,6 +3,7 @@
 #include "keyboard.h"
 #include "memory.h"
 #include "open_files.h"
+#include "program.h"
 #include "speaker.h"
 #include "string.h"
 #include "tasks.h"
@@ -62,7 +63,7 @@ int64_t game_show(uint64_t address) {
         return PROBLEM_BAD_ADDRESS;
     }
 
-    while (!is_foreground()) {
+    while (!program_take_foreground()) {
         if (tasks_current()->is_stop_wanted) {
             return 0;
         }

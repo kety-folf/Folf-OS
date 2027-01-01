@@ -168,6 +168,10 @@ void console_start_crash() {
     is_crashing = true;
 }
 
+bool console_is_crashing() {
+    return is_crashing;
+}
+
 void console_get_picture(const struct Console* console, struct ConsolePicture* picture) {
     // not while its program is in the background
     bool has_pixels = console->pixels != NULL && !console->is_game_shown && console->pixels_owner == console->foreground;

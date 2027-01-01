@@ -8,13 +8,42 @@
 | `tasks` | List running programs, and which processor each one is on |
 | `fg 2` | Bring program 2 back to the foreground |
 | `stop 2` | Stop program 2 |
+| `ls \| sort` | Give what one program prints to the next one |
+| `ls > list.txt` | Put it in a file instead of on the screen |
+| `ls >> list.txt` | Add it to the end of a file |
+| `count < notes.txt` | Let a program read a file instead of the keyboard |
+| `time primes 100000` | Show how long a program takes |
 
-Up to 23 programs can run at once, but each window of the
-[desktop](desktop.md) counts as one. `tasks` only shows those of its own window.
+Up to 47 programs can run at once, but each window of the
+[desktop](desktop.md) counts as one. The last 8 places are only for what you start
+yourself, so a program that keeps starting others can't lock you out. `tasks` only shows those of its own window.
 
 Only the one in the foreground gets what you type; others wait if they need the
-keyboard. Logging out stops all of them, so that they don't keep running with your
+keyboard. Ctrl+C, Ctrl+Z, `fg` and `stop` work on everything that was started
+together: all programs of a line with `|`, and what those started. Logging out stops all of them, so that they don't keep running with your
 permissions.
+
+## Programs that work together
+
+Built-in commands such as `ls` and `help` can only be the first in a line with `|`.
+After that come programs, at most 8 in total. These are made for it:
+
+| Program | What it does |
+|---|---|
+| `sort` | Put lines in order |
+| `find <text>` | Show only the lines with a text. Capital letters don't matter. |
+| `count` | Count lines, words and letters |
+
+Between two programs is a pipe: a piece of memory of 64 KB. When it is full, the
+first one waits until the second one has read something. When nobody reads any more,
+the first one is stopped. Error messages of the command line always go to the screen.
+
+Put quotes around a name or text that contains `|`, `<`, `>`, `&` or a space.
+
+A text file that starts with `#!` and a program, such as `#!/bin/sh`, can be started
+like a program. That one then reads it. `/bin` and `/usr/bin` mean `/programs`.
+Folf-OS has no such program itself, but the ones from Linux work, see
+[linux.md](linux.md).
 
 ## How it works
 
@@ -36,6 +65,9 @@ or lists without locks, but it must follow two rules:
 | `kernel/tasks.c` | Chooses which task runs, and switches |
 | `X86_64/task_switch.asm` | Swaps the registers and stack |
 | `kernel/program.c` | Starts and ends programs |
+| `kernel/command_line.c` | Splits what you type at `\|`, `<`, `>` and `&` |
+| `kernel/streams.c` | Pipes, and files that programs print to |
+| `kernel/program_call.c` | What programs can ask about other programs |
 | `kernel/input.c` | Keeps your half-typed command below what programs print |
 
 ## Several processors
@@ -78,6 +110,6 @@ Four copies of `primes 2000000` at once, in VMware:
   faster.
 - Programs that mostly use files or the screen gain little, because they wait for
   the kernel lock.
-- Programs can't start other programs or talk to each other.
+- Ctrl+Z doesn't pause a program: it goes on in the background.
 - Built-in commands, such as `cp` and `ping`, can't run in the background. While
   `cp` copies a big file, programs wait.

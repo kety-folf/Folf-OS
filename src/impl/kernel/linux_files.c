@@ -1,21 +1,25 @@
 #include "linux_calls.h"
+#include "memory.h"
 #include "open_files.h"
 #include "permissions.h"
 #include "random.h"
 #include "shared_files.h"
+#include "streams.h"
 #include "string.h"
 #include "user_memory.h"
 
 #define FLAG_ACCESS 03 // these two bits: read, write or both
 #define FLAG_READ_ONLY 0
 #define FLAG_WRITE_ONLY 1
+#define FLAG_BOTH 2
 #define FLAG_CREATE 0100
 #define FLAG_NEW 0200 // it must not exist yet
 #define FLAG_EMPTY 01000
 #define FLAG_APPEND 02000
 #define FLAG_FOLDER 0200000
 #define FLAG_CLOSE_ON_START 02000000
-#define FLAGS_THAT_CHANGE (FLAG_APPEND | 04000) // also O_NONBLOCK
+#define FLAG_DONT_WAIT 04000 // only for pipes
+#define FLAGS_THAT_CHANGE (FLAG_APPEND | FLAG_DONT_WAIT)
 
 #define MAX_LIST 1024
 
@@ -27,11 +31,11 @@ struct LinuxFile* linux_get_file(uint64_t number) {
     return number < LINUX_FILES ? program()->numbers[number] : NULL;
 }
 
-static bool can_read(const struct LinuxFile* file) {
+bool linux_can_read(const struct LinuxFile* file) {
     return (file->flags & FLAG_ACCESS) != FLAG_WRITE_ONLY;
 }
 
-static bool can_write(const struct LinuxFile* file) {
+bool linux_can_write(const struct LinuxFile* file) {
     return (file->flags & FLAG_ACCESS) != FLAG_READ_ONLY;
 }
 
@@ -59,7 +63,7 @@ static enum LinuxFileKind find_device(const char* name) {
 static int64_t open_location(struct LinuxFile* file, const struct Location* location) {
     struct FatVolume* volume = &location->drive->volume;
     struct FatEntry entry;
-    bool is_writing = can_write(file) || (file->flags & FLAG_EMPTY);
+    bool is_writing = linux_can_write(file) || (file->flags & FLAG_EMPTY);
     enum FatResult result = permissions_check(location, ACCESS_READ);
 
     if (result == FAT_OK) {
@@ -107,63 +111,135 @@ static int64_t open_location(struct LinuxFile* file, const struct Location* loca
     if (file->file == NULL) {
         return result == FAT_OK ? LINUX_NO_MEMORY : linux_problem(result);
     }
-    file->kind = LINUX_FILE;
     if (file->flags & FLAG_EMPTY) {
         result = shared_file_cut(file->file, 0);
-        if (result != FAT_OK) {
-            shared_file_close(file->file);
-            return linux_problem(result);
-        }
     }
+    file->stream = result == FAT_OK ? stream_make_file(file->file) : NULL;
+    if (file->stream == NULL) {
+        shared_file_close(file->file);
+        return result == FAT_OK ? LINUX_NO_MEMORY : linux_problem(result);
+    }
+    file->kind = LINUX_FILE;
+    file->stream->is_adding = file->flags & FLAG_APPEND;
     return 0;
+}
+
+// Let a number stand for a file.
+static void set_number(int number, struct LinuxFile* file) {
+    program()->numbers[number] = file;
+    program()->close_on_start[number] = file->flags & FLAG_CLOSE_ON_START;
+}
+
+static struct LinuxFile* make_file(enum LinuxFileKind kind, int flags) {
+    struct LinuxFile* file = memory_alloc(sizeof(*file));
+
+    if (file != NULL) {
+        file->kind = kind;
+        file->flags = flags;
+        file->users = 1;
+    }
+    return file;
 }
 
 int64_t linux_open(int folder, uint64_t path, int flags) {
     struct Location location;
-    struct LinuxFile* file = program()->files;
     char start[16];
     int number = find_number(0);
 
     if (number < 0) {
         return number;
     }
-    while (file->kind != LINUX_NOTHING) {
-        file++; // there are as many as numbers, so one is free
-    }
 
-    memset(file, 0, sizeof(*file));
-    file->flags = flags;
     enum LinuxFileKind device = user_memory_copy_text(path, start, sizeof(start)) ? find_device(start) : LINUX_NOTHING;
-    if (device != LINUX_NOTHING) {
-        file->kind = device;
-    } else {
+    struct LinuxFile* file = make_file(device, flags);
+    if (file == NULL) {
+        return LINUX_NO_MEMORY;
+    }
+    if (device == LINUX_NOTHING) {
         int64_t result = linux_find_path(folder, path, &location);
         if (result == 0) {
             result = open_location(file, &location);
         }
         if (result < 0) {
-            file->kind = LINUX_NOTHING;
+            memory_free(file);
             return result;
         }
     }
 
-    file->users = 1;
-    program()->numbers[number] = file;
-    program()->close_on_start[number] = flags & FLAG_CLOSE_ON_START;
+    set_number(number, file);
     return number;
 }
 
 static int64_t release(struct LinuxFile* file) {
-    enum FatResult result = FAT_OK;
-
     if (--file->users > 0) {
         return 0;
     }
-    if (file->kind == LINUX_FILE) {
-        result = shared_file_close(file->file);
-    }
-    file->kind = LINUX_NOTHING;
+    enum FatResult result = stream_release(file->stream);
+    memory_free(file);
     return linux_problem(result);
+}
+
+int64_t linux_make_pipe(uint64_t address, int flags) {
+    int32_t numbers[2] = { find_number(0) };
+    struct Stream* streams[2];
+
+    if (flags & ~(FLAG_CLOSE_ON_START | FLAG_DONT_WAIT)) {
+        return LINUX_BAD_VALUE;
+    }
+    if (!user_memory_check(address, sizeof(numbers), true)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    numbers[1] = numbers[0] < 0 ? numbers[0] : find_number(numbers[0] + 1);
+    if (numbers[1] < 0) {
+        return LINUX_TOO_MANY_FILES;
+    }
+
+    struct LinuxFile* reader = make_file(LINUX_PIPE, flags | FLAG_READ_ONLY);
+    struct LinuxFile* writer = make_file(LINUX_PIPE, flags | FLAG_WRITE_ONLY);
+    if (reader == NULL || writer == NULL || !stream_make_pipe(&streams[0], &streams[1])) {
+        memory_free(reader);
+        memory_free(writer);
+        return LINUX_NO_MEMORY;
+    }
+    reader->stream = streams[0];
+    writer->stream = streams[1];
+    set_number(numbers[0], reader);
+    set_number(numbers[1], writer);
+    memcpy((void*) address, numbers, sizeof(numbers));
+    return 0;
+}
+
+// What the command line gave a program, as an open file.
+static struct LinuxFile* make_first(struct Stream* stream, int flags) {
+    enum LinuxFileKind kind = stream == NULL ? LINUX_TERMINAL : stream->kind == STREAM_FILE ? LINUX_FILE
+        : stream->kind == STREAM_NOTHING ? LINUX_NULL : LINUX_PIPE;
+    struct LinuxFile* file = make_file(kind, stream != NULL && stream->is_adding ? flags | FLAG_APPEND : flags);
+
+    if (file != NULL && stream != NULL) {
+        file->stream = stream_keep(stream);
+        file->file = stream->file;
+    }
+    return file;
+}
+
+bool linux_open_first(struct LinuxProgram* new_program, const struct Task* task) {
+    struct LinuxFile* terminal = make_file(LINUX_TERMINAL, FLAG_BOTH);
+
+    if (terminal == NULL) {
+        return false;
+    }
+    new_program->numbers[2] = terminal;
+    for (int i = 0; i < 2; i++) {
+        struct Stream* stream = i == 0 ? task->input : task->output;
+
+        if (stream == NULL) {
+            terminal->users++;
+            new_program->numbers[i] = terminal;
+        } else {
+            new_program->numbers[i] = make_first(stream, i == 0 ? FLAG_READ_ONLY : FLAG_WRITE_ONLY);
+        }
+    }
+    return new_program->numbers[0] != NULL && new_program->numbers[1] != NULL;
 }
 
 int64_t linux_close(uint64_t number) {
@@ -181,6 +257,15 @@ void linux_close_all(struct LinuxProgram* ending) {
         if (ending->numbers[i] != NULL) {
             release(ending->numbers[i]);
             ending->numbers[i] = NULL;
+        }
+    }
+}
+
+void linux_close_on_start(struct LinuxProgram* old) {
+    for (int i = 0; i < LINUX_FILES; i++) {
+        if (old->numbers[i] != NULL && old->close_on_start[i]) {
+            release(old->numbers[i]);
+            old->numbers[i] = NULL;
         }
     }
 }
@@ -323,11 +408,22 @@ static int64_t read_device(struct LinuxFile* file, uint8_t* data, uint64_t size)
     return length;
 }
 
+static int64_t get_pipe_result(int64_t result) {
+    switch (result) {
+        case STREAM_MUST_WAIT: return LINUX_TRY_AGAIN;
+        case STREAM_INTERRUPTED: return LINUX_INTERRUPTED;
+        case STREAM_NO_READER:
+            tasks_interrupt(tasks_current(), SIGNAL_PIPE); // most programs end now
+            return LINUX_NO_READER;
+        default: return result;
+    }
+}
+
 // position is NULL to go on where the last read or write ended.
 static int64_t read_any(uint64_t number, uint64_t address, uint64_t size, const uint64_t* position) {
     struct LinuxFile* file = linux_get_file(number);
 
-    if (file == NULL || !can_read(file)) {
+    if (file == NULL || !linux_can_read(file)) {
         return LINUX_BAD_FILE;
     }
     if (file->kind == LINUX_FOLDER) {
@@ -339,13 +435,19 @@ static int64_t read_any(uint64_t number, uint64_t address, uint64_t size, const 
     if (size == 0) {
         return 0;
     }
+    if (position != NULL && (file->kind == LINUX_TERMINAL || file->kind == LINUX_PIPE)) {
+        return LINUX_CANT_SEEK;
+    }
+    if (file->kind == LINUX_PIPE) {
+        return get_pipe_result(stream_read(file->stream, (uint8_t*) address, size, !(file->flags & FLAG_DONT_WAIT)));
+    }
     if (file->kind != LINUX_FILE) {
-        return position != NULL && file->kind == LINUX_TERMINAL ? LINUX_CANT_SEEK : read_device(file, (uint8_t*) address, size);
+        return read_device(file, (uint8_t*) address, size);
     }
 
-    int64_t result = read_file(file, position != NULL ? *position : file->position, (uint8_t*) address, size);
+    int64_t result = read_file(file, position != NULL ? *position : file->stream->position, (uint8_t*) address, size);
     if (position == NULL && result > 0) {
-        file->position += result;
+        file->stream->position += result;
     }
     return result;
 }
@@ -353,24 +455,30 @@ static int64_t read_any(uint64_t number, uint64_t address, uint64_t size, const 
 static int64_t write_any(uint64_t number, uint64_t address, uint64_t size, const uint64_t* position) {
     struct LinuxFile* file = linux_get_file(number);
 
-    if (file == NULL || !can_write(file)) {
+    if (file == NULL || !linux_can_write(file)) {
         return LINUX_BAD_FILE;
     }
     if (!user_memory_check(address, size, false)) {
         return LINUX_BAD_ADDRESS;
     }
+    if (position != NULL && (file->kind == LINUX_TERMINAL || file->kind == LINUX_PIPE)) {
+        return LINUX_CANT_SEEK;
+    }
     if (file->kind == LINUX_TERMINAL) {
-        return position != NULL ? LINUX_CANT_SEEK : linux_terminal_write((const uint8_t*) address, size);
+        return linux_terminal_write((const uint8_t*) address, size);
+    }
+    if (file->kind == LINUX_PIPE) {
+        return get_pipe_result(stream_write(file->stream, (const uint8_t*) address, size, !(file->flags & FLAG_DONT_WAIT)));
     }
     if (file->kind != LINUX_FILE) {
         return size; // thrown away
     }
 
     bool is_append = file->flags & FLAG_APPEND;
-    uint64_t start = is_append ? shared_file_size(file->file) : position != NULL ? *position : file->position;
+    uint64_t start = is_append ? shared_file_size(file->file) : position != NULL ? *position : file->stream->position;
     int64_t result = write_file(file, start, (const uint8_t*) address, size);
     if (position == NULL && result > 0) {
-        file->position = start + result;
+        file->stream->position = start + result;
     }
     return result;
 }
@@ -443,12 +551,13 @@ int64_t linux_seek(uint64_t number, int64_t offset, int from) {
     if (file == NULL) {
         return LINUX_BAD_FILE;
     }
-    if (file->kind == LINUX_TERMINAL) {
+    if (file->kind == LINUX_TERMINAL || file->kind == LINUX_PIPE) {
         return LINUX_CANT_SEEK;
     }
+    uint64_t* position = file->kind == LINUX_FILE ? &file->stream->position : &file->position;
     switch (from) {
         case 0: start = 0; break;
-        case 1: start = file->position; break;
+        case 1: start = *position; break;
         case 2: start = file->kind == LINUX_FILE ? shared_file_size(file->file) : 0; break;
         default: return LINUX_BAD_VALUE;
     }
@@ -457,8 +566,8 @@ int64_t linux_seek(uint64_t number, int64_t offset, int from) {
     if (offset < -start || offset > INT64_MAX - start) {
         return LINUX_BAD_VALUE;
     }
-    file->position = start + offset;
-    return file->position;
+    *position = start + offset;
+    return *position;
 }
 
 static int64_t set_size(struct LinuxFile* file, int64_t size) {
@@ -482,7 +591,7 @@ int64_t linux_cut(uint64_t number, int64_t size) {
     if (file == NULL) {
         return LINUX_BAD_FILE;
     }
-    if (size < 0 || file->kind != LINUX_FILE || !can_write(file)) {
+    if (size < 0 || file->kind != LINUX_FILE || !linux_can_write(file)) {
         return LINUX_BAD_VALUE;
     }
     return set_size(file, size);
@@ -538,16 +647,28 @@ int64_t linux_file_settings(uint64_t number, int command, uint64_t value) {
             return file->flags & (FLAG_ACCESS | FLAGS_THAT_CHANGE | FLAG_FOLDER);
         case SETTING_SET_FLAGS:
             file->flags = (file->flags & ~FLAGS_THAT_CHANGE) | (value & FLAGS_THAT_CHANGE);
+            if (file->stream != NULL) {
+                file->stream->is_adding = value & FLAG_APPEND;
+            }
             return 0;
         default: return LINUX_BAD_VALUE;
     }
 }
+
+#define GET_WAITING 0x541B
 
 int64_t linux_device_settings(uint64_t number, uint64_t command, uint64_t address) {
     struct LinuxFile* file = linux_get_file(number);
 
     if (file == NULL) {
         return LINUX_BAD_FILE;
+    }
+    if (file->kind == LINUX_PIPE && command == GET_WAITING) {
+        if (!user_memory_check(address, sizeof(uint32_t), true)) {
+            return LINUX_BAD_ADDRESS;
+        }
+        *(uint32_t*) address = stream_waiting(file->stream);
+        return 0;
     }
     return file->kind == LINUX_TERMINAL ? linux_terminal_settings(command, address) : LINUX_NOT_A_TERMINAL;
 }

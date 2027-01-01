@@ -1,25 +1,25 @@
-#include "folf.h"
+#include "start.h"
 
-// Count the lines, words and letters in a file. With a second name, also save
-// the result there.
+// Count the lines, words and letters in a file, or in what another program prints, like
+// "ls | count". With a second name, also save the result there.
 int main(int argc, char** argv) {
     char data[4096];
     int64_t size;
     int64_t lines = 0, words = 0, letters = 0;
     bool in_word = false;
 
-    if (argc < 2) {
+    if (argc < 2 && input_is_keyboard()) {
         print("Usage: count <file> [save to]\n");
         return 1;
     }
 
-    int file = file_open(argv[1]);
-    if (file < 0) {
+    int file = argc < 2 ? -1 : file_open(argv[1]);
+    if (argc > 1 && file < 0) {
         print_problem(argv[1], file);
         return 1;
     }
 
-    while ((size = file_read(file, data, sizeof(data))) > 0) {
+    while ((size = file >= 0 ? file_read(file, data, sizeof(data)) : read_input(data, sizeof(data))) > 0) {
         for (int64_t i = 0; i < size; i++) {
             bool is_space = data[i] == ' ' || data[i] == '\n' || data[i] == '\t' || data[i] == '\r';
 
@@ -29,9 +29,11 @@ int main(int argc, char** argv) {
         }
         letters += size;
     }
-    file_close(file);
+    if (file >= 0) {
+        file_close(file);
+    }
     if (size < 0) {
-        print_problem(argv[1], size);
+        print_problem(argc < 2 ? "count" : argv[1], size);
         return 1;
     }
 

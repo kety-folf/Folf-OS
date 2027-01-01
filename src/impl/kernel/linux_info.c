@@ -1,11 +1,9 @@
 #include "linux_calls.h"
 #include "clock.h"
-#include "input.h"
 #include "permissions.h"
-#include "print.h"
-#include "program.h"
 #include "random.h"
 #include "string.h"
+#include "tasks.h"
 #include "timer.h"
 #include "user_memory.h"
 #include "user_mode.h"
@@ -90,7 +88,7 @@ int64_t linux_get_times(uint64_t address) {
 }
 
 // The time can be how long to wait, or with a flag, when to stop.
-int64_t linux_sleep(int clock, int flags, uint64_t address) {
+int64_t linux_sleep(int clock, int flags, uint64_t address, uint64_t rest) {
     struct Time time;
     uint64_t now;
 
@@ -109,7 +107,13 @@ int64_t linux_sleep(int clock, int flags, uint64_t address) {
     }
 
     uint64_t start = timer_ms();
-    while (timer_ms() - start < wait && !tasks_current()->is_stop_wanted) {
+    while (timer_ms() - start < wait) {
+        if (tasks_is_interrupted()) {
+            uint64_t left = start + wait - timer_ms();
+            struct Time time_left = { left / 1000, left % 1000 * 1000000 };
+
+            return rest != 0 && !(flags & 1) && give(rest, &time_left, sizeof(time_left)) != 0 ? LINUX_BAD_ADDRESS : LINUX_INTERRUPTED;
+        }
         timer_rest();
     }
     return 0;
@@ -191,72 +195,4 @@ int64_t linux_set_thread(uint64_t command, uint64_t address) {
     task->thread_pointer = address;
     user_mode_set_thread_pointer(address);
     return 0;
-}
-
-#define NUM_SIGNALS 64
-#define SIGNAL_KILL 9
-#define SIGNAL_STOP 19
-#define ACTION_SIZE 32
-#define ACTION_IGNORE 1
-
-static uint64_t signal_bit(uint64_t signal) {
-    return 1ull << (signal - 1);
-}
-
-// Signals can't call a function of the program yet. Only remember which ones it wants
-// to ignore.
-int64_t linux_set_signal(uint64_t signal, uint64_t action, uint64_t old, uint64_t size) {
-    struct LinuxProgram* program = tasks_current()->linux_program;
-
-    if (signal < 1 || signal > NUM_SIGNALS || size != 8 || (action != 0 && (signal == SIGNAL_KILL || signal == SIGNAL_STOP))) {
-        return LINUX_BAD_VALUE;
-    }
-    if (action != 0 && !user_memory_check(action, ACTION_SIZE, false)) {
-        return LINUX_BAD_ADDRESS;
-    }
-
-    uint64_t new_action = action != 0 ? *(const uint64_t*) action : 0;
-    if (old != 0) {
-        uint64_t data[ACTION_SIZE / 8] = { program->ignored_signals & signal_bit(signal) ? ACTION_IGNORE : 0 };
-        int64_t result = give(old, data, sizeof(data));
-
-        if (result != 0) {
-            return result;
-        }
-    }
-    if (action != 0) {
-        program->ignored_signals &= ~signal_bit(signal);
-        if (new_action == ACTION_IGNORE) {
-            program->ignored_signals |= signal_bit(signal);
-        }
-    }
-    return 0;
-}
-
-// Child, continue, urgent and window changes do nothing unless a program asks.
-#define HARMLESS_SIGNALS (1ull << 16 | 1ull << 17 | 1ull << 22 | 1ull << 27)
-
-int64_t linux_send_signal(uint64_t task, uint64_t signal) {
-    struct LinuxProgram* program = tasks_current()->linux_program;
-
-    // a program can only send them to itself
-    if (task != (uint64_t) tasks_number(tasks_current()) && task != 0) {
-        return LINUX_NOT_PERMITTED;
-    }
-    if (signal > NUM_SIGNALS) {
-        return LINUX_BAD_VALUE;
-    }
-    if (signal == 0 || ((program->ignored_signals | HARMLESS_SIGNALS) & signal_bit(signal))) {
-        return 0;
-    }
-
-    // the same look as when the CPU finds a problem (see crash.c)
-    input_make_room();
-    print_start_line();
-    print_set_color(PRINT_COLOR_LIGHT_RED, PRINT_COLOR_BLACK);
-    print_str(tasks_current()->name);
-    print_str(" crashed: It gave up (signal ");
-    print_number(signal);
-    print_str(")\n");
-    program_crashed();
 }

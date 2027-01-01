@@ -166,7 +166,8 @@ __attribute__((noreturn))
 static void stop_program(const struct CpuState* state, const char* name, uint64_t address) {
     interrupts_enable();
     kernel_lock();
-    if (tasks_current() != tasks_foreground()) {
+    tasks_current()->signal = 11; // as on Linux
+    if (!tasks_is_foreground()) {
         input_make_room();
     }
     print_set_color(PRINT_COLOR_LIGHT_RED, PRINT_COLOR_BLACK);

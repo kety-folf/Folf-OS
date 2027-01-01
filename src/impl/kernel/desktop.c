@@ -1289,11 +1289,12 @@ void desktop_show_background() {
 }
 
 static void start_background() {
-    struct Location location;
     char* words[] = { "settings", "apply" };
+    struct ProgramPlan plan = { .count = 2, .words = words };
+    const char* problem;
 
-    program_find_built_in("settings", &location);
-    background_task = program_start(&location, 2, words);
+    program_find_built_in("settings", &plan.location);
+    background_task = program_start(&plan, &problem);
     if (background_task != NULL) {
         background_task->is_background = true;
     }

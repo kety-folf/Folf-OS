@@ -13,12 +13,13 @@
 
 static volatile uint64_t ticks = 0; // only the first processor gets this interrupt
 
-__attribute__((interrupt))
-static void timer_irq(struct InterruptFrame* frame) {
+extern void timer_entry(struct InterruptFrame* frame); // in exceptions.asm, calls this:
+
+void timer_tick(struct CpuState* state) {
     ticks++;
     speaker_tick();
     interrupts_end_irq(TIMER_IRQ);
-    tasks_tick(is_from_program(frame->cs));
+    tasks_tick(state);
 }
 
 void timer_init() {
@@ -28,7 +29,7 @@ void timer_init() {
     port_write(TIMER_DATA, divider & 0xFF);
     port_write(TIMER_DATA, divider >> 8);
 
-    interrupts_set_irq_handler(TIMER_IRQ, timer_irq);
+    interrupts_set_irq_handler(TIMER_IRQ, timer_entry);
 }
 
 uint64_t timer_ms() {

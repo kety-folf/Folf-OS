@@ -10,7 +10,6 @@
 #define LETTERS_PER_TURN 1024
 #define TAB_SIZE 8
 #define KEY_ESCAPE 27
-#define KEY_END_OF_INPUT 4 // Ctrl+D
 #define NORMAL_COLOR (PRINT_COLOR_WHITE | PRINT_COLOR_BLACK << 4)
 
 // Settings
@@ -19,8 +18,8 @@
 #define LOCAL_ECHO 010
 #define CHARACTER_MINIMUM 6 // in the list of characters: how many keys to wait for
 
-static struct LinuxProgram* program() {
-    return tasks_current()->linux_program;
+static struct LinuxInput* get_input() {
+    return tasks_current()->linux_program->input;
 }
 
 void linux_terminal_init(struct LinuxTerminal* terminal) {
@@ -100,25 +99,25 @@ static void run_escape(const char* text, uint32_t length) {
 }
 
 // True if this character belongs to a command, which starts with Escape.
-static bool take_escape(struct LinuxProgram* linux_program, uint8_t character) {
+static bool take_escape(struct LinuxInput* input, uint8_t character) {
     if (character == KEY_ESCAPE) {
-        linux_program->escape_length = 1;
+        input->escape_length = 1;
         return true;
     }
-    if (linux_program->escape_length == 0) {
+    if (input->escape_length == 0) {
         return false;
     }
 
     // the first one isn't kept, only counted
-    uint32_t length = linux_program->escape_length++;
-    linux_program->escape[length - 1] = character;
+    uint32_t length = input->escape_length++;
+    input->escape[length - 1] = character;
     if (length == 1 && character != '[') {
-        linux_program->escape_length = 0; // a short one
+        input->escape_length = 0; // a short one
     } else if (length > 1 && character >= '@' && character <= '~') {
-        run_escape(linux_program->escape, length);
-        linux_program->escape_length = 0;
-    } else if (length == sizeof(linux_program->escape)) {
-        linux_program->escape_length = 0; // too long
+        run_escape(input->escape, length);
+        input->escape_length = 0;
+    } else if (length == sizeof(input->escape)) {
+        input->escape_length = 0; // too long
     }
     return true;
 }
@@ -126,7 +125,7 @@ static bool take_escape(struct LinuxProgram* linux_program, uint8_t character) {
 static void write_character(uint8_t character) {
     const struct Console* console = console_current();
 
-    if (take_escape(program(), character)) {
+    if (take_escape(get_input(), character)) {
         return;
     }
     if (character == '\n' || (character >= ' ' && character < 127)) {
@@ -149,7 +148,7 @@ int64_t linux_terminal_write(const uint8_t* data, uint64_t size) {
         if (i % LETTERS_PER_TURN == LETTERS_PER_TURN - 1) {
             tasks_yield();
         }
-        if (i % LETTERS_PER_TURN == 0 && tasks_current() != tasks_foreground()) {
+        if (i % LETTERS_PER_TURN == 0 && !tasks_is_foreground()) {
             input_make_room();
         }
         write_character(data[i]);
@@ -161,10 +160,10 @@ int64_t linux_terminal_write(const uint8_t* data, uint64_t size) {
 // ---- Reading ----
 
 static void add(const char* text) {
-    struct LinuxProgram* linux_program = program();
+    struct LinuxInput* input = get_input();
 
-    while (*text != '\0' && linux_program->typed_end < LINUX_LINE_SIZE) {
-        linux_program->typed[linux_program->typed_end++] = *text++;
+    while (*text != '\0' && input->typed_end < LINUX_LINE_SIZE) {
+        input->typed[input->typed_end++] = *text++;
     }
 }
 
@@ -190,41 +189,8 @@ static void add_key(uint8_t key) {
     }
 }
 
-// Wait for a line, which can still be changed with Backspace until Enter.
-static void read_line() {
-    struct LinuxProgram* linux_program = program();
-    bool is_shown = linux_program->terminal.local_flags & LOCAL_ECHO;
-    uint32_t length = 0;
-
-    while (true) {
-        char character = keyboard_read_char();
-
-        if (tasks_current()->is_stop_wanted || character == KEY_END_OF_INPUT) {
-            break;
-        }
-        if (character == '\b') {
-            if (length > 0) {
-                length--;
-                if (is_shown) {
-                    print_backspace();
-                }
-            }
-        } else if ((character >= ' ' && length < LINUX_LINE_SIZE - 1) || character == '\n') {
-            linux_program->typed[length++] = character;
-            if (is_shown) {
-                print_char(character);
-            }
-            if (character == '\n') {
-                break;
-            }
-        }
-    }
-
-    linux_program->typed_end = length;
-}
-
 static void read_keys() {
-    struct LinuxTerminal* terminal = &program()->terminal;
+    struct LinuxTerminal* terminal = &get_input()->terminal;
 
     if (terminal->characters[CHARACTER_MINIMUM] == 0 && !keyboard_has_typed()) {
         return; // the program doesn't want to wait
@@ -233,40 +199,42 @@ static void read_keys() {
     do {
         uint8_t key = keyboard_read_char();
 
-        if (tasks_current()->is_stop_wanted) {
+        if (tasks_is_interrupted()) {
             return;
         }
         add_key(key);
         if ((terminal->local_flags & LOCAL_ECHO) && (key == '\n' || (key >= ' ' && key < 127))) {
             print_char(key);
         }
-    } while (keyboard_has_typed() && program()->typed_end < LINUX_LINE_SIZE - 8);
+    } while (keyboard_has_typed() && get_input()->typed_end < LINUX_LINE_SIZE - 8);
 }
 
 bool linux_terminal_has_keys() {
-    return program()->typed_start != program()->typed_end || (tasks_current() == tasks_foreground() && keyboard_has_typed());
+    return get_input()->typed_start != get_input()->typed_end || (tasks_is_foreground() && keyboard_has_typed());
 }
 
 int64_t linux_terminal_read(uint8_t* data, uint64_t size) {
-    struct LinuxProgram* linux_program = program();
+    struct LinuxInput* input = get_input();
 
-    if (linux_program->typed_start == linux_program->typed_end) {
-        linux_program->typed_start = 0;
-        linux_program->typed_end = 0;
-        if (linux_program->terminal.local_flags & LOCAL_LINES) {
-            read_line();
+    tasks_current()->wants_all_keys = !(input->terminal.local_flags & LOCAL_LINES);
+    if (input->typed_start == input->typed_end) {
+        input->typed_start = 0;
+        input->typed_end = 0;
+        if (input->terminal.local_flags & LOCAL_LINES) {
+            bool is_shown = input->terminal.local_flags & LOCAL_ECHO;
+            input->typed_end = input_read_text(input->typed, LINUX_LINE_SIZE, is_shown);
         } else {
             read_keys();
         }
     }
 
-    uint64_t length = linux_program->typed_end - linux_program->typed_start;
+    uint64_t length = input->typed_end - input->typed_start;
     if (length > size) {
         length = size;
     }
-    memcpy(data, linux_program->typed + linux_program->typed_start, length);
-    linux_program->typed_start += length;
-    return tasks_current()->is_stop_wanted ? LINUX_INTERRUPTED : (int64_t) length;
+    memcpy(data, input->typed + input->typed_start, length);
+    input->typed_start += length;
+    return length == 0 && tasks_is_interrupted() ? LINUX_INTERRUPTED : (int64_t) length;
 }
 
 // ---- Settings ----
@@ -279,9 +247,9 @@ int64_t linux_terminal_read(uint8_t* data, uint64_t size) {
 #define GET_WAITING 0x541B
 
 int64_t linux_terminal_settings(uint64_t command, uint64_t address) {
-    struct LinuxTerminal* terminal = &program()->terminal;
+    struct LinuxTerminal* terminal = &get_input()->terminal;
     const struct Console* console = console_current();
-    uint32_t number = tasks_number(tasks_current());
+    uint32_t number = 0;
 
     switch (command) {
         case GET_SETTINGS:
@@ -309,16 +277,21 @@ int64_t linux_terminal_settings(uint64_t command, uint64_t address) {
             return 0;
         }
         case GET_WAITING:
-            number = program()->typed_end - program()->typed_start;
+            number = get_input()->typed_end - get_input()->typed_start;
             // fall through
         case GET_GROUP:
+            number = command == GET_GROUP ? (uint32_t) tasks_foreground()->group : number;
             if (!user_memory_check(address, sizeof(number), true)) {
                 return LINUX_BAD_ADDRESS;
             }
             memcpy((void*) address, &number, sizeof(number));
             return 0;
         case SET_GROUP:
-            return 0;
+            if (!user_memory_check(address, sizeof(number), false)) {
+                return LINUX_BAD_ADDRESS;
+            }
+            memcpy(&number, (const void*) address, sizeof(number));
+            return linux_set_foreground(number);
         default:
             return LINUX_BAD_VALUE;
     }

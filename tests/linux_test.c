@@ -12,11 +12,13 @@
 #include "permissions.h"
 #include "processors.h"
 #include "program.h"
+#include "streams.h"
 #include "string.h"
 #include "tasks.h"
 
 #include <errno.h>
 #include <poll.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -112,7 +114,7 @@ int64_t linux_check_memory(uint64_t a, uint64_t b, uint64_t c) { return a + b + 
 int64_t linux_get_time(int a, uint64_t b) { return a + b; }
 int64_t linux_get_time_of_day(uint64_t a) { return a; }
 int64_t linux_get_seconds(uint64_t a) { return a; }
-int64_t linux_sleep(int a, int b, uint64_t c) { return a + b + c; }
+int64_t linux_sleep(int a, int b, uint64_t c, uint64_t d) { return a + b + c + d; }
 int64_t linux_get_names(uint64_t a) { return a; }
 int64_t linux_get_limit(int a, uint64_t b) { return a + b; }
 int64_t linux_get_usage(uint64_t a) { return a; }
@@ -120,7 +122,22 @@ int64_t linux_get_times(uint64_t a) { return a; }
 int64_t linux_get_random(uint64_t a, uint64_t b) { return a + b; }
 int64_t linux_set_thread(uint64_t a, uint64_t b) { return a + b; }
 int64_t linux_set_signal(uint64_t a, uint64_t b, uint64_t c, uint64_t d) { return a + b + c + d; }
-int64_t linux_send_signal(uint64_t a, uint64_t b) { return a + b; }
+int64_t linux_send_signal(int64_t a, uint64_t b) { return a + b; }
+int64_t linux_block_signals(int a, uint64_t b, uint64_t c, uint64_t d) { return a + b + c + d; }
+int64_t linux_wait_signal(uint64_t a, uint64_t b) { return a + b; }
+int64_t linux_end_signal(struct CpuState* state) { return state->rax; }
+void linux_run_signals(struct CpuState* state, int64_t call) { (void) state; (void) call; }
+int64_t linux_fork(uint64_t a, uint64_t b, uint64_t c, uint64_t d) { return a + b + c + d; }
+int64_t linux_replace(uint64_t a, uint64_t b, uint64_t c) { return a + b + c; }
+int64_t linux_wait_child(int64_t a, uint64_t b, int c, uint64_t d) { return a + b + c + d; }
+int64_t linux_get_group(int64_t a) { return a; }
+int64_t linux_set_group(int64_t a, int64_t b) { return a + b; }
+int64_t linux_leave_group() { return 0; }
+const struct Task* tasks_first(const struct Task* of) { return of; }
+static uint64_t sent_signals;
+void tasks_interrupt(struct Task* to, int signal) { (void) to; sent_signals |= SIGNAL_BIT(signal); }
+bool tasks_is_interrupted() { return task.is_stop_wanted; }
+const char* problem_text(int64_t problem) { (void) problem; return "problem"; }
 void program_exit(int code) { exit(code); }
 void program_stop() { exit(1); }
 void kernel_lock() {}
@@ -552,6 +569,86 @@ static void test_waiting() {
 }
 
 // A full disk must give an answer, and lose nothing that it said was written.
+// The same with our pipes and the real ones
+static void test_pipes() {
+    static uint8_t data[2][5000];
+    int32_t ours[2], theirs[2];
+    struct pollfd a[2], b[2];
+
+    new_disk();
+    signal(SIGPIPE, SIG_IGN);
+    snprintf(step, sizeof(step), "pipes");
+    same(__LINE__, OURS(293, ADDRESS(ours), 1), -22);
+    same(__LINE__, OURS(293, 0, 0), -14);
+    CHECK(OURS(293, ADDRESS(ours), 04000) == 0 && real(293, ADDRESS(theirs), 04000, 0, 0) == 0 && ours[0] == 0 && ours[1] == 1);
+    for (int i = 0; i < 3000; i++) {
+        uint64_t size = rand() % sizeof(data[0]);
+        uint32_t waiting[2] = { 0 };
+
+        // Linux can hold less in some cases, so stay below that
+        same(__LINE__, OURS(16, ours[0], 0x541B, ADDRESS(&waiting[0])), real(16, theirs[0], 0x541B, ADDRESS(&waiting[1]), 0));
+        CHECK(waiting[0] == waiting[1]);
+        if (rand() % 2 && waiting[0] < 20000) {
+            for (uint64_t j = 0; j < size; j++) data[0][j] = rand();
+            same(__LINE__, OURS(1, ours[1], ADDRESS(data[0]), size), real(1, theirs[1], ADDRESS(data[0]), size, 0));
+        } else {
+            int64_t result = OURS(0, ours[0], ADDRESS(data[0]), size);
+            same(__LINE__, result, real(0, theirs[0], ADDRESS(data[1]), size, 0));
+            CHECK(result <= 0 || memcmp(data[0], data[1], result) == 0);
+        }
+        for (int j = 0; j < 2; j++) {
+            a[j] = (struct pollfd) { ours[j], POLLIN | POLLOUT, 0 };
+            b[j] = (struct pollfd) { theirs[j], POLLIN | POLLOUT, 0 };
+        }
+        same(__LINE__, OURS(7, ADDRESS(a), 2, 0), real(7, ADDRESS(b), 2, 0, 0));
+        CHECK(a[0].revents == b[0].revents && a[1].revents == b[1].revents);
+    }
+
+    // what doesn't work with pipes
+    uint8_t info[2][144];
+    same(__LINE__, OURS(8, ours[0], 0, 0), real(8, theirs[0], 0, 0, 0));
+    same(__LINE__, OURS(17, ours[0], ADDRESS(data[0]), 5, 0), real(17, theirs[0], ADDRESS(data[0]), 5, 0));
+    same(__LINE__, OURS(0, ours[1], ADDRESS(data[0]), 5), real(0, theirs[1], ADDRESS(data[0]), 5, 0));
+    same(__LINE__, OURS(1, ours[0], ADDRESS(data[0]), 5), real(1, theirs[0], ADDRESS(data[0]), 5, 0));
+    same(__LINE__, OURS(77, ours[1], 5), real(77, theirs[1], 5, 0, 0));
+    same(__LINE__, OURS(5, ours[0], ADDRESS(info[0])), real(5, theirs[0], ADDRESS(info[1]), 0, 0));
+    CHECK((info[0][25] & 0xF0) == 0x10 && (info[1][25] & 0xF0) == 0x10);
+
+    // without a writer, and without a reader
+    same(__LINE__, OURS(3, ours[1]), real(3, theirs[1], 0, 0, 0));
+    while (real(0, theirs[0], ADDRESS(data[1]), 5000, 0) > 0) { }
+    while (OURS(0, ours[0], ADDRESS(data[0]), 5000) > 0) { }
+    same(__LINE__, OURS(0, ours[0], ADDRESS(data[0]), 5), 0);
+    same(__LINE__, OURS(7, ADDRESS(a), 1, 0), real(7, ADDRESS(b), 1, 0, 0));
+    CHECK(a[0].revents == b[0].revents);
+    OURS(3, ours[0]);
+    real(3, theirs[0], 0, 0, 0);
+
+    CHECK(OURS(22, ADDRESS(ours)) == 0 && real(22, ADDRESS(theirs), 0, 0, 0) == 0);
+    same(__LINE__, OURS(3, ours[0]), real(3, theirs[0], 0, 0, 0));
+    a[0].fd = ours[1];
+    b[0].fd = theirs[1];
+    same(__LINE__, OURS(7, ADDRESS(a), 1, 0), real(7, ADDRESS(b), 1, 0, 0));
+    CHECK(a[0].revents == b[0].revents && sent_signals == 0);
+    same(__LINE__, OURS(1, ours[1], ADDRESS(data[0]), 5), real(1, theirs[1], ADDRESS(data[0]), 5, 0));
+    CHECK(sent_signals == SIGNAL_BIT(SIGNAL_PIPE));
+    real(3, theirs[1], 0, 0, 0);
+    end_program(); // closes the other one
+
+    // what the command line gives a program, and what the next one keeps
+    new_disk();
+    CHECK(stream_make_pipe(&task.input, &task.output));
+    CHECK(linux_open_first(task.linux_program, &task));
+    CHECK(OURS(1, 1, ADDRESS("abc"), 3) == 3 && OURS(0, 0, ADDRESS(data[0]), 9) == 3 && memcmp(data[0], "abc", 3) == 0);
+    CHECK(OURS(1, 0, ADDRESS("abc"), 3) == -9 && linux_get_file(2)->kind == LINUX_TERMINAL);
+    CHECK(OURS(2, ADDRESS("/x"), 02000102) == 3 && OURS(32, 3) == 4);
+    linux_close_on_start(task.linux_program);
+    CHECK(linux_get_file(3) == NULL && linux_get_file(4) != NULL && linux_get_file(0) != NULL);
+    stream_release(task.input);
+    stream_release(task.output);
+    end_program();
+}
+
 static void test_full() {
     static uint8_t data[30000], back[30000];
     int64_t result, total = 0;
@@ -632,6 +729,7 @@ int main() {
     test_special_cases();
     test_waiting();
     test_like_linux();
+    test_pipes();
     test_full();
     test_power_cuts();
     test_dates();

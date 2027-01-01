@@ -1,0 +1,262 @@
+#include "streams.h"
+#include "memory.h"
+#include "open_files.h"
+#include "permissions.h"
+#include "string.h"
+#include "tasks.h"
+#include "timer.h"
+
+#define BYTES_PER_TURN 16384
+
+struct Pipe {
+    int readers; // streams, not programs
+    int writers;
+    uint32_t start;
+    uint32_t length;
+    uint8_t data[PIPE_SIZE];
+};
+
+// ---- Making and ending ----
+
+static struct Stream* make(enum StreamKind kind) {
+    struct Stream* stream = memory_alloc(sizeof(*stream));
+
+    if (stream != NULL) {
+        stream->kind = kind;
+        stream->users = 1;
+    }
+    return stream;
+}
+
+bool stream_make_pipe(struct Stream** reader, struct Stream** writer) {
+    struct Pipe* pipe = memory_alloc(sizeof(*pipe));
+
+    *reader = make(STREAM_PIPE_READER);
+    *writer = make(STREAM_PIPE_WRITER);
+    if (pipe == NULL || *reader == NULL || *writer == NULL) {
+        memory_free(pipe);
+        memory_free(*reader);
+        memory_free(*writer);
+        return false;
+    }
+
+    pipe->readers = 1;
+    pipe->writers = 1;
+    (*reader)->pipe = pipe;
+    (*writer)->pipe = pipe;
+    return true;
+}
+
+struct Stream* stream_make_nothing() {
+    return make(STREAM_NOTHING);
+}
+
+struct Stream* stream_make_file(struct SharedFile* file) {
+    struct Stream* stream = make(STREAM_FILE);
+
+    if (stream != NULL) {
+        stream->file = file;
+    }
+    return stream;
+}
+
+const char* stream_open(const struct Location* location, enum StreamUse use, struct Stream** stream) {
+    struct FatVolume* volume = &location->drive->volume;
+    struct FatEntry entry;
+    bool is_writing = use != STREAM_READ;
+    enum FatResult result = permissions_check(location, is_writing ? ACCESS_WRITE : ACCESS_READ);
+
+    if (result == FAT_OK) {
+        result = fat_find(volume, location->path, &entry);
+    }
+    if (result == FAT_NOT_FOUND && is_writing) {
+        result = fat_write_whole(volume, location->path, NULL, 0);
+        if (result == FAT_OK) {
+            result = fat_find(volume, location->path, &entry);
+        }
+    }
+    if (result == FAT_OK && entry.is_folder) {
+        result = FAT_IS_A_FOLDER;
+    }
+    if (result == FAT_OK && is_writing && entry.is_read_only) {
+        result = FAT_READ_ONLY;
+    }
+    if (result != FAT_OK) {
+        return fat_error(result);
+    }
+    // our own programs don't expect files to change while they read them
+    if (is_writing && open_files_is_read(location, &entry)) {
+        return problem_text(PROBLEM_IN_USE);
+    }
+
+    struct SharedFile* file = shared_file_open(location, &result);
+    if (file == NULL) {
+        return result == FAT_OK ? problem_text(PROBLEM_NO_MEMORY) : fat_error(result);
+    }
+    if (use == STREAM_REPLACE) {
+        result = shared_file_cut(file, 0);
+    }
+    *stream = result == FAT_OK ? stream_make_file(file) : NULL;
+    if (*stream == NULL) {
+        shared_file_close(file);
+        return result == FAT_OK ? problem_text(PROBLEM_NO_MEMORY) : fat_error(result);
+    }
+    // a new file too, because several programs can print to it
+    (*stream)->is_adding = is_writing;
+    return NULL;
+}
+
+struct Stream* stream_keep(struct Stream* stream) {
+    if (stream != NULL) {
+        stream->users++;
+    }
+    return stream;
+}
+
+enum FatResult stream_release(struct Stream* stream) {
+    enum FatResult result = FAT_OK;
+
+    if (stream == NULL || --stream->users > 0) {
+        return FAT_OK;
+    }
+
+    if (stream->kind == STREAM_FILE) {
+        result = shared_file_close(stream->file);
+    } else if (stream->pipe != NULL) {
+        struct Pipe* pipe = stream->pipe;
+
+        *(stream->kind == STREAM_PIPE_READER ? &pipe->readers : &pipe->writers) -= 1;
+        if (pipe->readers == 0 && pipe->writers == 0) {
+            memory_free(pipe);
+        }
+    }
+    memory_free(stream);
+    return result;
+}
+
+// ---- Pipes ----
+
+static int64_t read_pipe(struct Pipe* pipe, uint8_t* data, uint64_t size, bool can_wait) {
+    while (pipe->length == 0) {
+        if (pipe->writers == 0) {
+            return 0;
+        }
+        if (!can_wait) {
+            return STREAM_MUST_WAIT;
+        }
+        if (tasks_is_interrupted()) {
+            return STREAM_INTERRUPTED;
+        }
+        timer_rest();
+    }
+
+    uint32_t length = size < pipe->length ? size : pipe->length;
+    uint32_t first = length < PIPE_SIZE - pipe->start ? length : PIPE_SIZE - pipe->start;
+    memcpy(data, pipe->data + pipe->start, first);
+    memcpy(data + first, pipe->data, length - first);
+    pipe->start = (pipe->start + length) % PIPE_SIZE;
+    pipe->length -= length;
+    return length;
+}
+
+static int64_t write_pipe(struct Pipe* pipe, const uint8_t* data, uint64_t size, bool can_wait) {
+    uint64_t done = 0;
+
+    while (done < size) {
+        uint32_t room = PIPE_SIZE - pipe->length;
+        bool is_enough = size <= PIPE_WHOLE ? room >= size : room > 0;
+
+        if (pipe->readers == 0) {
+            return done > 0 ? (int64_t) done : STREAM_NO_READER;
+        }
+        if (!is_enough) {
+            if (!can_wait || tasks_is_interrupted()) {
+                return done > 0 ? (int64_t) done : can_wait ? STREAM_INTERRUPTED : STREAM_MUST_WAIT;
+            }
+            timer_rest();
+            continue;
+        }
+
+        uint32_t length = size - done < room ? size - done : room;
+        uint32_t end = (pipe->start + pipe->length) % PIPE_SIZE;
+        uint32_t first = length < PIPE_SIZE - end ? length : PIPE_SIZE - end;
+        memcpy(pipe->data + end, data + done, first);
+        memcpy(pipe->data, data + done + first, length - first);
+        pipe->length += length;
+        done += length;
+    }
+
+    return done;
+}
+
+// ---- Files ----
+
+static int64_t use_file(struct Stream* stream, uint8_t* to, const uint8_t* from, uint64_t size) {
+    uint64_t total = 0;
+
+    while (total < size) {
+        uint64_t length = size - total < BYTES_PER_TURN ? size - total : BYTES_PER_TURN;
+        uint32_t done = 0;
+        enum FatResult result;
+
+        if (to != NULL) {
+            result = stream->position >= shared_file_size(stream->file) ? FAT_OK
+                : shared_file_read(stream->file, stream->position, to + total, length, &done);
+        } else {
+            // someone else may have made it shorter meanwhile
+            if (stream->is_adding || stream->position > shared_file_size(stream->file)) {
+                stream->position = shared_file_size(stream->file);
+            }
+            result = shared_file_write(stream->file, stream->position, from + total, length, &done);
+        }
+        stream->position += done;
+        total += done;
+        if (result != FAT_OK) {
+            if (from != NULL && stream->problem == FAT_OK) {
+                stream->problem = result;
+            }
+            return total > 0 ? (int64_t) total : -(int64_t) result;
+        }
+        if (done < length || tasks_current()->is_stop_wanted) {
+            break;
+        }
+        if (total < size) {
+            tasks_yield();
+        }
+    }
+
+    return total;
+}
+
+// ---- Both ----
+
+int64_t stream_read(struct Stream* stream, uint8_t* data, uint64_t size, bool can_wait) {
+    if (size == 0 || stream->kind == STREAM_NOTHING) {
+        return 0;
+    }
+    return stream->kind == STREAM_FILE ? use_file(stream, data, NULL, size) : read_pipe(stream->pipe, data, size, can_wait);
+}
+
+int64_t stream_write(struct Stream* stream, const uint8_t* data, uint64_t size, bool can_wait) {
+    if (size == 0 || stream->kind == STREAM_NOTHING) {
+        return size;
+    }
+    return stream->kind == STREAM_FILE ? use_file(stream, NULL, data, size) : write_pipe(stream->pipe, data, size, can_wait);
+}
+
+bool stream_can_read(const struct Stream* stream) {
+    return stream->kind != STREAM_PIPE_READER || stream->pipe->length > 0 || stream->pipe->writers == 0;
+}
+
+bool stream_can_write(const struct Stream* stream) {
+    return stream->kind != STREAM_PIPE_WRITER || PIPE_SIZE - stream->pipe->length >= PIPE_WHOLE || stream->pipe->readers == 0;
+}
+
+bool stream_is_cut(const struct Stream* stream) {
+    return (stream->kind == STREAM_PIPE_READER && stream->pipe->writers == 0)
+        || (stream->kind == STREAM_PIPE_WRITER && stream->pipe->readers == 0);
+}
+
+uint32_t stream_waiting(const struct Stream* stream) {
+    return stream->kind == STREAM_PIPE_READER ? stream->pipe->length : 0;
+}

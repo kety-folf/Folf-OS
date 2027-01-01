@@ -3,6 +3,7 @@
 #include "fat.h"
 #include "linux_program.h"
 
+#include <stdbool.h>
 #include <stdint.h>
 
 // What Linux programs can ask for, each for the current task. Like on Linux, results
@@ -11,9 +12,13 @@
 enum LinuxProblem {
     LINUX_NOT_PERMITTED = -1,
     LINUX_NOT_FOUND = -2,
+    LINUX_NO_PROGRAM = -3,
     LINUX_INTERRUPTED = -4,
     LINUX_DEVICE_ERROR = -5,
+    LINUX_TOO_LONG = -7,
+    LINUX_NOT_A_PROGRAM = -8,
     LINUX_BAD_FILE = -9,
+    LINUX_NO_CHILD = -10,
     LINUX_TRY_AGAIN = -11,
     LINUX_NO_MEMORY = -12,
     LINUX_NO_PERMISSION = -13,
@@ -31,6 +36,7 @@ enum LinuxProblem {
     LINUX_FILE_TOO_BIG = -27,
     LINUX_DISK_FULL = -28,
     LINUX_CANT_SEEK = -29,
+    LINUX_NO_READER = -32,
     LINUX_RESULT_TOO_BIG = -34,
     LINUX_NAME_TOO_LONG = -36,
     LINUX_UNKNOWN_CALL = -38,
@@ -65,8 +71,18 @@ int64_t linux_set_number(uint64_t number, uint64_t wanted, bool close_on_start);
 int64_t linux_file_settings(uint64_t number, int command, uint64_t value);
 int64_t linux_device_settings(uint64_t number, uint64_t command, uint64_t address);
 
-// Close everything when a program ends.
+int64_t linux_make_pipe(uint64_t address, int flags);
+
+bool linux_can_read(const struct LinuxFile* file);
+bool linux_can_write(const struct LinuxFile* file);
+
+// The first three numbers of a program that was started by our own command line. False
+// if there is no memory left.
+bool linux_open_first(struct LinuxProgram* program, const struct Task* task);
+
+// Close everything when a program ends, or only what the next one shouldn't get.
 void linux_close_all(struct LinuxProgram* program);
+void linux_close_on_start(struct LinuxProgram* program);
 
 // For the calls in linux_folders.c. NULL if it isn't open.
 struct LinuxFile* linux_get_file(uint64_t number);
@@ -124,19 +140,46 @@ int64_t linux_wait_time(uint64_t address, uint64_t count, uint64_t time_address)
 // changed. There are no threads yet, so that never happens.
 int64_t linux_wait_number(uint64_t address, int command, uint32_t value, uint64_t time_address);
 
+// ---- linux_signals.c ----
+
+#define SIGNAL_BAD_ADDRESS 11
+#define SIGNAL_WAIT_FOR_KEYS 21 // for a program in the background that wants to read
+
+int64_t linux_set_signal(uint64_t signal, uint64_t address, uint64_t old, uint64_t size);
+int64_t linux_block_signals(int how, uint64_t address, uint64_t old, uint64_t size);
+int64_t linux_wait_signal(uint64_t address, uint64_t size); // 0 to keep the blocked ones
+
+// To a program, or a group if it is below 0, or its own group if it is 0.
+int64_t linux_send_signal(int64_t number, uint64_t signal);
+
+// If a signal is waiting, make the program run its function for it. call is the one that
+// it just did, or -1 if it was calculating. The program may end here.
+void linux_run_signals(struct CpuState* state, int64_t call);
+int64_t linux_end_signal(struct CpuState* state);
+
+// ---- linux_start.c ----
+
+int64_t linux_fork(uint64_t flags, uint64_t stack, uint64_t parent_number, uint64_t child_number);
+int64_t linux_replace(uint64_t path, uint64_t arguments, uint64_t settings);
+int64_t linux_wait_child(int64_t which, uint64_t address, int options, uint64_t usage);
+
+int64_t linux_get_group(int64_t number);
+int64_t linux_set_group(int64_t number, int64_t group);
+int64_t linux_leave_group();
+int64_t linux_set_foreground(int32_t group);
+
 // ---- linux_info.c ----
 
 int64_t linux_get_time(int clock, uint64_t address);
 int64_t linux_get_time_of_day(uint64_t address);
 int64_t linux_get_seconds(uint64_t address);
-int64_t linux_sleep(int clock, int flags, uint64_t address);
+// If a signal ends it early, the last one gets how much is left.
+int64_t linux_sleep(int clock, int flags, uint64_t address, uint64_t rest);
 int64_t linux_get_names(uint64_t address);
 int64_t linux_get_limit(int which, uint64_t address);
 int64_t linux_get_usage(uint64_t address);
 int64_t linux_get_times(uint64_t address);
 int64_t linux_get_random(uint64_t address, uint64_t size);
 int64_t linux_set_thread(uint64_t command, uint64_t address);
-int64_t linux_set_signal(uint64_t signal, uint64_t action, uint64_t old, uint64_t size);
-int64_t linux_send_signal(uint64_t task, uint64_t signal);
 int64_t linux_get_user();
 int64_t linux_get_priority(uint64_t address);

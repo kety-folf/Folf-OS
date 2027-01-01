@@ -1,7 +1,9 @@
 #include "user_memory.h"
 #include "pages.h"
 #include "processors.h"
+#include "program.h"
 #include "string.h"
+#include "tasks.h"
 
 #define PAGE_PRESENT (1ull << 0)
 #define PAGE_WRITABLE (1ull << 1)
@@ -62,6 +64,44 @@ void user_memory_destroy() {
     if (entry & PAGE_PRESENT) {
         free_table(entry, 3);
     }
+}
+
+// Copy a table and everything in it. Returns 0 if there isn't enough memory.
+static uint64_t copy_table(uint64_t entry, int level) {
+    const uint64_t* from = (const uint64_t*) (entry & ADDRESS_MASK);
+    uint64_t* to = pages_available() > PROGRAM_KEEP_FREE_PAGES && !tasks_current()->is_stop_wanted ? pages_alloc(1) : NULL;
+
+    if (to == NULL) {
+        return 0;
+    }
+    uint64_t result = (uint64_t) to | (entry & ~ADDRESS_MASK);
+    if (level == 0) {
+        memcpy(to, from, PAGE_SIZE);
+        return result;
+    }
+
+    memset(to, 0, PAGE_SIZE);
+    for (int i = 0; i < TABLE_SIZE; i++) {
+        if (from[i] & PAGE_PRESENT) {
+            to[i] = copy_table(from[i], level - 1);
+            if (to[i] == 0) {
+                free_table(result, level);
+                return 0;
+            }
+        } else {
+            to[i] = from[i]; // a place that is kept free
+        }
+    }
+    if (level == 1) {
+        tasks_yield(); // 2 MB at a time
+    }
+    return result;
+}
+
+uint64_t user_memory_copy() {
+    uint64_t entry = processors_page_table()[USER_SLOT];
+
+    return entry & PAGE_PRESENT ? copy_table(entry, 3) : 0;
 }
 
 uint64_t user_memory_switch(uint64_t memory) {

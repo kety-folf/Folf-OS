@@ -108,10 +108,11 @@ void kernel_unlock() {
 
 // ---- Interrupts ----
 
-__attribute__((interrupt))
-static void apic_timer(struct InterruptFrame* frame) {
+extern void processor_timer_entry(struct InterruptFrame* frame); // in exceptions.asm, calls this:
+
+void processor_timer_tick(struct CpuState* state) {
     APIC[APIC_END] = 0;
-    tasks_tick((frame->cs & 3) == 3);
+    tasks_tick(state);
 }
 
 __attribute__((interrupt))
@@ -287,7 +288,7 @@ void processors_start() {
         return;
     }
 
-    interrupts_set_processor_handler(TIMER_VECTOR, apic_timer);
+    interrupts_set_processor_handler(TIMER_VECTOR, processor_timer_entry);
     interrupts_set_processor_handler(FALSE_VECTOR, ignore);
     APIC[APIC_LINE0] = 0x700; // keep getting interrupts from the PIC for now
     APIC[APIC_LINE1] = 0x400;

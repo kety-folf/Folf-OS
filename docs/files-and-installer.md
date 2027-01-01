@@ -15,6 +15,9 @@ be moved off it.
 - **Other drives:** every FAT partition found at boot becomes `hd0:`, `hd1:`...
   Copy a file off with `cp notes.txt hd0:` or `mv notes.txt hd0:`.
 - **Disk driver:** IDE (ATA) disks on the two standard channels.
+- **Disk cache** (`disk_cache.c`): keeps up to 32 MB of what was read or written in
+  memory, so that it is fast the next time. Everything you save still goes to the disk
+  at once.
 - **Commands:** `help ls cat write rm mkdir cd cp mv drives clear reboot`.
 - **Installer:** lists disks with sizes, warns that the whole disk is erased,
   and only continues after `ERASE` is typed. Copies Folf-OS and GRUB.

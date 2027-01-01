@@ -2,6 +2,7 @@
 
 #include "fat.h"
 #include "location.h"
+#include "streams.h"
 #include "tasks.h"
 
 #define MAX_ARGUMENTS 16
@@ -23,13 +24,53 @@ enum Ending {
     CRASHED,
 };
 
-// Start a program. The first argument is its name. If it can't start, this says
-// why and returns NULL.
-struct Task* program_start(const struct Location* location, int argc, char** argv);
+// How a program should start. Everything else can be left empty.
+struct ProgramPlan {
+    struct Location location;
+    int count;
+    char** words; // the first one is its name. 16 for our own programs, more for Linux
+    char** settings; // for a Linux program, like "HOME=/"
+    int settings_count; // or -1 for the normal ones
+    struct Stream* input; // instead of the keyboard
+    struct Stream* output; // instead of the screen
+    struct Task* parent; // the program that starts it
+    int group; // to join another one, as in struct Task
+    int job;
+};
+
+// Start a program. If it can't start, this returns NULL and the problem.
+struct Task* program_start(const struct ProgramPlan* plan, const char** problem);
+
+// Get a task for a program that another one starts. NULL if there are too many.
+struct Task* program_new_task(struct Task* parent);
+
+enum ProgramResult {
+    PROGRAM_FINE,
+    PROGRAM_NO_MEMORY,
+    PROGRAM_TOO_LONG,
+    PROGRAM_IS_NONE, // not a program
+    PROGRAM_OTHER_PROBLEM,
+};
+
+// Replace the current program with another one, which has the same task. If that worked,
+// program_enter() starts it, once everything else is freed.
+enum ProgramResult program_replace(const struct ProgramPlan* plan, const char** problem);
+__attribute__((noreturn)) void program_enter();
+
+void program_set_name(struct Task* task, const char* name);
+
+// Go through the programs that another one has started, also those that have ended.
+// Start with last = NULL. NULL at the end.
+struct Task* program_next_child(const struct Task* parent, struct Task* last);
+
+// If the group of the current program gets what is typed, make this the one that
+// decides which keys there are. False if it is in the background.
+bool program_take_foreground();
 
 // ---- For the shell ----
 
-// Bring a program to the foreground, until it ends or Ctrl+Z is pressed.
+// Bring a program to the foreground, with those that were started together with it,
+// until they end or Ctrl+Z is pressed.
 void program_wait(struct Task* task);
 
 void program_print_background(const struct Task* task);
@@ -41,8 +82,8 @@ bool program_has_ended();
 // Is any program of this command line still there?
 bool program_is_any_left(); // is there anything to report?
 
-// These are about the programs of this console. Stopping one of another console
-// doesn't wait for it.
+// Stop a program and its group. This waits for it, unless it is on another console or
+// was started by a program.
 
 void program_stop_task(struct Task* task);
 void program_stop_all();

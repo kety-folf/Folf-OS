@@ -3,19 +3,20 @@
 #include "cpu_state.h"
 #include "folder_call.h"
 #include "game.h"
-#include "input.h"
-#include "keyboard.h"
 #include "open_files.h"
 #include "print.h"
 #include "processors.h"
 #include "program.h"
+#include "program_call.h"
+#include "streams.h"
+#include "string.h"
 #include "tasks.h"
 #include "timer.h"
 #include "user_memory.h"
 #include "web_call.h"
 
 // What programs can ask the kernel to do. These numbers must match
-// programs/lib/folf.c, game.c, app.c and window.c, and must never change once programs use them.
+// programs/lib/folf.c, game.c, app.c, window.c and start.c, and must never change once programs use them.
 enum SystemCall {
     CALL_EXIT = 0,
     CALL_PRINT = 1,
@@ -47,37 +48,28 @@ enum SystemCall {
     CALL_BACKGROUND_SET = 27,
     CALL_FOLDER_NEXT = 28,
     CALL_FULL_PATH = 29,
+    CALL_READ_INPUT = 30,
+    CALL_MAKE_PIPE = 31,
+    CALL_START = 32,
+    CALL_WAIT = 33,
+    CALL_STOP = 34,
+    CALL_PRINT_ON_SCREEN = 35,
+    CALL_CONNECTIONS = 36,
+    CALL_IS_RUNNING = 37,
 };
 
 // Let others run after this much work
-#define LETTERS_PER_TURN 1024
 #define BYTES_PER_TURN 16384
 
-static int64_t call_print(uint64_t address, uint64_t size) {
-    if (!user_memory_check(address, size, false)) {
-        return PROBLEM_BAD_ADDRESS;
+static int64_t print_problem(int64_t problem) {
+    const char* text = problem_text(problem);
+
+    if (tasks_current()->output == NULL) {
+        print_str(text);
+    } else {
+        stream_write(tasks_current()->output, (const uint8_t*) text, strlen(text), true);
     }
-
-    for (uint64_t i = 0; i < size && !tasks_current()->is_stop_wanted; i++) {
-        if (i % LETTERS_PER_TURN == LETTERS_PER_TURN - 1) {
-            tasks_yield();
-        }
-        if (i % LETTERS_PER_TURN == 0 && tasks_current() != tasks_foreground()) {
-            input_make_room();
-        }
-
-        char character = ((const char*) address)[i];
-
-        if (character == '\b') {
-            print_backspace();
-        } else if (character == '\n' || (character >= ' ' && character < 127)) {
-            print_char(character);
-        } else if (character == '\t') {
-            print_str("    ");
-        }
-    }
-
-    return size;
+    return 0;
 }
 
 static int64_t call_sleep(uint64_t time) {
@@ -103,6 +95,12 @@ static int64_t call_read(uint64_t file, uint64_t address, uint64_t size) {
         return PROBLEM_BAD_ADDRESS;
     }
 
+    struct Stream* pipe = open_files_get_pipe(file, false);
+    if (pipe != NULL) {
+        int64_t result = stream_read(pipe, (uint8_t*) address, size, true);
+        return result == STREAM_INTERRUPTED ? 0 : result;
+    }
+
     while (true) {
         uint64_t length = size - done < BYTES_PER_TURN ? size - done : BYTES_PER_TURN;
         int64_t result = open_files_read(file, (uint8_t*) address + done, length);
@@ -123,6 +121,12 @@ static int64_t call_write(uint64_t file, uint64_t address, uint64_t size) {
 
     if (!user_memory_check(address, size, false)) {
         return PROBLEM_BAD_ADDRESS;
+    }
+
+    struct Stream* pipe = open_files_get_pipe(file, true);
+    if (pipe != NULL) {
+        int64_t result = stream_write(pipe, (const uint8_t*) address, size, true);
+        return result == STREAM_NO_READER ? PROBLEM_NO_READER : result == STREAM_INTERRUPTED ? 0 : result;
     }
 
     while (true) {
@@ -146,9 +150,9 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
         case CALL_EXIT:
             program_exit((int) a);
         case CALL_PRINT:
-            return call_print(a, b);
+            return program_call_print(a, b);
         case CALL_READ_KEY:
-            return keyboard_read_char();
+            return program_call_read_key();
         case CALL_FILE_OPEN:
             return call_with_path(open_files_open, a);
         case CALL_FILE_CREATE:
@@ -171,11 +175,12 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             print_set_color(a & 15, b & 15);
             return 0;
         case CALL_CLEAR:
-            print_clear();
+            if (tasks_current()->output == NULL) {
+                print_clear();
+            }
             return 0;
         case CALL_PRINT_PROBLEM:
-            print_str(problem_text(a));
-            return 0;
+            return print_problem(a);
         case CALL_SHOW:
             return game_show(a);
         case CALL_SET_CHARACTERS:
@@ -206,6 +211,22 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return folder_call_next(a, b);
         case CALL_FULL_PATH:
             return folder_call_full_path(a, b, c);
+        case CALL_READ_INPUT:
+            return program_call_read_input(a, b);
+        case CALL_MAKE_PIPE:
+            return program_call_make_pipe(a);
+        case CALL_START:
+            return program_call_start(a);
+        case CALL_WAIT:
+            return program_call_wait(a);
+        case CALL_STOP:
+            return program_call_stop(a);
+        case CALL_PRINT_ON_SCREEN:
+            return program_call_print_on_screen(a, b);
+        case CALL_CONNECTIONS:
+            return program_call_connections();
+        case CALL_IS_RUNNING:
+            return program_call_is_running(a);
         default:
             return PROBLEM_BAD_CALL;
     }

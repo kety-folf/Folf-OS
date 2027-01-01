@@ -1,0 +1,135 @@
+#include "disk_cache.h"
+#include "memory.h"
+#include "pages.h"
+#include "string.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#define SECTORS_PER_PAGE (PAGE_SIZE / SECTOR_SIZE)
+#define NUM_SLOTS 8192 // 32 MB
+#define MEMORY_PART 4 // leave at least this part of the memory free: a quarter
+
+// Each page of a disk has only one slot where it can be. The newest one stays.
+struct Slot {
+    uint8_t* data; // NULL until it is used
+    uint64_t page;
+    uint8_t disk;
+    uint8_t known; // a bit for each sector
+};
+
+static struct Slot* slots = NULL;
+static struct BlockDevice* real_disks[DISK_CACHE_DISKS];
+static int num_disks = 0;
+
+static struct Slot* find_slot(uint32_t disk, uint64_t sector) {
+    uint64_t page = sector / SECTORS_PER_PAGE;
+
+    // disks start with the same things, so don't put those in the same slots
+    return &slots[(page + disk * (NUM_SLOTS / DISK_CACHE_DISKS)) % NUM_SLOTS];
+}
+
+static bool is_known(const struct Slot* slot, uint32_t disk, uint64_t sector) {
+    return slot->disk == disk && slot->page == sector / SECTORS_PER_PAGE && (slot->known & 1 << sector % SECTORS_PER_PAGE);
+}
+
+static void remember(uint32_t disk, uint64_t sector, const uint8_t* data) {
+    struct Slot* slot = find_slot(disk, sector);
+
+    if (slot->data == NULL) {
+        slot->data = pages_available() > pages_total() / MEMORY_PART ? pages_alloc(1) : NULL;
+        if (slot->data == NULL) {
+            return;
+        }
+    }
+    if (slot->disk != disk || slot->page != sector / SECTORS_PER_PAGE) {
+        slot->disk = disk;
+        slot->page = sector / SECTORS_PER_PAGE;
+        slot->known = 0;
+    }
+    memcpy(slot->data + sector % SECTORS_PER_PAGE * SECTOR_SIZE, data, SECTOR_SIZE);
+    slot->known |= 1 << sector % SECTORS_PER_PAGE;
+}
+
+static bool read_real(struct BlockDevice* real, uint64_t sector, uint32_t count, uint8_t* data) {
+    if (count > 1 && real->read_many != NULL) {
+        return real->read_many(real, sector, count, data);
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (!real->read(real, sector + i, data + i * SECTOR_SIZE)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool cache_read_many(struct BlockDevice* device, uint64_t sector, uint32_t count, void* data) {
+    uint8_t* to = data;
+    uint32_t done = 0;
+
+    while (done < count) {
+        struct Slot* slot = find_slot(device->id, sector + done);
+
+        if (is_known(slot, device->id, sector + done)) {
+            memcpy(to + done * SECTOR_SIZE, slot->data + (sector + done) % SECTORS_PER_PAGE * SECTOR_SIZE, SECTOR_SIZE);
+            done++;
+            continue;
+        }
+
+        // read everything that is missing here in one go
+        uint32_t missing = 1;
+        while (done + missing < count && !is_known(find_slot(device->id, sector + done + missing), device->id, sector + done + missing)) {
+            missing++;
+        }
+        if (!read_real(real_disks[device->id], sector + done, missing, to + done * SECTOR_SIZE)) {
+            return false;
+        }
+        for (uint32_t i = 0; i < missing; i++) {
+            remember(device->id, sector + done + i, to + (done + i) * SECTOR_SIZE);
+        }
+        done += missing;
+    }
+
+    return true;
+}
+
+static bool cache_read(struct BlockDevice* device, uint64_t sector, void* data) {
+    return cache_read_many(device, sector, 1, data);
+}
+
+static bool cache_write(struct BlockDevice* device, uint64_t sector, const void* data) {
+    struct BlockDevice* real = real_disks[device->id];
+    struct Slot* slot = find_slot(device->id, sector);
+
+    if (real->write(real, sector, data)) {
+        remember(device->id, sector, data);
+        return true;
+    }
+    // nobody knows what is there now
+    if (is_known(slot, device->id, sector)) {
+        slot->known &= ~(1 << sector % SECTORS_PER_PAGE);
+    }
+    return false;
+}
+
+static bool cache_flush(struct BlockDevice* device) {
+    return real_disks[device->id]->flush(real_disks[device->id]);
+}
+
+bool disk_cache_init(struct BlockDevice* cached, struct BlockDevice* real) {
+    if (slots == NULL) {
+        slots = memory_alloc(NUM_SLOTS * sizeof(*slots));
+    }
+    if (slots == NULL || num_disks == DISK_CACHE_DISKS) {
+        return false;
+    }
+
+    *cached = *real;
+    cached->id = num_disks;
+    cached->read = cache_read;
+    cached->read_many = cache_read_many;
+    cached->write = cache_write;
+    cached->flush = cache_flush;
+    real_disks[num_disks++] = real;
+    return true;
+}

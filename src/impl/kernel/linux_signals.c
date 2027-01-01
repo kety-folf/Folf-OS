@@ -1,0 +1,328 @@
+#include "linux_calls.h"
+#include "input.h"
+#include "pages.h"
+#include "print.h"
+#include "program.h"
+#include "string.h"
+#include "timer.h"
+#include "user_memory.h"
+
+// Signals interrupt a program to tell it something. It can choose a function for
+// each, which then runs as if the program had called it in between. What the program
+// was doing is kept on its stack, and "rt_sigreturn" goes on with it.
+
+#define NUM_SIGNALS LINUX_SIGNALS
+#define SIGNAL_STOP 19
+#define ACTION_NORMAL 0
+#define ACTION_IGNORE 1
+#define FLAG_RESTART 0x10000000 // go on waiting after the signal
+#define FLAG_NOT_BLOCKED 0x40000000 // it can come again while its function runs
+#define FLAG_ONCE 0x80000000
+#define NEVER_BLOCKED (SIGNAL_BIT(SIGNAL_KILL) | SIGNAL_BIT(SIGNAL_STOP))
+
+// Those that mean the program itself found a problem
+#define PROBLEM_SIGNALS (SIGNAL_BIT(3) | SIGNAL_BIT(4) | SIGNAL_BIT(5) | SIGNAL_BIT(6) | SIGNAL_BIT(7) | SIGNAL_BIT(8) | SIGNAL_BIT(11))
+
+#define FLOATS_SIZE 512
+#define BELOW_STACK 128 // programs may use this much below their stack
+#define HIGHEST_ADDRESS 0x7FFFFFFFF000
+#define SAFE_FLAGS 0xCD5 // those of calculations, and the direction
+#define INTERRUPTS_ON 0x202
+
+// What the function finds on the stack. Programs know this layout.
+struct SignalFrame {
+    uint64_t return_address;
+
+    uint64_t flags;
+    uint64_t link;
+    uint64_t stack[3];
+    uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
+    uint64_t rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp, rip, rflags;
+    uint16_t cs, gs, fs, ss;
+    uint64_t error_code, exception, old_blocked, bad_address;
+    uint64_t floats; // where they are
+    uint64_t unused[8];
+    uint64_t blocked;
+
+    int32_t signal;
+    int32_t info[31];
+};
+
+static struct LinuxProgram* program() {
+    return tasks_current()->linux_program;
+}
+
+// ---- Settings ----
+
+int64_t linux_set_signal(uint64_t signal, uint64_t address, uint64_t old, uint64_t size) {
+    struct Task* task = tasks_current();
+    struct LinuxAction action;
+
+    if (signal < 1 || signal > NUM_SIGNALS || size != 8 || (address != 0 && (SIGNAL_BIT(signal) & NEVER_BLOCKED))) {
+        return LINUX_BAD_VALUE;
+    }
+    if ((address != 0 && !user_memory_check(address, sizeof(action), false)) || (old != 0 && !user_memory_check(old, sizeof(action), true))) {
+        return LINUX_BAD_ADDRESS;
+    }
+
+    // both may be the same place
+    if (address != 0) {
+        memcpy(&action, (const void*) address, sizeof(action));
+    }
+    if (old != 0) {
+        memcpy((void*) old, &program()->actions[signal - 1], sizeof(action));
+    }
+    if (address != 0) {
+        uint64_t bit = SIGNAL_BIT(signal);
+
+        program()->actions[signal - 1] = action;
+        __atomic_and_fetch(&task->signals_caught, ~bit, __ATOMIC_SEQ_CST);
+        __atomic_and_fetch(&task->signals_ignored, ~bit, __ATOMIC_SEQ_CST);
+        if (action.function == ACTION_IGNORE) {
+            __atomic_or_fetch(&task->signals_ignored, bit, __ATOMIC_SEQ_CST);
+            __atomic_and_fetch(&task->signals_waiting, ~bit, __ATOMIC_SEQ_CST);
+        } else if (action.function != ACTION_NORMAL) {
+            __atomic_or_fetch(&task->signals_caught, bit, __ATOMIC_SEQ_CST);
+        }
+    }
+    return 0;
+}
+
+int64_t linux_block_signals(int how, uint64_t address, uint64_t old, uint64_t size) {
+    struct Task* task = tasks_current();
+    uint64_t before = task->signals_blocked;
+    uint64_t signals;
+
+    if (size != sizeof(signals) || (address != 0 && (how < 0 || how > 2))) {
+        return LINUX_BAD_VALUE;
+    }
+    if ((address != 0 && !user_memory_check(address, size, false)) || (old != 0 && !user_memory_check(old, size, true))) {
+        return LINUX_BAD_ADDRESS;
+    }
+    if (address != 0) {
+        memcpy(&signals, (const void*) address, size);
+        task->signals_blocked = (how == 0 ? before | signals : how == 1 ? before & ~signals : signals) & ~NEVER_BLOCKED;
+    }
+    if (old != 0) {
+        memcpy((void*) old, &before, size);
+    }
+    return 0;
+}
+
+int64_t linux_wait_signal(uint64_t address, uint64_t size) {
+    struct Task* task = tasks_current();
+    uint64_t signals = task->signals_blocked;
+
+    if (address != 0) {
+        if (size != sizeof(signals)) {
+            return LINUX_BAD_VALUE;
+        }
+        if (!user_memory_check(address, size, false)) {
+            return LINUX_BAD_ADDRESS;
+        }
+        memcpy(&signals, (const void*) address, size);
+    }
+
+    // the old ones come back after the function
+    program()->has_old_blocked = true;
+    program()->old_blocked = task->signals_blocked;
+    task->signals_blocked = signals & ~NEVER_BLOCKED;
+    while (!tasks_is_interrupted()) {
+        timer_rest();
+    }
+    return LINUX_INTERRUPTED;
+}
+
+// ---- Sending ----
+
+// The program gave up.
+__attribute__((noreturn))
+static void give_up(int signal) {
+    tasks_current()->signal = signal;
+    if (!(SIGNAL_BIT(signal) & PROBLEM_SIGNALS)) {
+        program_stop();
+    }
+
+    // the same look as when the CPU finds a problem (see crash.c)
+    if (!tasks_is_foreground()) {
+        input_make_room();
+    }
+    print_start_line();
+    print_set_color(PRINT_COLOR_LIGHT_RED, PRINT_COLOR_BLACK);
+    print_str(tasks_current()->name);
+    print_str(" crashed: It gave up (signal ");
+    print_number(signal);
+    print_str(")\n");
+    print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_BLACK);
+    program_crashed();
+}
+
+static bool is_target(const struct Task* other, int64_t number) {
+    const struct Task* task = tasks_current();
+
+    if (other->state == TASK_FREE || other->is_system || other->console != task->console) {
+        return false; // programs of other windows are none of its business
+    }
+    return number > 0 ? tasks_number(other) == number : other->group == (number == 0 ? task->group : -number);
+}
+
+int64_t linux_send_signal(int64_t number, uint64_t signal) {
+    struct Task* task = tasks_current();
+    bool is_found = false;
+
+    if (signal > NUM_SIGNALS) {
+        return LINUX_BAD_VALUE;
+    }
+    if (number == -1) {
+        return LINUX_NOT_PERMITTED; // that would be everything
+    }
+    for (int i = 1; i < MAX_TASKS; i++) {
+        struct Task* other = tasks_get(i);
+
+        if (!is_target(other, number)) {
+            continue;
+        }
+        is_found = true;
+        if (signal != 0 && other != task && other->state != TASK_ENDED) {
+            tasks_interrupt(other, signal);
+        }
+    }
+    if (!is_found) {
+        return LINUX_NO_PROGRAM;
+    }
+
+    // itself comes last, because this may not return
+    if (signal != 0 && is_target(task, number)) {
+        tasks_interrupt(task, signal);
+        if (task->is_stop_wanted && task->signal == (int) signal) {
+            give_up(signal);
+        }
+        if (signal == SIGNAL_WAIT_FOR_KEYS) {
+            timer_rest(); // a program that isn't in the foreground tries this again and again
+        }
+    }
+    return 0;
+}
+
+// ---- Running the function ----
+
+static bool make_frame(struct CpuState* state, int signal, uint64_t blocked) {
+    const struct LinuxAction* action = &program()->actions[signal - 1];
+    uint8_t floats[FLOATS_SIZE] __attribute__((aligned(16)));
+    uint64_t floats_address = (state->rsp - BELOW_STACK - FLOATS_SIZE) / 16 * 16;
+    uint64_t address = (floats_address - sizeof(struct SignalFrame)) / 16 * 16 - 8;
+
+    if (state->rsp < USER_START + PAGE_SIZE || !user_memory_check(address, state->rsp - BELOW_STACK - address, true)
+        || action->function >= HIGHEST_ADDRESS) {
+        return false;
+    }
+
+    struct SignalFrame* frame = (struct SignalFrame*) address;
+    memset(frame, 0, sizeof(*frame));
+    *frame = (struct SignalFrame) {
+        .return_address = action->return_address,
+        .r8 = state->r8, .r9 = state->r9, .r10 = state->r10, .r11 = state->r11,
+        .r12 = state->r12, .r13 = state->r13, .r14 = state->r14, .r15 = state->r15,
+        .rdi = state->rdi, .rsi = state->rsi, .rbp = state->rbp, .rbx = state->rbx,
+        .rdx = state->rdx, .rax = state->rax, .rcx = state->rcx,
+        .rsp = state->rsp, .rip = state->rip, .rflags = state->rflags,
+        .cs = state->cs, .ss = state->ss,
+        .old_blocked = blocked, .blocked = blocked,
+        .floats = floats_address,
+        .signal = signal,
+    };
+    __asm__ volatile ("fxsave %0" : "=m"(floats));
+    memcpy((void*) floats_address, floats, sizeof(floats));
+
+    state->rip = action->function;
+    state->rsp = address;
+    state->rdi = signal;
+    state->rsi = (uint64_t) &frame->signal;
+    state->rdx = (uint64_t) &frame->flags;
+    state->rax = 0;
+    state->rflags = INTERRUPTS_ON;
+    return true;
+}
+
+static bool is_repeated(int64_t call) {
+    // read, write, readv, writev, wait4, futex
+    return call == 0 || call == 1 || call == 19 || call == 20 || call == 61 || call == 202;
+}
+
+void linux_run_signals(struct CpuState* state, int64_t call) {
+    struct Task* task = tasks_current();
+    uint64_t signals = task->signals_waiting & ~task->signals_blocked;
+    uint64_t old_blocked = program()->has_old_blocked ? program()->old_blocked : task->signals_blocked;
+
+    if (signals == 0) {
+        return;
+    }
+    program()->has_old_blocked = false;
+
+    // one at a time: the others come as soon as the program runs again
+    int signal = __builtin_ctzll(signals) + 1;
+    uint64_t bit = SIGNAL_BIT(signal);
+    struct LinuxAction* action = &program()->actions[signal - 1];
+    __atomic_and_fetch(&task->signals_waiting, ~bit, __ATOMIC_SEQ_CST);
+
+    if (!(task->signals_caught & bit)) {
+        task->signals_blocked = old_blocked;
+        if (!((task->signals_ignored | HARMLESS_SIGNALS) & bit)) {
+            give_up(signal);
+        }
+        return;
+    }
+
+    // "syscall" is two bytes long, so this does it once more afterwards
+    if ((action->flags & FLAG_RESTART) && (int64_t) state->rax == LINUX_INTERRUPTED && is_repeated(call)) {
+        state->rip -= 2;
+        state->rax = call;
+    }
+    if (!make_frame(state, signal, old_blocked)) {
+        give_up(SIGNAL_BAD_ADDRESS);
+    }
+    task->signals_blocked = (old_blocked | action->blocked | (action->flags & FLAG_NOT_BLOCKED ? 0 : bit)) & ~NEVER_BLOCKED;
+    if (action->flags & FLAG_ONCE) {
+        action->function = ACTION_NORMAL;
+        __atomic_and_fetch(&task->signals_caught, ~bit, __ATOMIC_SEQ_CST);
+    }
+}
+
+int64_t linux_end_signal(struct CpuState* state) {
+    uint64_t address = state->rsp - 8; // the function took the return address
+    uint8_t floats[FLOATS_SIZE] __attribute__((aligned(16)));
+    struct SignalFrame frame;
+
+    if (!user_memory_check(address, sizeof(frame), false)) {
+        give_up(SIGNAL_BAD_ADDRESS);
+    }
+    memcpy(&frame, (const void*) address, sizeof(frame));
+    // the program could have changed all of this
+    if (!user_memory_check(frame.floats, sizeof(floats), false) || frame.rip >= HIGHEST_ADDRESS || frame.rsp >= HIGHEST_ADDRESS) {
+        give_up(SIGNAL_BAD_ADDRESS);
+    }
+
+    memcpy(floats, (const void*) frame.floats, sizeof(floats));
+    *(uint32_t*) (floats + 24) &= 0xFFBF; // the CPU doesn't accept other settings
+    __asm__ volatile ("fxrstor %0" : : "m"(floats));
+
+    state->r8 = frame.r8;
+    state->r9 = frame.r9;
+    state->r10 = frame.r10;
+    state->r11 = frame.r11;
+    state->r12 = frame.r12;
+    state->r13 = frame.r13;
+    state->r14 = frame.r14;
+    state->r15 = frame.r15;
+    state->rdi = frame.rdi;
+    state->rsi = frame.rsi;
+    state->rbp = frame.rbp;
+    state->rbx = frame.rbx;
+    state->rdx = frame.rdx;
+    state->rcx = frame.rcx;
+    state->rsp = frame.rsp;
+    state->rip = frame.rip;
+    state->rflags = (frame.rflags & SAFE_FLAGS) | INTERRUPTS_ON;
+    tasks_current()->signals_blocked = frame.blocked & ~NEVER_BLOCKED;
+    return frame.rax;
+}

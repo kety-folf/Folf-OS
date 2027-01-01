@@ -16,6 +16,9 @@
 #define PROBLEM_NO_MEMORY -56
 #define PROBLEM_WEB -57
 #define PROBLEM_NO_DESKTOP -58
+#define PROBLEM_NO_READER -59
+#define PROBLEM_NO_PROGRAM -60
+#define PROBLEM_CANT_START -61
 
 const char* problem_text(int64_t problem);
 
@@ -25,6 +28,12 @@ bool open_files_init(struct Task* task);
 // Open a file to read it, or make a new one to write. Returns its number.
 int64_t open_files_open(const char* path);
 int64_t open_files_create(const char* path);
+
+// Make a pipe. What is written to one of the two files can be read from the other.
+int64_t open_files_make_pipe(int32_t* reader, int32_t* writer);
+
+// The end of a pipe, or NULL if this number is something else.
+struct Stream* open_files_get_pipe(uint64_t number, bool is_writer);
 
 // Returns how much was read or written; 0 is the end of the file.
 int64_t open_files_read(uint64_t number, uint8_t* data, uint64_t size);

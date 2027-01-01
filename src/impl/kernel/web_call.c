@@ -32,7 +32,7 @@ static const char* take(const uint8_t* more, uint32_t length) {
 
 static bool should_stop() {
     // other keys do nothing while loading, so they must not do something later
-    while (tasks_current() == tasks_foreground() && keyboard_has_typed()) {
+    while (tasks_is_foreground() && keyboard_has_typed()) {
         if (keyboard_read_char() == KEY_ESCAPE) {
             return true;
         }

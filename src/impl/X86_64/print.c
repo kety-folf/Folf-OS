@@ -1,6 +1,7 @@
 #include "print.h"
 #include "console.h"
 #include "port.h"
+#include "streams.h"
 #include "tasks.h"
 
 static uint8_t first_color = PRINT_COLOR_WHITE | PRINT_COLOR_BLACK << 4;
@@ -8,6 +9,18 @@ static uint8_t first_color = PRINT_COLOR_WHITE | PRINT_COLOR_BLACK << 4;
 // Every task has its own color.
 static uint8_t* get_color() {
     return tasks_current() != NULL ? &tasks_current()->color : &first_color;
+}
+
+// Commands like "ls > list.txt" print somewhere else. True if that was done. Without
+// text, it is something that only makes sense on the screen.
+static bool print_elsewhere(const char* text, size_t length) {
+    struct Task* task = tasks_current();
+
+    if (task == NULL || task->command_output == NULL || console_is_crashing()) {
+        return false;
+    }
+    stream_write(task->command_output, (const uint8_t*) text, length, true);
+    return true;
 }
 
 static uint16_t make_cell(char character) {
@@ -52,6 +65,10 @@ void print_move_cursor(int column, int row) {
 void print_clear() {
     struct Console* console = console_current();
 
+    if (print_elsewhere("", 0)) {
+        return;
+    }
+
     for (int row = 0; row < console->rows; row++) {
         clear_row(console, row);
     }
@@ -62,6 +79,10 @@ void print_clear() {
 
 void print_newline() {
     struct Console* console = console_current();
+
+    if (print_elsewhere("\n", 1)) {
+        return;
+    }
 
     console->column = 0;
     if (console->row < console->rows - 1) {
@@ -77,6 +98,10 @@ void print_newline() {
 
 void print_char(char character) {
     struct Console* console = console_current();
+
+    if (print_elsewhere(&character, 1)) {
+        return;
+    }
 
     if (character == '\n') {
         print_newline();
@@ -101,7 +126,7 @@ void print_erase_line() {
 }
 
 void print_start_line() {
-    if (console_current()->column > 0) {
+    if (!print_elsewhere("", 0) && console_current()->column > 0) {
         print_newline();
     }
 }

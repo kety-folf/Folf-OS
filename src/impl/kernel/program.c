@@ -2,6 +2,7 @@
 #include "app_screen.h"
 #include "boot_info.h"
 #include "built_in.h"
+#include "command_line.h"
 #include "console.h"
 #include "elf.h"
 #include "game.h"
@@ -15,6 +16,7 @@
 #include "print.h"
 #include "processors.h"
 #include "net_user.h"
+#include "streams.h"
 #include "string.h"
 #include "tasks.h"
 #include "timer.h"
@@ -145,16 +147,29 @@ static bool load_part(const struct ElfPart* part, uint64_t base) {
     return true;
 }
 
+static uint64_t text_size(int argc, char** argv) {
+    uint64_t size = 0;
+
+    for (int i = 0; i < argc; i++) {
+        size += strlen(argv[i]) + 1;
+    }
+    return size;
+}
+
 // Make the stack, with the arguments at the end of it:
 //   ... | argv[0] argv[1] ... NULL | the text they point to | end
-static bool make_stack(int argc, char** argv, uint64_t* stack, uint64_t* user_argv) {
+static const char* make_stack(int argc, char** argv, uint64_t* stack, uint64_t* user_argv) {
     uint8_t* last_page = NULL;
 
     for (uint64_t address = USER_STACK_END - USER_STACK_SIZE; address < USER_STACK_END; address += PAGE_SIZE) {
         last_page = user_memory_add_page(address, true, false);
         if (last_page == NULL) {
-            return false;
+            return "not enough memory";
         }
+    }
+
+    if (argc > MAX_ARGUMENTS || text_size(argc, argv) > PAGE_SIZE - sizeof(uint64_t) * (MAX_ARGUMENTS + 4)) {
+        return "too many arguments";
     }
 
     // a typed line and its list always fit in one page
@@ -175,7 +190,7 @@ static bool make_stack(int argc, char** argv, uint64_t* stack, uint64_t* user_ar
 
     // functions expect the stack to be 8 off a multiple of 16, as if called
     *stack = base + position - 8;
-    return true;
+    return NULL;
 }
 
 static const char* load_parts(const uint8_t* file, uint64_t base) {
@@ -199,7 +214,7 @@ static const char* load_loader(const char* path, uint64_t* start) {
     const char* other_path;
     uint32_t size;
 
-    if (path == NULL || !linux_find_library(path, &location)) {
+    if (path == NULL || !linux_find_system(path, &location)) {
         return "not a program";
     }
     if (!is_file(&location)) {
@@ -220,7 +235,7 @@ static const char* load_loader(const char* path, uint64_t* start) {
     return problem;
 }
 
-static const char* load_linux(struct Task* task, const uint8_t* file, uint32_t size, int argc, char** argv) {
+static const char* load_linux(struct Task* task, const uint8_t* file, uint32_t size, const struct ProgramPlan* plan) {
     const char* path;
     uint64_t start = task->start + USER_START;
     bool has_loader = elf_needs_loader(file, size, &path);
@@ -235,24 +250,21 @@ static const char* load_linux(struct Task* task, const uint8_t* file, uint32_t s
     }
 
     const struct LinuxImage image = { file, USER_START, start, has_loader ? USER_LOADER_START : 0 };
-    return linux_program_init(task, &image, argc, argv);
+    return linux_program_init(task, &image, plan);
 }
 
 // Our own programs have a fixed address. Those for Linux must be movable, because the
 // kernel is at the address that they normally have.
-static const char* load_file(struct Task* task, const uint8_t* file, uint32_t size, int argc, char** argv) {
+static const char* load_file(struct Task* task, const uint8_t* file, uint32_t size, const struct ProgramPlan* plan) {
     const char* problem;
 
     if (elf_check(file, size, false, USER_START, USER_IMAGE_END, &task->start)) {
         problem = load_parts(file, 0);
-        if (problem == NULL && !make_stack(argc, argv, &task->stack, &task->argv)) {
-            problem = "not enough memory";
-        }
-        return problem;
+        return problem != NULL ? problem : make_stack(plan->count, plan->words, &task->stack, &task->argv);
     }
 
     if (elf_check(file, size, true, 0, USER_IMAGE_END - USER_START, &task->start)) {
-        return load_linux(task, file, size, argc, argv);
+        return load_linux(task, file, size, plan);
     }
     if (elf_check(file, size, false, 0, USER_START, &task->start)) {
         return "this Linux program must be built with -pie or -static-pie (see docs/linux.md)";
@@ -260,8 +272,78 @@ static const char* load_file(struct Task* task, const uint8_t* file, uint32_t si
     return "not a program";
 }
 
+// ---- Scripts ----
+
+// A file can start with "#!" and the program that runs it, like "#!/bin/sh".
+#define SCRIPT_LINE 128
+
+struct Script {
+    char line[SCRIPT_LINE];
+    char path[PATH_SIZE + 8]; // of the script itself
+    struct ProgramPlan plan;
+    char* words[];
+};
+
+static bool find_script_program(const char* name, struct Location* location) {
+    return name[0] == '/' && linux_find_system(name, location) ? is_file(location) : program_find(name, location);
+}
+
+// Make a plan for the program that runs a script. NULL if it isn't there.
+static struct Script* make_script(const struct ProgramPlan* old, const uint8_t* file, uint32_t size) {
+    struct Script* script = memory_alloc(sizeof(*script) + (old->count + 2) * sizeof(char*));
+    uint32_t length = 0;
+    char* rest;
+    char* name;
+    char* argument;
+    int count = 0;
+
+    if (script == NULL) {
+        return NULL;
+    }
+    for (uint32_t i = 2; i < size && file[i] != '\n' && length < SCRIPT_LINE - 1; i++) {
+        if (file[i] != '\r') {
+            script->line[length++] = file[i] == '\t' ? ' ' : file[i];
+        }
+    }
+
+    rest = script->line;
+    bool has_name = command_line_next_word(&rest, &name);
+    bool has_argument = has_name && command_line_next_word(&rest, &argument);
+    if (has_argument && (strcmp(name, "/usr/bin/env") == 0 || strcmp(name, "/bin/env") == 0)) {
+        name = argument; // that one only looks for the program
+        has_argument = command_line_next_word(&rest, &argument);
+    }
+    script->plan = *old;
+    if (!has_name || !find_script_program(name, &script->plan.location)) {
+        memory_free(script);
+        return NULL;
+    }
+
+    uint32_t drive_length = strlen(old->location.drive->name);
+    if (old->location.drive != location_current()->drive) {
+        memcpy(script->path, old->location.drive->name, drive_length);
+        script->path[drive_length++] = ':';
+    } else {
+        drive_length = 0;
+    }
+    memcpy(script->path + drive_length, old->location.path, strlen(old->location.path) + 1);
+
+    script->words[count++] = name;
+    if (has_argument) {
+        script->words[count++] = argument;
+    }
+    script->words[count++] = script->path;
+    for (int i = 1; i < old->count; i++) {
+        script->words[count++] = old->words[i];
+    }
+    script->plan.words = script->words;
+    script->plan.count = count;
+    return script;
+}
+
 // Put a program in memory. Returns what is wrong, or NULL if it worked.
-static const char* load(struct Task* task, const struct Location* location, int argc, char** argv) {
+static const char* load(struct Task* task, const struct ProgramPlan* plan, bool can_be_script) {
+    const struct Location* location = &plan->location;
     const char* problem = NULL;
     uint32_t size;
     const uint8_t* file;
@@ -276,8 +358,40 @@ static const char* load(struct Task* task, const struct Location* location, int 
         return "not a program";
     }
 
-    problem = load_file(task, file, size, argc, argv);
+    if (size > 2 && file[0] == '#' && file[1] == '!' && can_be_script) {
+        struct Script* script = make_script(plan, file, size);
+
+        problem = script != NULL ? load(task, &script->plan, false) : "the program that runs this script isn't there";
+        memory_free(script);
+    } else {
+        problem = load_file(task, file, size, plan);
+    }
     memory_free(memory);
+    return problem;
+}
+
+// Prepare a task and its memory. The current memory is replaced, so the caller must
+// have put it aside.
+static const char* prepare(struct Task* task, const struct ProgramPlan* plan) {
+    task->argc = plan->count;
+    task->heap_end = USER_HEAP_START;
+    task->input = plan->input;
+    task->output = plan->output;
+
+    const char* problem = load(task, plan, true);
+    if (problem == NULL && task->files == NULL && !open_files_init(task)) {
+        problem = "not enough memory";
+    }
+    if (problem != NULL) {
+        linux_program_end(task);
+        user_memory_destroy();
+    }
+    if (problem != NULL || task->linux_program != NULL) {
+        task->input = NULL; // a Linux program has them as open files
+        task->output = NULL;
+    }
+    stream_keep(task->input);
+    stream_keep(task->output);
     return problem;
 }
 
@@ -300,37 +414,112 @@ static void run() {
     user_enter(task->start, task->stack, task->argc, task->argv);
 }
 
-struct Task* program_start(const struct Location* location, int argc, char** argv) {
-    struct Task* task = tasks_new();
-    const char* problem = NULL;
+#define KEEP_FREE_TASKS 8 // that only the user can use, in case programs start too many
+
+struct Task* program_new_task(struct Task* parent) {
+    struct Task* task = parent == NULL || tasks_count_free() > KEEP_FREE_TASKS ? tasks_new() : NULL;
+
+    if (task != NULL && parent != NULL) {
+        task->parent = parent;
+        task->group = parent->group;
+        memcpy(task->name, parent->name, TASK_NAME_SIZE);
+    }
+    return task;
+}
+
+struct Task* program_start(const struct ProgramPlan* plan, const char** problem) {
+    struct Task* task = program_new_task(plan->parent);
+    struct ProgramPlan normal = *plan;
 
     if (task == NULL) {
-        print_message(argv[0], "too many programs are running", PRINT_COLOR_LIGHT_RED);
+        *problem = "too many programs are running";
         return NULL;
     }
-
-    size_t length = strlen(argv[0]);
-    memcpy(task->name, argv[0], length < TASK_NAME_SIZE ? length : TASK_NAME_SIZE - 1);
-    task->argc = argc;
-    task->heap_end = USER_HEAP_START;
+    normal.settings_count = -1;
+    program_set_name(task, plan->words[0]);
 
     // Fill the program's memory from here, then hand it over to the new task.
     // Nothing in between lets other tasks run.
-    user_memory_create();
-    problem = load(task, location, argc, argv);
-    if (problem == NULL && !open_files_init(task)) {
-        problem = "not enough memory";
-    }
-    if (problem != NULL) {
-        linux_program_end(task);
-        user_memory_destroy();
-        print_message(argv[0], problem, PRINT_COLOR_LIGHT_RED);
+    uint64_t old_memory = user_memory_switch(0);
+    *problem = prepare(task, &normal);
+    task->user_memory = user_memory_switch(old_memory);
+    if (*problem != NULL) {
         return NULL;
     }
 
-    task->user_memory = user_memory_switch(0);
+    task->group = plan->group != 0 ? plan->group : tasks_number(task);
+    task->job = plan->parent != NULL ? 0 : plan->job != 0 ? plan->job : tasks_number(task);
     tasks_start(task, run);
     return task;
+}
+
+enum ProgramResult program_replace(const struct ProgramPlan* plan, const char** problem) {
+    struct Task* task = tasks_current();
+    struct Task* next = memory_alloc(sizeof(*next)); // only to collect everything
+
+    if (next == NULL) {
+        return PROGRAM_NO_MEMORY;
+    }
+    next->files = task->files;
+    uint64_t old_memory = user_memory_switch(0);
+    *problem = prepare(next, plan);
+    uint64_t new_memory = user_memory_switch(old_memory);
+    if (*problem != NULL) {
+        memory_free(next);
+        return strcmp(*problem, "not enough memory") == 0 ? PROGRAM_NO_MEMORY
+            : strcmp(*problem, "too many arguments") == 0 ? PROGRAM_TOO_LONG
+            : strcmp(*problem, "not a program") == 0 ? PROGRAM_IS_NONE : PROGRAM_OTHER_PROBLEM;
+    }
+
+    // From here on, nothing can go wrong.
+    user_memory_destroy();
+    user_memory_switch(new_memory);
+    if (next->linux_program != NULL) {
+        linux_program_take(next->linux_program, task->linux_program);
+    } else {
+        task->signals_blocked = 0; // our own programs know nothing about signals
+        task->signals_ignored = 0;
+    }
+    task->signals_caught = 0;
+    linux_program_end(task);
+
+    task->linux_program = next->linux_program;
+    task->input = next->input;
+    task->output = next->output;
+    task->start = next->start;
+    task->stack = next->stack;
+    task->argc = next->argc;
+    task->argv = next->argv;
+    task->heap_end = next->heap_end;
+    task->wants_control_keys = next->wants_control_keys;
+    task->wants_all_keys = false;
+    task->thread_pointer = 0;
+    user_mode_set_thread_pointer(0);
+    program_set_name(task, plan->words[0]);
+    memory_free(next);
+    return PROGRAM_FINE;
+}
+
+void program_enter() {
+    static const uint32_t normal_settings = 0x1F80;
+
+    __asm__ volatile ("fninit; ldmxcsr %0" : : "m"(normal_settings));
+    run();
+    __builtin_unreachable();
+}
+
+void program_set_name(struct Task* task, const char* name) {
+    size_t length = strlen(name);
+
+    // without the folders
+    for (size_t i = 0; name[i] != '\0'; i++) {
+        if (name[i] == '/' && name[i + 1] != '\0') {
+            program_set_name(task, name + i + 1);
+            return;
+        }
+    }
+    memset(task->name, 0, TASK_NAME_SIZE);
+    memcpy(task->name, name, length < TASK_NAME_SIZE ? length : TASK_NAME_SIZE - 1);
 }
 
 // Tell the user how a program ended, and make room for another.
@@ -347,29 +536,89 @@ static void finish(struct Task* task) {
 
     // for a program in the foreground, only say what isn't clear already
     print_start_line();
-    if (is_background) {
+    if (is_background && !task->is_quiet) {
         print_char('[');
         print_number(tasks_number(task));
         print_str("] ");
     }
-    if (is_background || task->ending == STOPPED || (task->ending == ENDED && task->exit_code != 0)) {
+    if (!task->is_quiet && (is_background || task->ending == STOPPED || (task->ending == ENDED && task->exit_code != 0))) {
         print_message(task->name, message, PRINT_COLOR_YELLOW);
     }
 
     tasks_free(task);
 }
 
+// Go through the tasks that were started together by this command line.
+static struct Task* next_in_job(int job, struct Task* last) {
+    for (int i = last == NULL ? 1 : tasks_number(last) + 1; i < MAX_TASKS; i++) {
+        struct Task* task = tasks_get(i);
+
+        if (task->state != TASK_FREE && task->job == job && task->parent == NULL && task->console == console_current()) {
+            return task;
+        }
+    }
+
+    return NULL;
+}
+
+static bool is_job_running(int job) {
+    for (struct Task* task = next_in_job(job, NULL); task != NULL; task = next_in_job(job, task)) {
+        if (task->state != TASK_ENDED) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool is_here(const struct Task* task) {
+    return !task->is_system && task->console == console_current();
+}
+
+// Programs that nobody waits for, because whoever started them is gone.
+static void free_forgotten(int job) {
+    for (int i = 1; i < MAX_TASKS; i++) {
+        struct Task* task = tasks_get(i);
+
+        if (task->state == TASK_ENDED && task->parent == NULL && task->is_quiet && task->job != job && is_here(task)) {
+            tasks_free(task);
+        }
+    }
+}
+
+// The one that got the keys before Ctrl+Z, if it is still there
+static struct Task* find_reader(struct Task* task) {
+    for (int i = 1; i < MAX_TASKS; i++) {
+        struct Task* other = tasks_get(i);
+
+        if (other == task->last_reader && other->state != TASK_FREE && other->state != TASK_ENDED && tasks_first(other) == task) {
+            return other;
+        }
+    }
+
+    return task;
+}
+
 void program_wait(struct Task* task) {
-    task->is_background = false;
+    int job = task->job;
+
+    for (struct Task* other = next_in_job(job, NULL); other != NULL; other = next_in_job(job, other)) {
+        other->is_background = false;
+    }
     keyboard_take_background_key(); // forget earlier ones
-    tasks_set_foreground(task);
+    tasks_set_foreground(find_reader(task));
     game_switch();
 
-    while (task->state != TASK_ENDED) {
+    while (is_job_running(job)) {
+        free_forgotten(job);
         if (console_current()->is_closing) {
-            task->is_stop_wanted = true;
+            program_stop_all();
+            return;
         } else if (keyboard_take_background_key()) {
-            task->is_background = true;
+            for (struct Task* other = next_in_job(job, NULL); other != NULL; other = next_in_job(job, other)) {
+                other->is_background = true;
+            }
+            task->last_reader = tasks_foreground();
             tasks_set_foreground(tasks_current());
             game_switch();
             if (task->screen_size != 0) {
@@ -383,7 +632,27 @@ void program_wait(struct Task* task) {
         timer_rest();
     }
 
-    finish(task);
+    // programs that they started may still be there
+    tasks_set_foreground(tasks_current());
+    for (struct Task* other = next_in_job(job, NULL); other != NULL; other = next_in_job(job, other)) {
+        finish(other);
+    }
+}
+
+bool program_take_foreground() {
+    struct Task* old = tasks_foreground();
+    struct Task* task = tasks_current();
+
+    if (!tasks_is_foreground()) {
+        return false;
+    }
+    if (old != task) {
+        tasks_set_foreground(task);
+        if (old->game != NULL || task->game != NULL) {
+            game_switch();
+        }
+    }
+    return true;
 }
 
 void program_print_background(const struct Task* task) {
@@ -392,10 +661,6 @@ void program_print_background(const struct Task* task) {
     print_str("] ");
     print_str(task->name);
     print_str(" is running in the background\n");
-}
-
-static bool is_here(const struct Task* task) {
-    return !task->is_system && task->console == console_current();
 }
 
 bool program_is_any_left() {
@@ -409,8 +674,9 @@ bool program_is_any_left() {
 }
 
 bool program_has_ended() {
+    free_forgotten(0);
     for (int i = 1; i < MAX_TASKS; i++) {
-        if (tasks_get(i)->state == TASK_ENDED && is_here(tasks_get(i))) {
+        if (tasks_get(i)->state == TASK_ENDED && tasks_get(i)->parent == NULL && is_here(tasks_get(i))) {
             return true;
         }
     }
@@ -420,16 +686,29 @@ bool program_has_ended() {
 
 void program_report_ended() {
     for (int i = 1; i < MAX_TASKS; i++) {
-        if (tasks_get(i)->state == TASK_ENDED && is_here(tasks_get(i))) {
+        if (tasks_get(i)->state == TASK_ENDED && tasks_get(i)->parent == NULL && is_here(tasks_get(i))) {
             finish(tasks_get(i));
         }
     }
 }
 
+static bool is_started_by(const struct Task* task, const struct Task* first) {
+    while (task != NULL && task != first) {
+        task = task->parent;
+    }
+    return task != NULL;
+}
+
 void program_stop_task(struct Task* task) {
-    task->is_stop_wanted = true;
-    if (task->console != console_current()) {
-        return; // its own command line waits for it
+    for (int i = 1; i < MAX_TASKS; i++) {
+        struct Task* other = tasks_get(i);
+
+        if (other->state != TASK_FREE && other->state != TASK_ENDED && (tasks_is_same_group(other, task) || is_started_by(other, task))) {
+            tasks_interrupt(other, SIGNAL_KILL);
+        }
+    }
+    if (task->console != console_current() || task->parent != NULL) {
+        return; // someone else waits for it
     }
     while (task->state != TASK_ENDED) {
         timer_rest();
@@ -438,9 +717,42 @@ void program_stop_task(struct Task* task) {
 }
 
 void program_stop_all() {
-    for (int i = 1; i < MAX_TASKS; i++) {
-        if (tasks_get(i)->state != TASK_FREE && is_here(tasks_get(i))) {
-            program_stop_task(tasks_get(i));
+    // those that were started by others are passed on to this command line when
+    // the others end
+    while (program_is_any_left()) {
+        for (int i = 1; i < MAX_TASKS; i++) {
+            if (tasks_get(i)->state != TASK_FREE && is_here(tasks_get(i))) {
+                tasks_interrupt(tasks_get(i), SIGNAL_KILL);
+            }
+        }
+        program_report_ended();
+        timer_rest();
+    }
+}
+
+// ---- Programs that start others ----
+
+struct Task* program_next_child(const struct Task* parent, struct Task* last) {
+    for (int i = last == NULL ? 1 : tasks_number(last) + 1; i < MAX_TASKS; i++) {
+        if (tasks_get(i)->state != TASK_FREE && tasks_get(i)->parent == parent) {
+            return tasks_get(i);
+        }
+    }
+
+    return NULL;
+}
+
+// The programs that this one started and didn't wait for now belong to nobody. They end
+// with the window.
+static void leave_children() {
+    for (struct Task* child = program_next_child(tasks_current(), NULL); child != NULL; child = program_next_child(tasks_current(), child)) {
+        if (child->state == TASK_ENDED) {
+            tasks_free(child);
+        } else {
+            child->parent = NULL;
+            child->job = tasks_number(child);
+            child->is_background = true;
+            child->is_quiet = true;
         }
     }
 }
@@ -457,7 +769,20 @@ static void end(enum Ending ending) {
     linux_program_end(tasks_current());
     game_end();
     app_screen_end();
+    stream_release(tasks_current()->input);
+    stream_release(tasks_current()->output);
+    tasks_current()->input = NULL;
+    tasks_current()->output = NULL;
     user_memory_destroy();
+    leave_children();
+    struct Task* task = tasks_current();
+    if (task->parent != NULL && (task->parent->signals_ignored & SIGNAL_BIT(SIGNAL_CHILD))) {
+        task->parent = NULL; // it said that it won't wait for any
+        task->job = tasks_number(task);
+        task->is_quiet = true;
+    } else if (task->parent != NULL) {
+        tasks_interrupt(task->parent, SIGNAL_CHILD);
+    }
     tasks_end();
 }
 

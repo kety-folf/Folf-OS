@@ -3,6 +3,7 @@
 #include "folder_call.h"
 #include "linux_calls.h"
 #include "memory.h"
+#include "open_files.h"
 #include "pages.h"
 #include "permissions.h"
 #include "program.h"
@@ -11,7 +12,8 @@
 #include "timer.h"
 #include "user_memory.h"
 
-#define ACCESS_BOTH 2 // reading and writing
+#define TEXTS_SIZE (40 * PAGE_SIZE) // of the stack, for arguments and settings
+#define NORMAL_SETTINGS 5
 
 // What the kernel tells a program when it starts, as pairs of a number and a value
 enum StartValue {
@@ -75,9 +77,8 @@ static uint32_t get_cpu_abilities() {
     return d;
 }
 
-static bool fill_stack(struct Task* task, const struct LinuxImage* image, int argc, char** argv) {
-    struct Stack stack = { USER_STACK_END, USER_STACK_END - 4 * PAGE_SIZE, false };
-    uint64_t list[1 + MAX_ARGUMENTS + 1 + 8 + 32];
+static bool fill_stack(struct Task* task, const struct LinuxImage* image, const struct ProgramPlan* plan, uint64_t* list) {
+    struct Stack stack = { USER_STACK_END, USER_STACK_END - TEXTS_SIZE, false };
     uint32_t count = 0;
     uint32_t num_parts;
     uint8_t random[16];
@@ -87,18 +88,23 @@ static bool fill_stack(struct Task* task, const struct LinuxImage* image, int ar
     random_bytes(random, sizeof(random));
     uint64_t random_address = push(&stack, random, sizeof(random));
 
-    list[count++] = argc;
-    for (int i = 0; i < argc; i++) {
-        list[count++] = push_text(&stack, "", argv[i]);
+    list[count++] = plan->count;
+    for (int i = 0; i < plan->count; i++) {
+        list[count++] = push_text(&stack, "", plan->words[i]);
     }
     uint64_t name = list[1];
     list[count++] = 0;
 
-    list[count++] = push_text(&stack, "HOME=", home.path);
-    list[count++] = push_text(&stack, "USER=", permissions_is_portable() ? "portable" : permissions_user());
-    list[count++] = push_text(&stack, "PWD=", location_current()->path);
-    list[count++] = push_text(&stack, "PATH=", "/programs");
-    list[count++] = push_text(&stack, "TERM=", "dumb"); // promises the least
+    for (int i = 0; i < plan->settings_count; i++) {
+        list[count++] = push_text(&stack, "", plan->settings[i]);
+    }
+    if (plan->settings_count < 0) {
+        list[count++] = push_text(&stack, "HOME=", home.path);
+        list[count++] = push_text(&stack, "USER=", permissions_is_portable() ? "portable" : permissions_user());
+        list[count++] = push_text(&stack, "PWD=", location_current()->path);
+        list[count++] = push_text(&stack, "PATH=", "/programs");
+        list[count++] = push_text(&stack, "TERM=", "dumb"); // promises the least
+    }
     list[count++] = 0;
 
     uint64_t parts = elf_find_part_list(image->file, &num_parts);
@@ -130,37 +136,91 @@ static bool fill_stack(struct Task* task, const struct LinuxImage* image, int ar
     return !stack.is_full;
 }
 
-const char* linux_program_init(struct Task* task, const struct LinuxImage* image, int argc, char** argv) {
+static const char* make_stack(struct Task* task, const struct LinuxImage* image, const struct ProgramPlan* plan) {
+    if (USER_LINUX_STACK_SIZE / PAGE_SIZE + PROGRAM_KEEP_FREE_PAGES > pages_available() || !add_stack()) {
+        return "not enough memory";
+    }
+
+    int num_settings = plan->settings_count < 0 ? NORMAL_SETTINGS : plan->settings_count;
+    uint64_t* list = memory_alloc((plan->count + num_settings + 3 + 32) * sizeof(*list));
+    if (list == NULL) {
+        return "not enough memory";
+    }
+    bool is_done = fill_stack(task, image, plan, list);
+    memory_free(list);
+    return is_done ? NULL : "too many arguments";
+}
+
+const char* linux_program_init(struct Task* task, const struct LinuxImage* image, const struct ProgramPlan* plan) {
     struct LinuxProgram* program = memory_alloc(sizeof(*program));
 
     if (program == NULL) {
         return "not enough memory";
     }
     task->linux_program = program;
-    if (USER_LINUX_STACK_SIZE / PAGE_SIZE + PROGRAM_KEEP_FREE_PAGES > pages_available() || !add_stack()) {
+    program->input = memory_alloc(sizeof(*program->input));
+    if (program->input == NULL || !linux_open_first(program, task)) {
         return "not enough memory";
     }
-    if (!fill_stack(task, image, argc, argv)) {
-        return "too many arguments";
-    }
-
-    // the first three numbers are all the terminal
-    program->files[0].kind = LINUX_TERMINAL;
-    program->files[0].flags = ACCESS_BOTH;
-    program->files[0].users = 3;
-    for (int i = 0; i < 3; i++) {
-        program->numbers[i] = &program->files[0];
-    }
-    linux_terminal_init(&program->terminal);
+    program->input->users = 1;
+    linux_terminal_init(&program->input->terminal);
     program->memory_end = USER_HEAP_START;
     program->start_time = timer_ms();
     task->wants_control_keys = true;
-    return NULL;
+    return make_stack(task, image, plan);
+}
+
+bool linux_program_copy(struct Task* child, const struct Task* parent) {
+    struct LinuxProgram* program = memory_alloc(sizeof(*program));
+
+    if (program == NULL || !open_files_init(child)) {
+        memory_free(program);
+        return false;
+    }
+
+    *program = *parent->linux_program;
+    for (int i = 0; i < LINUX_FILES; i++) {
+        if (program->numbers[i] != NULL) {
+            program->numbers[i]->users++;
+        }
+    }
+    program->input->users++;
+    program->start_time = timer_ms();
+    child->linux_program = program;
+    child->heap_end = parent->heap_end;
+    child->thread_pointer = parent->thread_pointer;
+    child->wants_control_keys = true;
+    child->wants_all_keys = parent->wants_all_keys;
+    child->signals_blocked = parent->signals_blocked;
+    child->signals_caught = parent->signals_caught;
+    child->signals_ignored = parent->signals_ignored;
+    return true;
+}
+
+static void release_input(struct LinuxProgram* program) {
+    if (program->input != NULL && --program->input->users <= 0) {
+        memory_free(program->input);
+    }
+}
+
+void linux_program_take(struct LinuxProgram* to, struct LinuxProgram* from) {
+    linux_close_all(to);
+    release_input(to);
+    linux_close_on_start(from);
+    memcpy(to->numbers, from->numbers, sizeof(to->numbers));
+    memset(from->numbers, 0, sizeof(from->numbers));
+    to->input = from->input;
+    from->input = NULL;
+    for (int i = 0; i < LINUX_SIGNALS; i++) {
+        // the functions are gone, but what is ignored stays ignored
+        to->actions[i].function = from->actions[i].function == 1;
+    }
 }
 
 void linux_program_end(struct Task* task) {
     if (task->linux_program != NULL) {
         linux_close_all(task->linux_program);
+        release_input(task->linux_program);
         memory_free(task->linux_program);
         task->linux_program = NULL;
     }

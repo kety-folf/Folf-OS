@@ -4,6 +4,7 @@
 #include "keyboard_map.h"
 #include "mouse.h"
 #include "port.h"
+#include "program.h"
 #include "tasks.h"
 #include "timer.h"
 
@@ -232,7 +233,7 @@ static void handle_scancode(uint8_t scancode) {
                 add_typed(KEY_STOP);
                 console->is_stop_pressed = true;
             } else {
-                task->is_stop_wanted = true;
+                tasks_interrupt_group(task, SIGNAL_INTERRUPT);
             }
         } else if (key == KEY_Z) {
             console->is_background_wanted = true;
@@ -379,9 +380,11 @@ char keyboard_read_char() {
     bool is_owner = task == console->owner;
 
     while (1) {
-        if (task->is_stop_wanted || (is_owner && console->is_closing)) {
+        if (tasks_is_interrupted() || (is_owner && console->is_closing)) {
             return KEY_STOP;
         }
+        // whoever reads in a group also decides which keys there are
+        program_take_foreground();
         if (console->foreground == task && keyboard_has_typed()) {
             break;
         }

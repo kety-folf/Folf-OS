@@ -39,6 +39,25 @@ For buttons, clicks and pictures there is [window.h](../programs/lib/window.h), 
 [picture.h](../programs/lib/picture.h) reads picture files. These only work on the
 desktop of Folf-OS 1.2 or newer. [Settings](settings.md) shows how.
 
+To start other programs, or to read what `|` and `<` give, there is
+[start.h](../programs/lib/start.h), for Folf-OS 1.4 or newer. What you `print` goes to
+the right place by itself.
+
+```c
+#include "start.h"
+
+int main() {
+    char* words[] = { "primes", "1000" };
+    int number = program_start(words, 2); // it runs at the same time
+
+    if (number < 0) {
+        print_problem("primes", number);
+        return 1;
+    }
+    return program_wait(number);
+}
+```
+
 Programs made for Linux can also work, see [linux.md](linux.md).
 
 Any program can read from the web without asking. So a bad program could also send
@@ -48,7 +67,9 @@ away what it can read. Only run programs that you trust.
 |---|---|
 | `hello` | Arguments and colors |
 | `guess` | Reading from the keyboard |
-| `count` | Reading and writing files |
+| `count` | Reading and writing files, or what `\|` gives |
+| `sort`, `find` | Reading what another program prints |
+| `time` | Starting another program |
 | `timer` | Waiting, best in the background: `timer 60 &` |
 | `primes` | A lot of work, to try running something else meanwhile |
 | `naughty` | What happens when a program breaks the rules |
@@ -65,7 +86,8 @@ freed, and files it hadn't finished writing are thrown away.
 | `kernel/program.c` | Finds, loads and runs programs |
 | `kernel/elf.c` | Checks and reads program files |
 | `kernel/system_calls.c` | Does what programs ask for |
-| `kernel/open_files.c` | Files that a program has open |
+| `kernel/program_call.c` | Input, output and starting other programs |
+| `kernel/open_files.c` | Files and pipes that a program has open |
 | `kernel/app_screen.c` | Whole windows of text, and all keys |
 | `kernel/web_call.c` | Gets something from the web for a program |
 | `X86_64/user_memory.c` | A program's memory |
@@ -77,7 +99,9 @@ change the numbers of existing ones, or older programs will stop working.
 
 ## Limits
 
-- Up to 15 programs run at a time (see [multitasking.md](multitasking.md)).
-- A program can have 8 files open, and can't list or make folders.
+- Up to 47 programs run at a time (see [multitasking.md](multitasking.md)).
+- A program can have 8 files and ends of pipes open, and can't list or make folders.
 - A program file can be up to 16 MB, and its stack is 256 KB.
-- Linux and Windows programs don't work.
+- `read_line` shows what it reads, also when that comes from a file or program. Use
+  `read_input` there.
+- Windows programs don't work.

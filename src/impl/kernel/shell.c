@@ -1,4 +1,5 @@
 #include "shell.h"
+#include "command_line.h"
 #include "console.h"
 #include "download_command.h"
 #include "drives.h"
@@ -11,11 +12,13 @@
 #include "open_files.h"
 #include "location.h"
 #include "login.h"
+#include "memory.h"
 #include "package_command.h"
 #include "permissions.h"
 #include "power.h"
 #include "print.h"
 #include "program.h"
+#include "streams.h"
 #include "string.h"
 #include "system_update.h"
 #include "timer.h"
@@ -23,42 +26,20 @@
 #define LINE_SIZE 256
 #define DESKTOP_WAIT 1500 // ms to choose the command line instead
 
-// Take the next word from a line. Names with spaces can be in "quotes".
-static bool next_word(char** line, char** word) {
-    char* position = *line;
-    char end = ' ';
-
-    while (*position == ' ') {
-        position++;
-    }
-    if (*position == '\0') {
-        *line = position;
-        return false;
-    }
-    if (*position == '"') {
-        end = '"';
-        position++;
-    }
-
-    *word = position;
-    while (*position != '\0' && *position != end) {
-        position++;
-    }
-    if (*position != '\0') {
-        *position++ = '\0';
-    }
-
-    *line = position;
-    return true;
-}
-
 static void print_error(const char* name, const char* message) {
+    // always on the screen, even if the rest goes to a file
+    struct Stream* output = tasks_current()->command_output;
+
+    tasks_current()->command_output = NULL;
     print_set_color(PRINT_COLOR_LIGHT_RED, PRINT_COLOR_BLACK);
     print_str(name);
-    print_str(name[0] != '\0' && name[strlen(name) - 1] == ':' ? " " : ": ");
+    if (name[0] != '\0') {
+        print_str(name[strlen(name) - 1] == ':' ? " " : ": ");
+    }
     print_str(message);
     print_newline();
     print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_BLACK);
+    tasks_current()->command_output = output;
 }
 
 static bool check(const char* name, enum FatResult result) {
@@ -163,6 +144,9 @@ static int lines_per_page() {
 }
 
 static bool ask_for_more() {
+    if (tasks_current()->command_output != NULL) {
+        return true; // nobody is reading along
+    }
     print_str("-- any key for more, q to stop --");
     char key = keyboard_read_char();
     print_newline();
@@ -608,92 +592,243 @@ static void command_help(char* unused1, char* unused2) {
     }
     print_str("\nTo run a program, type its name. To see them, type: ls /programs\n");
     print_str("Ctrl+C stops it. Ctrl+Z, or & after the name, runs it in the background.\n");
+    print_str("one | two gives what one prints to two. ls > list.txt puts it in a file.\n");
 }
 
-// Run a program with everything on the line as its arguments, in the background
-// if the last one is &. False if there is no program with that name.
-static bool run_program(char* line) {
-    struct Location location;
-    char* words[MAX_ARGUMENTS];
-    int count = 0;
-    bool is_background = false;
+// Run a built-in command with the rest of its line.
+static void run_command(const struct Command* command, char* line) {
+    char* words[2] = { NULL, NULL };
+    int num_words = 0;
 
-    while (count < MAX_ARGUMENTS && next_word(&line, &words[count])) {
-        count++;
+    if (command_line_next_word(&line, &words[0])) {
+        num_words++;
+        if (command->run == command_write) {
+            // the text is the whole rest of the line
+            while (*line == ' ') {
+                line++;
+            }
+            words[1] = line;
+            num_words += *line != '\0';
+        } else if (command_line_next_word(&line, &words[1])) {
+            num_words++;
+        }
     }
-    if (count > 1 && strcmp(words[count - 1], "&") == 0) {
-        is_background = true;
-        count--;
+
+    if (num_words < command->min_words) {
+        print_str("Usage: ");
+        print_str(command->name);
+        print_char(' ');
+        print_str(command->usage);
+        print_newline();
+        return;
     }
-    if (count == 0 || !program_find(words[0], &location)) {
+
+    if (command->uses_network && !net_take()) {
+        print_error(command->name, "another window is using the network");
+        return;
+    }
+    command->run(words[0], words[1]);
+    if (command->uses_network) {
+        net_release();
+    }
+}
+
+static const struct Command* find_command(const char* name) {
+    for (size_t i = 0; i < NUM_COMMANDS; i++) {
+        if (same_name(commands[i].name, name)) {
+            return &commands[i];
+        }
+    }
+
+    return NULL;
+}
+
+// Everything that one line starts
+struct Job {
+    const struct Command* command; // a built-in one at the start, or NULL
+    char* rest; // of its line
+    int count;
+    struct ProgramPlan plans[MAX_PROGRAMS_IN_LINE];
+    char* words[MAX_PROGRAMS_IN_LINE][MAX_ARGUMENTS];
+    struct Stream* input;
+    struct Stream* output;
+};
+
+// Find everything before starting anything.
+static bool prepare(struct Job* job, struct CommandLine* line) {
+    struct Location location;
+    const char* problem = NULL;
+
+    for (int i = 0; i < line->count; i++) {
+        struct ProgramPlan* plan = &job->plans[job->count];
+        char* name;
+        char* rest = line->parts[i];
+
+        command_line_next_word(&rest, &name);
+        const struct Command* command = find_command(name);
+        if (command != NULL && i == 0) {
+            job->command = command;
+            job->rest = rest;
+            continue;
+        }
+        if (command != NULL) {
+            print_error(name, "only programs can be after |");
+            return false;
+        }
+
+        plan->words = job->words[job->count++];
+        plan->words[plan->count++] = name;
+        while (plan->count < MAX_ARGUMENTS && command_line_next_word(&rest, &plan->words[plan->count])) {
+            plan->count++;
+        }
+        if (!program_find(name, &plan->location)) {
+            print_error(name, "unknown command or program (type help for a list)");
+            return false;
+        }
+    }
+
+    if (job->command != NULL && (line->input != NULL || line->is_background)) {
+        print_error(job->command->name, line->input != NULL ? "only programs can read with <" : "only programs can run in the background");
         return false;
     }
-
-    struct Task* task = program_start(&location, count, words);
-    if (task != NULL && is_background) {
-        task->is_background = true;
-        program_print_background(task);
-    } else if (task != NULL) {
-        program_wait(task);
+    if (line->input != NULL) {
+        problem = location_find(line->input, &location);
+        problem = problem != NULL ? problem : stream_open(&location, STREAM_READ, &job->input);
+        if (problem != NULL) {
+            print_error(line->input, problem);
+            return false;
+        }
+    }
+    if (line->output != NULL) {
+        problem = location_find(line->output, &location);
+        problem = problem != NULL ? problem : stream_open(&location, line->is_adding ? STREAM_ADD : STREAM_REPLACE, &job->output);
+        if (problem != NULL) {
+            print_error(line->output, problem);
+            return false;
+        }
     }
     return true;
 }
 
-static void run_line(char* line) {
-    char copy[LINE_SIZE]; // next_word changes the line
+// Start the programs, each reading what the one before it prints. Returns the last one
+// that started, or NULL.
+static struct Task* start_programs(struct Job* job, struct Stream* input, bool is_background) {
+    struct Task* last = NULL;
+    int group = 0;
+
+    stream_keep(input);
+    for (int i = 0; i < job->count; i++) {
+        struct ProgramPlan* plan = &job->plans[i];
+        struct Stream* next = NULL;
+        const char* problem = NULL;
+        struct Task* task = NULL;
+
+        plan->input = input;
+        plan->group = group;
+        plan->job = group;
+        if (i == job->count - 1) {
+            plan->output = stream_keep(job->output);
+        } else if (!stream_make_pipe(&next, &plan->output)) {
+            problem = "not enough memory";
+        }
+        if (problem == NULL) {
+            task = program_start(plan, &problem);
+        }
+        stream_release(input);
+        stream_release(plan->output);
+        input = next;
+
+        if (task == NULL) {
+            // the others end by themselves, because their pipe is cut
+            print_error(plan->words[0], problem);
+            break;
+        }
+        group = group != 0 ? group : tasks_number(task);
+        task->is_background = is_background;
+        task->is_quiet = i < job->count - 1;
+        last = task;
+    }
+    if (input != NULL && (last == NULL || job->count == 0)) {
+        stream_release(input);
+    }
+    return last;
+}
+
+static void run_job(struct Job* job, bool is_background) {
+    struct Task* task = tasks_current();
+    struct Task* last;
+
+    if (job->command == NULL) {
+        last = start_programs(job, job->input, is_background);
+    } else if (job->count == 0) {
+        task->command_output = job->output;
+        run_command(job->command, job->rest);
+        task->command_output = NULL;
+        return;
+    } else {
+        struct Stream* reader;
+        struct Stream* writer;
+
+        if (!stream_make_pipe(&reader, &writer)) {
+            print_error(job->command->name, "not enough memory");
+            return;
+        }
+        last = start_programs(job, reader, false);
+        stream_release(reader);
+        if (last != NULL) {
+            tasks_set_foreground(last); // for Ctrl+C
+            task->command_output = writer;
+            run_command(job->command, job->rest);
+            task->command_output = NULL;
+        }
+        stream_release(writer);
+    }
+
+    if (last != NULL && is_background) {
+        program_print_background(last);
+    } else if (last != NULL) {
+        program_wait(last);
+    }
+}
+
+static void run_line(char* text) {
+    char copy[LINE_SIZE]; // looking for words changes the line
     char* name;
-    char* words[2] = { NULL, NULL };
-    int num_words = 0;
+    char* rest = copy;
+    struct CommandLine line;
 
-    memcpy(copy, line, LINE_SIZE);
-    if (!next_word(&line, &name)) {
+    // what is written can have any sign in it
+    memcpy(copy, text, LINE_SIZE);
+    if (command_line_next_word(&rest, &name) && same_name(name, "write")) {
+        run_command(find_command(name), rest);
         return;
     }
 
-    for (size_t i = 0; i < NUM_COMMANDS; i++) {
-        const struct Command* command = &commands[i];
-
-        if (!same_name(command->name, name)) {
-            continue;
-        }
-
-        if (next_word(&line, &words[0])) {
-            num_words++;
-            if (command->run == command_write) {
-                // the text is the whole rest of the line
-                while (*line == ' ') {
-                    line++;
-                }
-                words[1] = line;
-                num_words += *line != '\0';
-            } else if (next_word(&line, &words[1])) {
-                num_words++;
-            }
-        }
-
-        if (num_words < command->min_words) {
-            print_str("Usage: ");
-            print_str(command->name);
-            print_char(' ');
-            print_str(command->usage);
-            print_newline();
-            return;
-        }
-
-        if (command->uses_network && !net_take()) {
-            print_error(command->name, "another window is using the network");
-            return;
-        }
-        command->run(words[0], words[1]);
-        if (command->uses_network) {
-            net_release();
-        }
+    const char* problem = command_line_split(text, &line);
+    if (problem != NULL) {
+        print_error("", problem);
+        return;
+    }
+    if (line.count == 0) {
         return;
     }
 
-    if (!run_program(copy)) {
-        print_error(name, "unknown command or program (type help for a list)");
+    struct Job* job = memory_alloc(sizeof(*job));
+    if (job == NULL) {
+        print_error("", "not enough memory");
+        return;
     }
+    if (prepare(job, &line)) {
+        run_job(job, line.is_background);
+    }
+
+    // programs in the background may still use the files
+    if (job->output != NULL && job->output->problem != FAT_OK) {
+        print_error(line.output, fat_error(job->output->problem));
+    }
+    stream_release(job->input);
+    check(line.output != NULL ? line.output : "", stream_release(job->output));
+    memory_free(job);
 }
 
 static void print_prompt() {

@@ -4,6 +4,7 @@
 #include "memory.h"
 #include "permissions.h"
 #include "shared_files.h"
+#include "streams.h"
 #include "string.h"
 #include "tasks.h"
 
@@ -14,6 +15,7 @@
 struct OpenFile {
     bool is_open;
     bool is_new;
+    struct Stream* pipe; // if it is the end of one, and nothing below matters
     struct Location location;
     struct FatEntry entry; // unless it is new
     struct FatFile file;
@@ -38,6 +40,9 @@ const char* problem_text(int64_t problem) {
         case PROBLEM_IN_USE: return "the file is in use";
         case PROBLEM_NO_MEMORY: return "not enough memory";
         case PROBLEM_NO_DESKTOP: return "this only works on the desktop";
+        case PROBLEM_NO_READER: return "nobody reads the other end of the pipe";
+        case PROBLEM_NO_PROGRAM: return "there is no such program";
+        case PROBLEM_CANT_START: return "the program couldn't start";
         case PROBLEM_WEB: return "couldn't get it from the web";
     }
 
@@ -54,14 +59,20 @@ static struct OpenFile* get_file(uint64_t number, bool is_new) {
     return &files[number];
 }
 
+static int find_number(int lowest) {
+    const struct OpenFile* files = tasks_current()->files;
+
+    while (lowest < MAX_FILES && files[lowest].is_open) {
+        lowest++;
+    }
+    return lowest;
+}
+
 static int64_t open_file(const char* path, bool is_new) {
     struct OpenFile* files = tasks_current()->files;
-    int number = 0;
+    int number = find_number(0);
 
-    while (number < MAX_FILES && files[number].is_open) {
-        number++;
-    }
-    if (number == MAX_FILES) {
+    if (number >= MAX_FILES) {
         return PROBLEM_TOO_MANY_FILES;
     }
 
@@ -105,6 +116,31 @@ int64_t open_files_open(const char* path) {
 
 int64_t open_files_create(const char* path) {
     return open_file(path, true);
+}
+
+int64_t open_files_make_pipe(int32_t* reader, int32_t* writer) {
+    struct OpenFile* files = tasks_current()->files;
+    struct Stream* ends[2];
+    int first = find_number(0);
+    int second = find_number(first + 1);
+
+    if (second >= MAX_FILES) {
+        return PROBLEM_TOO_MANY_FILES;
+    }
+    if (!stream_make_pipe(&ends[0], &ends[1])) {
+        return PROBLEM_NO_MEMORY;
+    }
+    files[first] = (struct OpenFile) { .is_open = true, .pipe = ends[0] };
+    files[second] = (struct OpenFile) { .is_open = true, .is_new = true, .pipe = ends[1] };
+    *reader = first;
+    *writer = second;
+    return 0;
+}
+
+struct Stream* open_files_get_pipe(uint64_t number, bool is_writer) {
+    const struct OpenFile* file = get_file(number, is_writer);
+
+    return file != NULL ? file->pipe : NULL;
 }
 
 int64_t open_files_read(uint64_t number, uint8_t* data, uint64_t size) {
@@ -171,6 +207,10 @@ static int64_t close_file(struct OpenFile* file, bool keep_new) {
     enum FatResult result = FAT_OK;
 
     file->is_open = false;
+    if (file->pipe != NULL) {
+        stream_release(file->pipe);
+        return 0;
+    }
     if (!file->is_new) {
         return 0;
     }
@@ -208,7 +248,7 @@ bool open_files_is_read(const struct Location* location, const struct FatEntry* 
         const struct OpenFile* files = tasks_get(i)->files;
 
         for (int j = 0; files != NULL && j < MAX_FILES; j++) {
-            if (files[j].is_open && !files[j].is_new && files[j].location.drive == location->drive
+            if (files[j].is_open && !files[j].is_new && files[j].pipe == NULL && files[j].location.drive == location->drive
                 && files[j].entry.folder == entry->folder && files[j].entry.last_index == entry->last_index) {
                 return true;
             }

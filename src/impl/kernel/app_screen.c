@@ -3,6 +3,7 @@
 #include "keyboard.h"
 #include "open_files.h"
 #include "print.h"
+#include "program.h"
 #include "canvas.h"
 #include "tasks.h"
 #include "timer.h"
@@ -25,7 +26,7 @@ int64_t app_screen_show(uint64_t address, uint64_t size, int64_t cursor) {
     if (!user_memory_check(address, (size & 0xFFFF) * (size >> 16 & 0xFFFF) * sizeof(uint16_t), false)) {
         return PROBLEM_BAD_ADDRESS;
     }
-    while (task != tasks_foreground()) {
+    while (!program_take_foreground()) {
         if (task->is_stop_wanted) {
             return 0;
         }
@@ -59,7 +60,7 @@ int64_t app_screen_read_key() {
 
     task->wants_all_keys = true;
     while (!task->is_stop_wanted) {
-        if (task != tasks_foreground()) {
+        if (!program_take_foreground()) {
             was_hidden = true; // something else may be on the screen now
         } else if (was_hidden || (task->screen_size != 0 && task->screen_size != get_size())) {
             return KEY_CHANGED;
@@ -90,7 +91,7 @@ int64_t app_screen_show_pixels(uint64_t address, uint64_t place, uint64_t size) 
     if (!user_memory_check(address, (uint64_t) box.columns * FONT_WIDTH * box.rows * FONT_HEIGHT * sizeof(uint32_t), false)) {
         return PROBLEM_BAD_ADDRESS;
     }
-    while (task != tasks_foreground()) {
+    while (!program_take_foreground()) {
         if (task->is_stop_wanted) {
             return 0;
         }

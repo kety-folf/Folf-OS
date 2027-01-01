@@ -28,6 +28,10 @@ void user_memory_init_processor();
 void user_memory_create();
 void user_memory_destroy();
 
+// Make a copy of all memory of the current program. Returns its number, as below, or 0
+// if there isn't enough. Others can run meanwhile.
+uint64_t user_memory_copy();
+
 // Use the memory of another task. Returns a number for the old memory, to
 // switch back to it later. 0 is no memory at all.
 uint64_t user_memory_switch(uint64_t memory);

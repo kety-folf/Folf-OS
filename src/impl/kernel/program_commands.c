@@ -3,6 +3,8 @@
 #include "processors.h"
 #include "program.h"
 
+#include <stddef.h>
+
 // Get a running program from its number, or say what is wrong.
 static struct Task* find_task(const char* number) {
     int value = 0;
@@ -63,6 +65,9 @@ void command_fg(char* number, char* unused) {
     (void) unused;
     struct Task* task = find_task(number);
 
+    while (task != NULL && task->parent != NULL) {
+        task = task->parent; // the command line can only wait for what it started
+    }
     if (task != NULL && task->console != console_current()) {
         print_str("That program is in another window\n");
     } else if (task != NULL) {

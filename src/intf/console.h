@@ -105,6 +105,7 @@ void console_move_main(bool to_memory);
 
 // From now on, everything is printed on the first one.
 void console_start_crash();
+bool console_is_crashing();
 
 // What is on a console now
 struct ConsolePicture {

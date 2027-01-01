@@ -1,14 +1,17 @@
 #include "linux_calls.h"
+#include "streams.h"
 #include "string.h"
 #include "tasks.h"
 #include "timer.h"
 #include "user_memory.h"
 
-// Wait until a file can be read or written. Only the keyboard ever makes a program
-// wait; everything else is always ready.
+// Wait until a file can be read or written. Only the keyboard and pipes ever make a
+// program wait; everything else is always ready.
 
 #define READY_READ 0x041 // POLLIN and POLLRDNORM
 #define READY_WRITE 0x104 // POLLOUT and POLLWRNORM
+#define NO_READER 0x008 // POLLERR
+#define NO_WRITER 0x010 // POLLHUP
 #define NOT_OPEN 0x020 // POLLNVAL
 
 // What to do with a number (FUTEX_ on Linux). The rest of the command are settings.
@@ -40,6 +43,13 @@ static int16_t get_ready(const struct Question* question) {
         return NOT_OPEN;
     }
 
+    if (file->kind == LINUX_PIPE) {
+        bool is_reader = linux_can_read(file);
+        int16_t ready = is_reader ? (stream_waiting(file->stream) > 0 ? READY_READ : 0) : stream_can_write(file->stream) ? READY_WRITE : 0;
+
+        return (question->wanted & ready) | (!stream_is_cut(file->stream) ? 0 : is_reader ? NO_WRITER : NO_READER);
+    }
+
     bool can_read = file->kind != LINUX_TERMINAL || linux_terminal_has_keys();
     return question->wanted & ((can_read ? READY_READ : 0) | READY_WRITE);
 }
@@ -65,7 +75,7 @@ int64_t linux_wait(uint64_t address, uint64_t count, int64_t wait) {
         if (num_ready > 0 || (wait >= 0 && timer_ms() - start >= (uint64_t) wait)) {
             return num_ready;
         }
-        if (tasks_current()->is_stop_wanted) {
+        if (tasks_is_interrupted()) {
             return LINUX_INTERRUPTED;
         }
         timer_rest();
@@ -93,10 +103,10 @@ int64_t linux_wait_number(uint64_t address, int command, uint32_t value, uint64_
 
     if (time_address != 0) {
         bool is_real = command & NUMBER_REAL_CLOCK;
-        int64_t result = linux_sleep(is_real ? 0 : 1, kind == NUMBER_WAIT_UNTIL, time_address);
+        int64_t result = linux_sleep(is_real ? 0 : 1, kind == NUMBER_WAIT_UNTIL, time_address, 0);
         return result == 0 ? LINUX_TIME_IS_UP : result;
     }
-    while (!tasks_current()->is_stop_wanted) {
+    while (!tasks_is_interrupted()) {
         timer_rest();
     }
     return LINUX_INTERRUPTED;

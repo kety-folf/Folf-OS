@@ -1,5 +1,6 @@
 #include "drives.h"
 #include "ata.h"
+#include "disk_cache.h"
 #include "ram_disk.h"
 #include "string.h"
 
@@ -8,7 +9,8 @@
 #define PARTITION_ENTRY_SIZE 16
 
 static struct BlockDevice ram_disk;
-static struct BlockDevice disks[ATA_MAX_DISKS];
+static struct BlockDevice real_disks[ATA_MAX_DISKS];
+static struct BlockDevice disks[ATA_MAX_DISKS]; // the same, but faster
 static int num_disks = 0;
 
 static struct Drive drives[MAX_DRIVES];
@@ -68,8 +70,11 @@ void drives_init() {
     fat_format(&ram_disk, 0, ram_disk.num_sectors);
     add_drive(&ram_disk, 0, ram_disk.num_sectors);
 
-    num_disks = ata_find_disks(disks);
+    num_disks = ata_find_disks(real_disks);
     for (int i = 0; i < num_disks; i++) {
+        if (!disk_cache_init(&disks[i], &real_disks[i])) {
+            disks[i] = real_disks[i];
+        }
         find_partitions(&disks[i]);
     }
 }

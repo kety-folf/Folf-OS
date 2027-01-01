@@ -51,14 +51,30 @@ must fit together. The C library and the loader of Debian 13 are 2.2 MB.
 Programs look for libraries in several folders. All of these are `/lib` here:
 `/lib64`, `/usr/lib64`, `/lib/x86_64-linux-gnu` and `/usr/lib/x86_64-linux-gnu`.
 
-Every program gets its own copy in memory, which is read from the disk again each
-time it starts.
+Every program gets its own copy in memory. Folf-OS remembers what it read from the
+disk, so only the first start takes long.
+
+## Shells and scripts
+
+Shells from Linux work, for example `dash`, the `/bin/sh` of Debian. Copy it to
+`/programs` as `sh`, and its libraries to `/lib`:
+
+```
+sh
+for i in 1 2 3; do echo $i; done | sort -r
+```
+
+Also copy the small programs that scripts use, such as `cat` and `mkdir`: each one is
+a file of its own. `/bin`, `/usr/bin` and `/usr/local/bin` all mean `/programs`, so
+scripts that start with `#!/bin/sh` or `#!/usr/bin/env` run if you type their name.
+Programs of Folf-OS and of Linux can start each other and use the same pipes.
 
 ## Programs that were tried
 
 | Program | Result |
 |---|---|
 | `cat`, `date`, `grep`, `head`, `ls`, `mawk`, `sed`, `seq`, `sort` and `wc` from Debian 13 | Work, as they come with Debian |
+| The shells `dash` and `bash` 5 from Debian 13 | Work, with pipes, functions, `trap`, background programs and Ctrl+C. A test script gives the same results as on Linux. Only `dash` was also tried by typing commands. |
 | Perl 5.40 from Debian 13 | Works with a small script. Its modules weren't tried. |
 | C++ with the standard library | Works: text, files, collections and exceptions, also between libraries |
 | Lua 5.4.9 | Works, with files and when you type commands. The same test gives the same results as on Linux. |
@@ -86,6 +102,8 @@ rustc -O --target x86_64-unknown-linux-musl hello.rs
 | Files | Everything usual, also changing a part, adding to the end, renaming and folders |
 | Memory | `malloc`, `mmap` and `mprotect` |
 | Libraries | Shared libraries, also when a program loads one later with `dlopen` |
+| Programs | Starting others (`fork`, `exec`, `wait`), pipes, groups of programs |
+| Signals | Sending them, and functions that are called when one comes |
 | Time | The date and time, and waiting |
 | Devices | `/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom` and `/dev/tty` |
 
@@ -95,8 +113,11 @@ windows work as usual. Ctrl+D ends what you type, as on Linux.
 ## What doesn't work yet
 
 - Programs with a fixed address, such as Python from Debian
-- Starting other programs, and threads
-- Signals that call a function of the program. It can only ignore them.
+- Threads
+- `select` and `alarm`. `poll` works.
+- Its own stack for signals. They use the normal one.
+- Pausing: Ctrl+Z moves a program to the background, where it goes on. So `bg` of a
+  Linux shell has nothing to do.
 - The network, and anything with its own windows
 - Dates of files: they are all 1 January 1980.
 - Letters that aren't in English: they are shown as `?`.
@@ -114,6 +135,9 @@ Other differences:
 - `chmod` is accepted but changes nothing, because files have no permissions of
   their own.
 - There is no `/proc`.
+- `fork` copies all memory of the program, so it is slow for a program that uses a
+  lot. A program can only start others while more than 8 places are free (see
+  [multitasking.md](multitasking.md)).
 - A file can be open only 32 times in one program, and the stack is 1 MB.
 - Moving a folder into another one isn't possible, but renaming is. `mv` programs
   copy it instead.
@@ -152,9 +176,12 @@ updated when the last one closes it, or with `fsync`.
 | `kernel/linux_memory.c` | Memory |
 | `kernel/linux_terminal.c` | The screen and keyboard |
 | `kernel/linux_wait.c` | Waiting until something can be read |
-| `kernel/linux_info.c` | Time, signals and other information |
+| `kernel/linux_start.c` | `fork`, `exec` and waiting for other programs |
+| `kernel/linux_signals.c` | Signals |
+| `kernel/linux_info.c` | Time and other information |
+| `kernel/streams.c` | Pipes |
 | `kernel/shared_files.c` | Files that change in place |
 | `X86_64/clock.c`, `kernel/date.c` | The date and time |
 
-`make test` does the same random things with files on Folf-OS and on the real Linux,
+`make test` does the same random things with files and pipes on Folf-OS and on the real Linux,
 and compares every answer.

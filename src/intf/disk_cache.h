@@ -1,0 +1,12 @@
+#pragma once
+
+#include "block.h"
+
+// Keeps what was read from disks in memory, because programs and their libraries are
+// read again and again. Everything that is written still goes to the disk at once.
+
+#define DISK_CACHE_DISKS 4
+
+// Make a disk that is the same as the real one, but remembers. Every use must go through
+// it from then on. False if that isn't possible; then use the real one.
+bool disk_cache_init(struct BlockDevice* cached, struct BlockDevice* real);

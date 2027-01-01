@@ -3,6 +3,7 @@
 #include "gdt.h"
 #include "interrupts.h"
 #include "layout.h"
+#include "linux_calls.h"
 #include "paging.h"
 #include "print.h"
 #include "processors.h"
@@ -172,7 +173,7 @@ void tasks_run_idle() {
     idle();
 }
 
-void tasks_tick(bool was_in_program) {
+void tasks_tick(struct CpuState* state) {
     struct Processor* processor = this_processor();
 
     if (processor->current == NULL) {
@@ -182,7 +183,7 @@ void tasks_tick(bool was_in_program) {
         processor->ticks_left--;
     }
     bool is_urgent_waiting = urgent != NULL && can_run(urgent);
-    if (!was_in_program || (processor->ticks_left > 0 && !processor->current->is_stop_wanted && !is_urgent_waiting)) {
+    if (!is_from_program(state->cs) || (processor->ticks_left > 0 && !tasks_is_interrupted() && !is_urgent_waiting)) {
         return; // never interrupt the kernel
     }
 
@@ -192,6 +193,9 @@ void tasks_tick(bool was_in_program) {
     }
     if (processor->current->is_stop_wanted) {
         program_stop();
+    }
+    if (processor->current->linux_program != NULL) {
+        linux_run_signals(state, -1);
     }
     tasks_yield();
     kernel_unlock();
@@ -235,11 +239,22 @@ void tasks_init() {
     processors[0].current = &tasks[0];
 }
 
+// Does a program still belong to a group or job that is named after this number?
+static bool is_number_used(int number) {
+    for (int i = 1; i < MAX_TASKS; i++) {
+        if (tasks[i].state != TASK_FREE && (tasks[i].group == number || tasks[i].job == number)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 struct Task* tasks_new() {
     for (int i = 1; i < MAX_TASKS; i++) {
         struct Task* task = &tasks[i];
 
-        if (task->state == TASK_FREE) {
+        if (task->state == TASK_FREE && !is_number_used(i)) {
             uint64_t bottom = task->stack_bottom;
             uint64_t top = task->stack_top;
 
@@ -267,12 +282,42 @@ void tasks_start(struct Task* task, void (*run)()) {
     task->console = console_current();
     task->color = PRINT_COLOR_WHITE | PRINT_COLOR_BLACK << 4;
     task->state = TASK_READY;
+
+    // Ctrl+C may have come just before this one was there (see tasks_interrupt_group).
+    // It is meant for the whole group, so this one must get it too. Linux programs block
+    // it while they make a copy, so it may still be waiting.
+    if (task->parent != NULL) {
+        task->signals_waiting = task->parent->signals_waiting & SIGNAL_BIT(SIGNAL_INTERRUPT);
+        if (task->parent->is_stop_wanted) {
+            task->is_stop_wanted = true;
+        }
+    }
+}
+
+static bool is_running_here(const struct Task* task) {
+    return task->console == console_current() && task->state != TASK_FREE && task->state != TASK_ENDED;
+}
+
+// Who gets the keys after a task has ended: the rest of its group, then the program
+// that started it, then the command line.
+static struct Task* find_next_foreground(const struct Task* ending) {
+    for (int i = 1; i < MAX_TASKS; i++) {
+        if (&tasks[i] != ending && is_running_here(&tasks[i]) && tasks_is_same_group(&tasks[i], ending)) {
+            return &tasks[i];
+        }
+    }
+    for (struct Task* parent = ending->parent; parent != NULL; parent = parent->parent) {
+        if (is_running_here(parent)) {
+            return parent;
+        }
+    }
+    return console_current()->owner;
 }
 
 void tasks_end() {
     interrupts_disable();
     if (tasks_foreground() == tasks_current()) {
-        tasks_set_foreground(console_current()->owner);
+        tasks_set_foreground(find_next_foreground(tasks_current()));
     }
     tasks_current()->state = TASK_ENDED;
     run_next(); // nothing ever switches back
@@ -289,6 +334,69 @@ void tasks_set_foreground(struct Task* task) {
 
 struct Task* tasks_foreground() {
     return console_current()->foreground;
+}
+
+bool tasks_is_same_group(const struct Task* a, const struct Task* b) {
+    return a == b || (a->group != 0 && a->group == b->group && a->console == b->console);
+}
+
+bool tasks_is_foreground() {
+    return tasks_is_same_group(tasks_current(), tasks_foreground());
+}
+
+bool tasks_is_interrupted() {
+    const struct Task* task = tasks_current();
+
+    return task->is_stop_wanted || (task->signals_waiting & ~task->signals_blocked) != 0;
+}
+
+const struct Task* tasks_first(const struct Task* task) {
+    while (task->parent != NULL) {
+        task = task->parent;
+    }
+    return task;
+}
+
+int tasks_count_free() {
+    int count = 0;
+
+    for (int i = 1; i < MAX_TASKS; i++) {
+        count += tasks[i].state == TASK_FREE;
+    }
+    return count;
+}
+
+void tasks_interrupt(struct Task* task, int signal) {
+    uint64_t bit = SIGNAL_BIT(signal);
+
+    if (signal != SIGNAL_KILL) {
+        if (task->signals_ignored & bit) {
+            return;
+        }
+        if ((task->signals_caught | task->signals_blocked) & bit) {
+            __atomic_or_fetch(&task->signals_waiting, bit, __ATOMIC_SEQ_CST);
+            return;
+        }
+        if (HARMLESS_SIGNALS & bit) {
+            return;
+        }
+    }
+    if (!task->is_stop_wanted) {
+        task->signal = signal;
+    }
+    task->is_stop_wanted = true;
+}
+
+void tasks_interrupt_group(const struct Task* task, int signal) {
+    // Another processor may be starting a program right now. If the first round misses
+    // the new one, and it misses the stop, the second round finds it.
+    for (int i = 0; i < 2 * MAX_TASKS; i++) {
+        struct Task* other = &tasks[i % MAX_TASKS];
+
+        if (i % MAX_TASKS != 0 && other->state != TASK_FREE && other->state != TASK_ENDED && tasks_is_same_group(other, task)) {
+            tasks_interrupt(other, signal);
+        }
+    }
 }
 
 void tasks_set_urgent(struct Task* task) {

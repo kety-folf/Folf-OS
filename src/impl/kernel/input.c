@@ -2,6 +2,7 @@
 #include "console.h"
 #include "keyboard.h"
 #include "print.h"
+#include "tasks.h"
 #include "timer.h"
 
 #include <stdbool.h>
@@ -75,6 +76,37 @@ static void read_line(char* line, size_t size, bool is_hidden) {
             line[length++] = character;
         }
         input->length = length;
+    }
+}
+
+size_t input_read_text(char* text, size_t size, bool is_shown) {
+    size_t length = 0;
+
+    while (true) {
+        char character = keyboard_read_char();
+
+        if (tasks_is_interrupted()) {
+            return 0;
+        }
+        if (character == KEY_END_OF_INPUT) {
+            return length;
+        }
+        if (character == '\b') {
+            if (length > 0) {
+                length--;
+                if (is_shown) {
+                    print_backspace();
+                }
+            }
+        } else if ((character >= ' ' && length < size - 1) || character == '\n') {
+            text[length++] = character;
+            if (is_shown) {
+                print_char(character);
+            }
+            if (character == '\n') {
+                return length;
+            }
+        }
     }
 }
 
