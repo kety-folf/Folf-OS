@@ -2,6 +2,7 @@
 #include "interrupts.h"
 #include "port.h"
 #include "cpu_state.h"
+#include "speaker.h"
 #include "tasks.h"
 
 #define TIMER_IRQ 0
@@ -15,6 +16,7 @@ static volatile uint64_t ticks = 0; // only the first processor gets this interr
 __attribute__((interrupt))
 static void timer_irq(struct InterruptFrame* frame) {
     ticks++;
+    speaker_tick();
     interrupts_end_irq(TIMER_IRQ);
     tasks_tick(is_from_program(frame->cs));
 }

@@ -11,6 +11,25 @@ void keyboard_init();
 // until old data has been read.
 void keyboard_forget();
 
+// ---- For games ----
+// Keys are numbered like their character without shift, and these:
+#define KEY_UP 128
+#define KEY_DOWN 129
+#define KEY_LEFT 130
+#define KEY_RIGHT 131
+#define KEY_SHIFT 132
+#define KEY_CTRL 133
+
+// The next key that was pressed, or 0. Forgets typed characters, since those
+// are the same keys.
+int keyboard_next_key();
+bool keyboard_is_down(int key);
+
+// Throw away everything that was typed but not read yet.
+void keyboard_forget_typed();
+
+// ---- For typing ----
+
 // Set a function to call again and again while the shell waits for a key.
 void keyboard_set_idle(void (*idle)());
 

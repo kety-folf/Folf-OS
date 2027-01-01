@@ -30,6 +30,12 @@ static volatile char key_buffer[BUFFER_SIZE];
 static volatile size_t read_index = 0;
 static volatile size_t write_index = 0;
 
+// The same keys for games, without repeating when held
+static volatile uint8_t pressed_keys[BUFFER_SIZE];
+static volatile size_t pressed_read = 0;
+static volatile size_t pressed_write = 0;
+static volatile bool is_down[256];
+
 static void (*idle_function)() = NULL;
 
 static bool left_shift = false;
@@ -51,6 +57,38 @@ static void add_to_buffer(char character) {
     }
 }
 
+static int get_game_key(uint8_t key, bool was_extended) {
+    if (was_extended) {
+        switch (key) {
+            case 0x48: return KEY_UP;
+            case 0x50: return KEY_DOWN;
+            case 0x4B: return KEY_LEFT;
+            case 0x4D: return KEY_RIGHT;
+            case KEY_CONTROL: return KEY_CTRL;
+            case KEY_ENTER: return '\n';
+            case KEY_SLASH: return '/';
+            default: return 0;
+        }
+    }
+
+    switch (key) {
+        case KEY_CONTROL: return KEY_CTRL;
+        case KEY_LEFT_SHIFT:
+        case KEY_RIGHT_SHIFT: return KEY_SHIFT;
+        default: return keyboard_map[key];
+    }
+}
+
+static void handle_game_key(int key, bool pressed) {
+    size_t next = (pressed_write + 1) % BUFFER_SIZE;
+
+    if (key != 0 && pressed && !is_down[key] && next != pressed_read) {
+        pressed_keys[pressed_write] = key;
+        pressed_write = next;
+    }
+    is_down[key] = pressed && key != 0;
+}
+
 static void handle_scancode(uint8_t scancode) {
     if (scancode == KEY_EXTENDED) {
         extended = true;
@@ -62,6 +100,8 @@ static void handle_scancode(uint8_t scancode) {
 
     bool pressed = !(scancode & KEY_RELEASED);
     uint8_t key = scancode & ~KEY_RELEASED;
+
+    handle_game_key(get_game_key(key, was_extended), pressed);
 
     if (key == KEY_CONTROL) {
         if (was_extended) {
@@ -160,6 +200,26 @@ bool keyboard_take_stop_key() {
         read_index = write_index;
     }
     return was_pressed;
+}
+
+int keyboard_next_key() {
+    read_index = write_index;
+    if (pressed_read == pressed_write) {
+        return 0;
+    }
+
+    int key = pressed_keys[pressed_read];
+    pressed_read = (pressed_read + 1) % BUFFER_SIZE;
+    return key;
+}
+
+bool keyboard_is_down(int key) {
+    return is_down[key];
+}
+
+void keyboard_forget_typed() {
+    read_index = write_index;
+    pressed_read = pressed_write;
 }
 
 void keyboard_set_idle(void (*idle)()) {

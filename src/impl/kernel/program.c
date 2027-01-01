@@ -1,6 +1,7 @@
 #include "program.h"
 #include "boot_info.h"
 #include "elf.h"
+#include "game.h"
 #include "interrupts.h"
 #include "memory.h"
 #include "open_files.h"
@@ -272,11 +273,13 @@ void program_wait(struct Task* task) {
     task->is_background = false;
     keyboard_take_background_key(); // forget earlier ones
     tasks_set_foreground(task);
+    game_switch();
 
     while (task->state != TASK_ENDED) {
         if (keyboard_take_background_key()) {
             task->is_background = true;
             tasks_set_foreground(tasks_current());
+            game_switch();
             print_start_line();
             program_print_background(task);
             return;
@@ -339,6 +342,7 @@ static void end(enum Ending ending) {
     tasks_current()->ending = ending;
     // a program that ended by itself gets to keep what it was writing
     open_files_end(ending == ENDED);
+    game_end();
     user_memory_destroy();
     tasks_end();
 }

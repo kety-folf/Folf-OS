@@ -28,7 +28,8 @@ int main(int argc, char** argv) {
 
 [folf.h](../programs/lib/folf.h) lists everything a program can use: the screen,
 the keyboard, files, time and memory. The usual C library (`stdio.h` and so on)
-isn't available.
+isn't available. For games there is also
+[game.h](../programs/lib/game.h), see [games.md](games.md).
 
 | Example | Shows |
 |---|---|

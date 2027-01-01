@@ -1,4 +1,5 @@
 #include "cpu_state.h"
+#include "game.h"
 #include "input.h"
 #include "keyboard.h"
 #include "open_files.h"
@@ -10,7 +11,7 @@
 #include "user_memory.h"
 
 // What programs can ask the kernel to do. These numbers must match
-// programs/lib/folf.c, and must never change once programs use them.
+// programs/lib/folf.c and game.c, and must never change once programs use them.
 enum SystemCall {
     CALL_EXIT = 0,
     CALL_PRINT = 1,
@@ -27,6 +28,11 @@ enum SystemCall {
     CALL_COLOR = 12,
     CALL_CLEAR = 13,
     CALL_PRINT_PROBLEM = 14,
+    CALL_SHOW = 15,
+    CALL_SET_CHARACTERS = 16,
+    CALL_NEXT_KEY = 17,
+    CALL_IS_KEY_DOWN = 18,
+    CALL_BEEP = 19,
 };
 
 // Let others run after this much work
@@ -156,6 +162,16 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
         case CALL_PRINT_PROBLEM:
             print_str(problem_text(a));
             return 0;
+        case CALL_SHOW:
+            return game_show(a);
+        case CALL_SET_CHARACTERS:
+            return game_set_characters(a, b, c);
+        case CALL_NEXT_KEY:
+            return game_next_key();
+        case CALL_IS_KEY_DOWN:
+            return game_is_key_down(a);
+        case CALL_BEEP:
+            return game_beep(a, b);
         default:
             return PROBLEM_BAD_CALL;
     }

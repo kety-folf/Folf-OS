@@ -1,0 +1,166 @@
+#include "vga.h"
+#include "port.h"
+
+#include <stdbool.h>
+
+#define MISC_READ 0x3CC
+#define MISC_WRITE 0x3C2
+#define MISC_CLOCK (3 << 2)
+#define ATTRIBUTE 0x3C0 // the number and then the value, both to this port
+#define ATTRIBUTE_READ 0x3C1
+#define ATTRIBUTE_RESET 0x3DA // reading this makes the next write a number
+#define ATTRIBUTE_SCREEN_ON 0x20
+#define SEQUENCER 0x3C4
+#define GRAPHICS 0x3CE
+#define CRT 0x3D4
+
+// Sequencer
+#define SEQ_RESET 0
+#define SEQ_CLOCK 1
+#define SEQ_PLANES 2
+#define SEQ_FONT 3
+#define SEQ_MEMORY 4
+// Attributes
+#define ATTRIBUTE_MODE 0x10
+#define ATTRIBUTE_SHIFT 0x13
+#define MODE_BLINK (1 << 3)
+
+// Text pages are 4 KB. The normal screen is page 0; games switch between these,
+// so that nobody sees a half finished picture.
+#define TEXT_MEMORY 0xB8000ull
+#define PAGE_SIZE 0x1000
+#define FIRST_GAME_PAGE 1
+
+// Fonts are in plane 2, which is only visible here while it is being changed.
+// Each character has room for 32 rows.
+#define FONT_MEMORY 0xA0000ull
+#define GAME_FONT 0x4000 // the second of 8 fonts
+#define SELECT_GAME_FONT 5
+#define FONT_ROWS 32
+
+static bool is_started = false;
+static int page;
+
+// The normal settings
+static uint8_t old_misc;
+static uint8_t old_clock;
+static uint8_t old_mode;
+static uint8_t old_shift;
+
+static void write_register(uint16_t port, uint8_t number, uint8_t value) {
+    port_write(port, number);
+    port_write(port + 1, value);
+}
+
+static uint8_t read_register(uint16_t port, uint8_t number) {
+    port_write(port, number);
+    return port_read(port + 1);
+}
+
+static void write_attribute(uint8_t number, uint8_t value) {
+    port_read(ATTRIBUTE_RESET);
+    port_write(ATTRIBUTE, number | ATTRIBUTE_SCREEN_ON);
+    port_write(ATTRIBUTE, value);
+}
+
+static uint8_t read_attribute(uint8_t number) {
+    port_read(ATTRIBUTE_RESET);
+    port_write(ATTRIBUTE, number | ATTRIBUTE_SCREEN_ON);
+    uint8_t value = port_read(ATTRIBUTE_READ);
+    port_read(ATTRIBUTE_RESET);
+    return value;
+}
+
+static void set_width(uint8_t misc, uint8_t clock) {
+    write_register(SEQUENCER, SEQ_RESET, 1); // stop while the clock changes
+    port_write(MISC_WRITE, misc);
+    write_register(SEQUENCER, SEQ_CLOCK, clock);
+    write_register(SEQUENCER, SEQ_RESET, 3);
+}
+
+static void set_page(int number) {
+    // the lower half of the address is always 0
+    write_register(CRT, 0x0D, 0);
+    write_register(CRT, 0x0C, number * (PAGE_SIZE / 2) >> 8);
+}
+
+static void open_fonts() {
+    write_register(SEQUENCER, SEQ_PLANES, 1 << 2);
+    write_register(SEQUENCER, SEQ_MEMORY, 6); // one byte after the other
+    write_register(GRAPHICS, 4, 2); // read plane 2
+    write_register(GRAPHICS, 5, 0);
+    write_register(GRAPHICS, 6, 4); // at FONT_MEMORY
+}
+
+static void close_fonts() {
+    write_register(SEQUENCER, SEQ_PLANES, 3);
+    write_register(SEQUENCER, SEQ_MEMORY, 2); // characters and colors take turns
+    write_register(GRAPHICS, 4, 0);
+    write_register(GRAPHICS, 5, 0x10);
+    write_register(GRAPHICS, 6, 0xE); // at TEXT_MEMORY
+}
+
+void vga_start_game() {
+    volatile uint8_t* fonts = (volatile uint8_t*) FONT_MEMORY;
+
+    if (!is_started) {
+        old_misc = port_read(MISC_READ);
+        old_clock = read_register(SEQUENCER, SEQ_CLOCK);
+        old_mode = read_attribute(ATTRIBUTE_MODE);
+        old_shift = read_attribute(ATTRIBUTE_SHIFT);
+        is_started = true;
+    }
+
+    // start with the normal characters
+    open_fonts();
+    for (int i = 0; i < 256 * FONT_ROWS; i++) {
+        fonts[GAME_FONT + i] = fonts[i];
+    }
+    close_fonts();
+
+    page = FIRST_GAME_PAGE;
+    volatile uint16_t* cells = (volatile uint16_t*) (TEXT_MEMORY + page * PAGE_SIZE);
+    for (int i = 0; i < VGA_WIDTH * VGA_HEIGHT; i++) {
+        cells[i] = ' ';
+    }
+    set_page(page);
+
+    set_width(old_misc & ~MISC_CLOCK, old_clock | 1); // 8 pixels instead of 9
+    write_register(SEQUENCER, SEQ_FONT, SELECT_GAME_FONT);
+    write_attribute(ATTRIBUTE_MODE, old_mode & ~MODE_BLINK);
+    write_attribute(ATTRIBUTE_SHIFT, 0);
+}
+
+void vga_end_game() {
+    if (!is_started) {
+        return;
+    }
+
+    close_fonts(); // in case of a crash while they were open
+    set_page(0);
+    write_register(SEQUENCER, SEQ_FONT, 0);
+    write_attribute(ATTRIBUTE_MODE, old_mode);
+    write_attribute(ATTRIBUTE_SHIFT, old_shift);
+    set_width(old_misc, old_clock);
+    is_started = false;
+}
+
+void vga_show(const uint16_t cells[VGA_WIDTH * VGA_HEIGHT]) {
+    page = page == FIRST_GAME_PAGE ? FIRST_GAME_PAGE + 1 : FIRST_GAME_PAGE;
+    volatile uint16_t* memory = (volatile uint16_t*) (TEXT_MEMORY + page * PAGE_SIZE);
+
+    for (int i = 0; i < VGA_WIDTH * VGA_HEIGHT; i++) {
+        memory[i] = cells[i];
+    }
+    set_page(page);
+}
+
+void vga_set_character(uint8_t character, const uint8_t rows[VGA_CHARACTER_SIZE]) {
+    volatile uint8_t* font = (volatile uint8_t*) (FONT_MEMORY + GAME_FONT + character * FONT_ROWS);
+
+    open_fonts();
+    for (int i = 0; i < VGA_CHARACTER_SIZE; i++) {
+        font[i] = rows[i];
+    }
+    close_fonts();
+}

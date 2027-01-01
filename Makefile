@@ -1,6 +1,7 @@
 # Use the cross-compiler if there is one, otherwise a normal Linux GCC
 CC := $(shell command -v x86_64-elf-gcc || echo gcc -fno-pie -fno-stack-protector)
 LD := $(shell command -v x86_64-elf-ld || echo ld)
+AR := $(shell command -v x86_64-elf-ar || echo ar)
 GRUB := /usr/lib/grub/i386-pc
 ISO := src/targets/x86_64/iso
 
@@ -34,17 +35,22 @@ PROGRAM_FLAGS := -I programs/lib -ffreestanding -fpie -fno-stack-protector -Os -
 # Those in programs/packages are only for packages (see docs/packages.md)
 package_files := $(patsubst programs/packages/%.c, build/programs/%, $(wildcard programs/packages/*.c))
 
+program_library := $(wildcard programs/lib/*)
+
+# The game library is an archive, so that only games contain it
 define build_program
 	mkdir -p build/programs && \
 	$(CC) -c $(PROGRAM_FLAGS) programs/lib/folf.c -o $@.lib.o && \
+	$(CC) -c $(PROGRAM_FLAGS) programs/lib/game.c -o $@.game.o && \
+	rm -f $@.game.a && $(AR) rcs $@.game.a $@.game.o && \
 	$(CC) -c $(PROGRAM_FLAGS) $< -o $@.o && \
-	$(LD) -s -z max-page-size=4096 -z noexecstack -T programs/lib/program.ld -o $@ $@.o $@.lib.o
+	$(LD) -s -z max-page-size=4096 -z noexecstack -T programs/lib/program.ld -o $@ $@.o $@.lib.o $@.game.a
 endef
 
-build/programs/%: programs/%.c programs/lib/folf.c programs/lib/folf.h programs/lib/program.ld
+build/programs/%: programs/%.c $(program_library)
 	$(build_program)
 
-build/programs/%: programs/packages/%.c programs/lib/folf.c programs/lib/folf.h programs/lib/program.ld
+build/programs/%: programs/packages/%.c $(program_library)
 	$(build_program)
 
 .PHONY: build-x86_64

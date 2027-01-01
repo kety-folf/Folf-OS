@@ -10,6 +10,8 @@
 #include "processors.h"
 #include "tasks.h"
 #include "program.h"
+#include "speaker.h"
+#include "vga.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -116,6 +118,8 @@ static void start_screen(const char* reason) {
     }
     processors_stop_others();
 
+    speaker_stop();
+    vga_end_game();
     print_set_color(PRINT_COLOR_WHITE, PRINT_COLOR_RED);
     print_clear();
     print_str("Folf-OS crashed\n\n");

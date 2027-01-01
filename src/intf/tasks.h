@@ -19,6 +19,7 @@
 #define TASK_NAME_SIZE 24
 
 struct OpenFile; // see open_files.c
+struct Game; // see game.c
 
 enum TaskState {
     TASK_FREE,
@@ -54,6 +55,7 @@ struct Task {
     uint64_t argv;
     uint64_t heap_end;
     struct OpenFile* files;
+    struct Game* game; // NULL if it isn't one
 };
 
 // Call after paging_protect_kernel().

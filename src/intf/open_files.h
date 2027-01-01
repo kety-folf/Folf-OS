@@ -13,6 +13,7 @@
 #define PROBLEM_BAD_CALL -53
 #define PROBLEM_BAD_PATH -54
 #define PROBLEM_IN_USE -55
+#define PROBLEM_NO_MEMORY -56
 
 const char* problem_text(int64_t problem);
 
