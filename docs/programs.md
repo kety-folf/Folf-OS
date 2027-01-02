@@ -49,6 +49,9 @@ are for Folf-OS 2.0 or newer, and the [file explorer](files.md) shows how. So is
 [computer.h](../programs/lib/computer.h), about the computer and what runs on it.
 [words.h](../programs/lib/words.h) writes sizes and times for people.
 
+For Folf-OS 3.0 or newer, [services.h](../programs/lib/services.h) is for programs that always run, see
+[services.md](services.md).
+
 For Folf-OS 2.7 or newer, [disks.h](../programs/lib/disks.h) changes partitions and formats them
 (see [disks.md](disks.md)). [dialog.h](../programs/lib/dialog.h) asks questions in a window of paint.h.
 For Folf-OS 2.8 or newer, [clipboard.h](../programs/lib/clipboard.h) has copy and paste, dragged files,

@@ -11,6 +11,7 @@
 #include "timer.h"
 #include "user_memory.h"
 #include "version.h"
+#include "terminals.h"
 
 // What is in the files of /proc. The layout of each one is from "man proc". Values that
 // Folf-OS doesn't have are 0, or left out.
@@ -242,7 +243,7 @@ static const char* get_name(const struct Task* task) {
 }
 
 static char get_state(const struct Task* task) {
-    return task->state == TASK_ENDED ? 'Z' : is_working(task) ? 'R' : 'S';
+    return task->state == TASK_ENDED ? 'Z' : task->is_paused ? 'T' : is_working(task) ? 'R' : 'S';
 }
 
 static int get_parent(const struct Task* task) {
@@ -291,6 +292,9 @@ static void write_parts(struct Text* text, const struct Task* task) {
 
 static void write_program_times(struct Text* text, const struct Task* task) {
     const struct Task* foreground = task->console != NULL ? task->console->foreground : NULL;
+    const struct LinuxProgram* program = task->linux_program;
+    bool has_window = program == NULL || program->session == 0;
+    const struct Terminal* terminal = program != NULL ? program->terminal : NULL;
     uint64_t pages = get_size(task);
 
     text_add_number(text, tasks_number(task));
@@ -300,9 +304,9 @@ static void write_program_times(struct Text* text, const struct Task* task) {
     text_add_data(text, (const char[]) { get_state(task) }, 1);
     add_space(text, get_parent(task));
     add_space(text, task->group);
-    add_space(text, tasks_number(tasks_first(task)));
-    add_space(text, LINUX_TERMINAL_NUMBER + console_number(task->console));
-    add_space(text, foreground != NULL ? foreground->group : 0);
+    add_space(text, program != NULL && program->session != 0 ? program->session : tasks_number(tasks_first(task)));
+    add_space(text, terminal != NULL ? LINUX_TERMINAL_NUMBER + terminal_number(terminal) : has_window ? LINUX_TERMINAL_NUMBER + console_number(task->console) : 0);
+    add_space(text, terminal != NULL ? terminal_group(terminal) : has_window && foreground != NULL ? foreground->group : 0);
     text_add(text, " 0 0 0 0 0"); // flags, and pages that had to be loaded
     add_space(text, to_ticks(task->work));
     text_add(text, " 0 0 0 20 0"); // the kernel and children; then the priority

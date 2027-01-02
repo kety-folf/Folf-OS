@@ -25,6 +25,7 @@
 struct LinuxWatch;
 struct LinuxEvent;
 struct LinuxChanges;
+struct Terminal;
 
 enum LinuxFileKind {
     LINUX_NOTHING,
@@ -61,6 +62,7 @@ struct LinuxFile {
     struct LinuxWatch* watch;
     struct LinuxEvent* event;
     struct LinuxChanges* changes;
+    struct LinuxInput* input; // the window, if this is one
 };
 
 // Settings of the terminal, as Linux programs know them
@@ -73,9 +75,11 @@ struct LinuxTerminal {
     uint8_t characters[19];
 };
 
-// What programs that were started by each other share
+// A window that is used as a terminal. Programs that were started by each other share it.
 struct LinuxInput {
-    int users;
+    int users; // also open files
+    struct Console* console; // the window
+    uint32_t console_id; // another window can have the same place later
     struct LinuxTerminal terminal;
     char typed[LINUX_LINE_SIZE]; // a line that wasn't read completely yet
     uint32_t typed_start;
@@ -95,6 +99,8 @@ struct LinuxProgram {
     struct LinuxFile* numbers[LINUX_FILES]; // NULL if not open
     bool close_on_start[LINUX_FILES]; // when it becomes another program
     struct LinuxInput* input;
+    int session; // the number of its first program, or 0 for that of the window
+    struct Terminal* terminal; // if it has another one than the window (see terminals.h)
 
     struct Location file; // the program itself
     char* arguments; // each with a 0 after it
@@ -109,13 +115,19 @@ struct LinuxProgram {
 
 // What each thread has for itself
 struct LinuxThread {
+    struct LinuxInput* input; // the window that this call is using
     bool has_old_blocked; // see linux_wait_signal
     uint64_t old_blocked;
     struct CpuState* state; // its registers, during a call
     struct CpuState start_state; // for a new thread, or a copy of a program
 
+    uint64_t signal_stack; // see linux_set_signal_stack
+    uint64_t signal_stack_size; // or 0
+    uint32_t signal_stack_flags;
+
     uint64_t number_address; // becomes 0 when the thread ends, for those that wait for it
     uint64_t waits_for; // the address of a number, or 0 (see linux_threads.c)
+    const struct Task* waits_in; // the program of that address, or NULL for a real one
     uint32_t wait_bits;
     uint64_t wait_turn;
 

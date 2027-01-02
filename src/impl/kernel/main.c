@@ -24,6 +24,7 @@
 #include "processors.h"
 #include "program.h"
 #include "screen_size.h"
+#include "services.h"
 #include "shell.h"
 #include "startup_check.h"
 #include "startup_drive.h"
@@ -77,6 +78,7 @@ static void run_installed() {
     screen_size_start(&startup->volume);
     network_setup_start(&startup->volume);
     system_update_started(startup);
+    services_begin(drive);
     while (1) {
         login_run(drive);
         system_update_works();

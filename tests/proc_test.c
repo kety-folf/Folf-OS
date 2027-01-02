@@ -31,7 +31,8 @@ size_t strcspn(const char* text, const char* letters);
 // ---- What the rest of the kernel does ----
 
 static struct Task tasks[MAX_TASKS];
-static struct LinuxProgram program;
+static struct LinuxInput window = { .users = 1};
+static struct LinuxProgram program = { .input = &window };
 static struct Drive drive = { .name = "hd0" };
 static struct LinuxFile open_files[3];
 static int allocations = 0;
@@ -108,7 +109,7 @@ static void make_programs() {
     program.file = (struct Location) { &drive, "/programs/abc" };
     program.arguments = "abc\0one two";
     program.arguments_size = 12;
-    open_files[0] = (struct LinuxFile) { .kind = LINUX_TERMINAL };
+    open_files[0] = (struct LinuxFile) { .kind = LINUX_TERMINAL, .input = &window };
     open_files[1] = (struct LinuxFile) { .kind = LINUX_FILE, .folder = { &drive, "/home/x.txt" } };
     open_files[2] = (struct LinuxFile) { .kind = LINUX_PIPE };
     program.numbers[0] = &open_files[0];
@@ -294,6 +295,9 @@ static void test_files() {
     struct LinuxFile file = { .kind = LINUX_TEXT, .text = "9/stat" };
     CHECK(linux_proc_fill(&file) == LINUX_NO_PROGRAM);
 }
+
+int terminal_number(const struct Terminal* terminal) { (void) terminal; return 12; }
+int terminal_group(const struct Terminal* terminal) { (void) terminal; return 34; }
 
 int main() {
     make_programs();

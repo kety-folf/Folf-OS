@@ -6,7 +6,9 @@
 #include "open_files.h"
 #include "permissions.h"
 #include "shared_files.h"
+#include "streams.h"
 #include "string.h"
+#include "terminals.h"
 #include "user_memory.h"
 
 #define EMPTY_PATH 0x1000 // AT_EMPTY_PATH: it is about the open file itself
@@ -19,9 +21,11 @@
 #define TYPE_PIPE 0010000
 #define TYPE_SOCKET 0140000
 #define EVERYONE_READ 0555
+#define OWNER_READ 0500
 #define OWNER_WRITE 0200
 
 #define BLOCK_SIZE 4096
+#define KEEPER_DEVICE 0x0502 // /dev/ptmx
 #define PROC_DEVICE 0xFFFF // no drive has this number
 #define TIME_NOW 0x3FFFFFFF // instead of billionths of a second
 #define TIME_KEEP 0x3FFFFFFE
@@ -84,6 +88,29 @@ static void go_to_temporary() {
     if (fat_find(&location->drive->volume, location->path, &entry) == FAT_NOT_FOUND) {
         fat_make_folder(&location->drive->volume, location->path); // if not, using it gives the problem
     }
+}
+
+// Memory that programs share by name (shm_open) is in files of this folder. Those are always
+// in memory while a program uses them, and everyone has their own here too.
+bool linux_find_shared_name(const char* path, struct Location* location) {
+    struct Location start = *location_current();
+    struct FatEntry entry;
+
+    go_to_temporary();
+    location_add(location_current()->path, "shm", 3);
+    if (fat_find(&location_current()->drive->volume, location_current()->path, &entry) == FAT_NOT_FOUND) {
+        fat_make_folder(&location_current()->drive->volume, location_current()->path);
+    }
+    while (*path == '/') {
+        path++;
+    }
+    bool is_found = location_find(path, location) == NULL;
+    *location_current() = start;
+    return is_found;
+}
+
+static bool is_shared_name(const char* path) {
+    return strlen(path) >= 8 && memcmp(path, "/dev/shm", 8) == 0 && (path[8] == '\0' || path[8] == '/');
 }
 
 bool linux_find_system(const char* path, struct Location* location) {
@@ -150,6 +177,9 @@ int64_t linux_find_path(int folder, uint64_t path, struct Location* location) {
     if (linux_find_system(text, location)) {
         return 0;
     }
+    if (is_shared_name(text)) {
+        return linux_find_shared_name(text + 8, location) ? 0 : LINUX_NOT_FOUND;
+    }
 
     if (folder != LINUX_CURRENT_FOLDER && text[0] != '/') {
         struct LinuxFile* file = linux_get_file(folder);
@@ -186,7 +216,10 @@ static uint64_t get_number(const struct FatEntry* entry) {
 }
 
 // The same numbers as on Linux, since programs compare them
-static uint64_t get_device_type(enum LinuxFileKind kind) {
+static uint64_t get_device_type(enum LinuxFileKind kind, uint64_t terminal) {
+    if (kind == LINUX_TERMINAL && terminal != 0) {
+        return terminal;
+    }
     switch (kind) {
         case LINUX_NULL: return 0x0103;
         case LINUX_ZERO: return 0x0105;
@@ -195,8 +228,14 @@ static uint64_t get_device_type(enum LinuxFileKind kind) {
     }
 }
 
-// Without an entry, it is a device.
-static int64_t give_info(uint64_t address, enum LinuxFileKind kind, const struct Drive* drive, const struct FatEntry* entry, uint64_t size) {
+// Nobody else gets anything in the folder of a user (see permissions.h). Some programs only
+// put secrets in folders that say so.
+static bool is_private(const struct Location* location) {
+    return memcmp(location->path, "/home/", 6) == 0 || memcmp(location->path, "/tmp/", 5) == 0;
+}
+
+// Without an entry, it is a device. For a terminal, size is the number of the device.
+static int64_t give_info(uint64_t address, enum LinuxFileKind kind, const struct Location* location, const struct FatEntry* entry, uint64_t size) {
     struct Info info = { 0 };
 
     if (!user_memory_check(address, sizeof(info), true)) {
@@ -213,13 +252,13 @@ static int64_t give_info(uint64_t address, enum LinuxFileKind kind, const struct
 
         info.mode = kind == LINUX_PIPE ? TYPE_PIPE | 0600 : kind == LINUX_SOCKET ? TYPE_SOCKET | 0777
             : kind == LINUX_TEXT ? TYPE_FILE | EVERYONE_READ : is_nameless ? 0600 : TYPE_DEVICE | 0666;
-        info.device_type = is_device ? get_device_type(kind) : 0;
-        info.size = size;
-        info.number = kind;
+        info.device_type = is_device ? get_device_type(kind, size) : 0;
+        info.size = is_device ? 0 : size;
+        info.number = is_device ? info.device_type : (uint64_t) kind;
     } else {
-        info.device = drive->id + 1;
+        info.device = location->drive->id + 1;
         info.number = get_number(entry);
-        info.mode = (entry->is_folder ? TYPE_FOLDER : TYPE_FILE) | EVERYONE_READ | (entry->is_read_only ? 0 : OWNER_WRITE);
+        info.mode = (entry->is_folder ? TYPE_FOLDER : TYPE_FILE) | (is_private(location) ? OWNER_READ : EVERYONE_READ) | (entry->is_read_only ? 0 : OWNER_WRITE);
         info.size = size;
         info.blocks = (size + SECTOR_SIZE - 1) / SECTOR_SIZE;
         for (int i = 0; i < 6; i += 2) {
@@ -258,14 +297,21 @@ static int64_t give_open_info(const struct LinuxFile* file, uint64_t address) {
         return linux_proc_get_info(file->text, address);
     }
     if (file->kind == LINUX_FILE) {
-        return give_info(address, file->kind, shared_file_drive(file->file), shared_file_entry(file->file), shared_file_size(file->file));
+        return give_info(address, file->kind, &file->folder, shared_file_entry(file->file), shared_file_size(file->file));
     }
     if (file->kind == LINUX_FOLDER) {
         struct FatEntry entry;
         int64_t result = linux_find_entry(&file->folder, &entry);
-        return result == 0 ? give_info(address, file->kind, file->folder.drive, &entry, 0) : result;
+        return result == 0 ? give_info(address, file->kind, &file->folder, &entry, 0) : result;
     }
-    return give_info(address, file->kind, NULL, NULL, file->kind == LINUX_TEXT ? file->size : 0);
+    uint64_t size = file->kind == LINUX_TEXT ? file->size : 0;
+    if (file->kind == LINUX_TERMINAL && file->stream != NULL) {
+        bool is_keeper = file->stream->terminal_end == TERMINAL_KEEPER;
+        size = is_keeper ? KEEPER_DEVICE : LINUX_TERMINAL_NUMBER + terminal_number(file->stream->terminal);
+    } else if (file->kind == LINUX_TERMINAL) {
+        size = LINUX_TERMINAL_NUMBER + console_number(file->input->console);
+    }
+    return give_info(address, file->kind, NULL, NULL, size);
 }
 
 int64_t linux_get_info(int folder, uint64_t path, uint64_t address, int flags) {
@@ -300,6 +346,15 @@ int64_t linux_get_info(int folder, uint64_t path, uint64_t address, int flags) {
             return give_info(address, LINUX_SOCKET, NULL, NULL, 0);
         }
 
+        // looking must not open these, because that would tell the other end
+        if (user_memory_copy_text(path, text, sizeof(text))) {
+            int number = linux_terminal_number(text);
+
+            if (strcmp(text, "/dev/ptmx") == 0 || (number >= 0 && terminal_find(number) != NULL)) {
+                return give_info(address, LINUX_TERMINAL, NULL, NULL, number >= 0 ? LINUX_TERMINAL_NUMBER + number : KEEPER_DEVICE);
+            }
+        }
+
         // the devices only exist by name
         int64_t number = linux_open(folder, path, 0);
         if (number < 0) {
@@ -319,7 +374,7 @@ int64_t linux_get_info(int folder, uint64_t path, uint64_t address, int flags) {
         entry.changed = shared_file_entry(file)->changed;
         shared_file_close(file);
     }
-    return give_info(address, entry.is_folder ? LINUX_FOLDER : LINUX_FILE, location.drive, &entry, size);
+    return give_info(address, entry.is_folder ? LINUX_FOLDER : LINUX_FILE, &location, &entry, size);
 }
 
 int64_t linux_get_open_info(uint64_t number, uint64_t address) {
@@ -700,6 +755,16 @@ int64_t linux_rename(int old_folder, uint64_t old_path, int new_folder, uint64_t
         renamed = renamed == FAT_OK ? result : renamed;
     }
     return linux_problem(renamed);
+}
+
+int64_t linux_add_name(int old_folder, uint64_t old_path, int new_folder, uint64_t new_path) {
+    char old[10] = { 0 }, new[10] = { 0 };
+
+    user_memory_copy_text(old_path, old, sizeof(old) - 1); // the start is enough
+    user_memory_copy_text(new_path, new, sizeof(new) - 1);
+    old[8] = old[8] == '/' ? '\0' : old[8];
+    new[8] = new[8] == '/' ? '\0' : new[8];
+    return is_shared_name(old) && is_shared_name(new) ? linux_rename(old_folder, old_path, new_folder, new_path, RENAME_KEEP) : LINUX_NOT_PERMITTED;
 }
 
 int64_t linux_get_folder(uint64_t address, uint64_t size) {

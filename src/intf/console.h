@@ -8,7 +8,8 @@
 
 // A screen of text with its own keyboard input. There is one from the start, for
 // the command line, and each window of the desktop has another. Every task
-// belongs to one, and only prints there.
+// belongs to one, and only prints there. One more is never shown, for programs that go on
+// without a window.
 
 #define MAX_CONSOLES 9
 #define CONSOLE_KEYS 128
@@ -39,6 +40,7 @@ struct ConsoleBox {
 
 struct Console {
     bool is_used;
+    uint32_t id; // never used again, unlike its place
     struct Task* owner; // its command line
     struct Task* volatile foreground; // who gets the keys
     volatile bool is_closing; // the command line must end as soon as it can
@@ -62,7 +64,6 @@ struct Console {
     volatile size_t pressed_start;
     volatile size_t pressed_end;
     volatile bool is_stop_pressed;
-    volatile bool is_background_wanted;
     struct Input input;
 
     // The last click of the mouse: column | row << 16, and CLICK_... from app_screen.h
@@ -91,6 +92,7 @@ struct Console {
 void console_init(); // before printing anything, but after boot_info_init
 
 struct Console* console_main();
+struct Console* console_background();
 struct Console* console_current(); // of the current task
 int console_number(const struct Console* console); // the main one is 0
 struct Console* console_open(); // an empty one, or NULL if all are used

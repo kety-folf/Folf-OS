@@ -1,3 +1,4 @@
+#include "console.h"
 #include "linux_program.h"
 #include "elf.h"
 #include "folder_call.h"
@@ -9,6 +10,7 @@
 #include "program.h"
 #include "random.h"
 #include "string.h"
+#include "terminals.h"
 #include "timer.h"
 #include "user_memory.h"
 
@@ -181,12 +183,17 @@ const char* linux_program_init(struct Task* task, const struct LinuxImage* image
     task->linux_program = program;
     task->linux_thread = memory_alloc(sizeof(*task->linux_thread));
     program->input = memory_alloc(sizeof(*program->input));
-    if (task->linux_thread == NULL || program->input == NULL || !keep_arguments(program, plan) || !linux_open_first(program, task)) {
+    if (task->linux_thread == NULL || program->input == NULL || !keep_arguments(program, plan)) {
         return "not enough memory";
     }
     program->input->users = 1;
+    program->input->console = console_current();
+    program->input->console_id = console_current()->id;
     linux_terminal_init(&program->input->terminal);
     linux_screen_init(&program->input->screen);
+    if (!linux_open_first(program, task)) {
+        return "not enough memory";
+    }
     program->memory_end = USER_HEAP_START;
     program->start_time = timer_ms();
     task->wants_control_keys = true;
@@ -217,8 +224,14 @@ bool linux_program_copy(struct Task* child, const struct Task* parent) {
         }
     }
     program->input->users++;
+    terminal_join(program->terminal);
     program->start_time = timer_ms();
     child->linux_program = program;
+    if (parent->linux_thread != NULL) {
+        child->linux_thread->signal_stack = parent->linux_thread->signal_stack;
+        child->linux_thread->signal_stack_size = parent->linux_thread->signal_stack_size;
+        child->linux_thread->signal_stack_flags = parent->linux_thread->signal_stack_flags;
+    }
     child->heap_end = whole->heap_end;
     child->thread_pointer = parent->thread_pointer;
     child->wants_control_keys = true;
@@ -229,21 +242,18 @@ bool linux_program_copy(struct Task* child, const struct Task* parent) {
     return true;
 }
 
-static void release_input(struct LinuxProgram* program) {
-    if (program->input != NULL && --program->input->users <= 0) {
-        linux_screen_end(&program->input->screen);
-        memory_free(program->input);
-    }
-}
-
 void linux_program_take(struct LinuxProgram* to, struct LinuxProgram* from) {
     linux_close_all(to);
-    release_input(to);
+    linux_release_input(to->input);
     linux_close_on_start(from);
     memcpy(to->numbers, from->numbers, sizeof(to->numbers));
     memset(from->numbers, 0, sizeof(from->numbers));
     to->input = from->input;
     from->input = NULL;
+    to->session = from->session;
+    to->terminal = from->terminal;
+    from->terminal = NULL;
+    linux_move_locks(to, from);
     for (int i = 0; i < LINUX_SIGNALS; i++) {
         // the functions are gone, but what is ignored stays ignored
         to->actions[i].function = from->actions[i].function == 1;
@@ -261,8 +271,9 @@ void linux_thread_end(struct Task* task) {
 void linux_program_end(struct Task* task) {
     linux_thread_end(task);
     if (task->linux_program != NULL) {
+        linux_terminal_leave(task->linux_program, tasks_number(task));
         linux_close_all(task->linux_program);
-        release_input(task->linux_program);
+        linux_release_input(task->linux_program->input);
         memory_free(task->linux_program->arguments);
         memory_free(task->linux_program);
         task->linux_program = NULL;

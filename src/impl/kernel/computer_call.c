@@ -134,6 +134,9 @@ int64_t computer_call_end(uint64_t id, uint64_t is_forced) {
         struct Task* task = tasks_get(i);
 
         if (is_listed(task) && !is_system(task) && task->id == id) {
+            if (task->identity != tasks_current()->identity && !permissions_is_admin()) {
+                return -(int64_t) FAT_NOT_ALLOWED; // it is a service
+            }
             tasks_interrupt(task, is_forced ? SIGNAL_KILL : SIGNAL_TERMINATE);
             return 0;
         }

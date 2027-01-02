@@ -7,6 +7,7 @@
 #include "input.h"
 #include "interrupts.h"
 #include "layout.h"
+#include "linux_calls.h"
 #include "port.h"
 #include "keyboard.h"
 #include "usb.h"
@@ -168,9 +169,24 @@ static void print_bad_address(const struct CpuState* state, uint64_t address) {
     print_str(address < 4096 ? " (a NULL pointer?)\n" : state->error_code & 1 ? " (protected)\n" : " (nothing there)\n");
 }
 
+// A Linux program can have a function for this, as a signal. Some languages turn it into their
+// own kind of problem, and others only say more before they end.
+static bool is_caught(struct CpuState* state, uint64_t address) {
+    switch (state->exception) {
+        case 0:
+        case 16:
+        case 19: return linux_catch_problem(state, 8, 1, state->rip);
+        case 3: return linux_catch_problem(state, 5, 128, 0);
+        case 6: return linux_catch_problem(state, 4, 2, state->rip);
+        case 17: return linux_catch_problem(state, 7, 1, 0);
+        case EXCEPTION_PAGE_FAULT: return linux_catch_problem(state, 11, state->error_code & 1 ? 2 : 1, address);
+        default: return linux_catch_problem(state, 11, 128, 0);
+    }
+}
+
 // Stop a program, but keep everything else running. This only comes back if nothing was
 // wrong.
-static void stop_program(const struct CpuState* state, const char* name, uint64_t address) {
+static void stop_program(struct CpuState* state, const char* name, uint64_t address) {
     struct Task* program = tasks_program(tasks_current());
 
     interrupts_enable();
@@ -182,7 +198,14 @@ static void stop_program(const struct CpuState* state, const char* name, uint64_
     if (program->is_ending) {
         program_stop(); // another thread was first
     }
+    if (program->linux_program != NULL && is_caught(state, address)) {
+        kernel_unlock();
+        return;
+    }
     program->signal = 11; // as on Linux
+    if (program->linux_program != NULL && program->linux_program->session != 0) {
+        program_crashed(); // it doesn't belong to this window, so another program tells the user
+    }
     if (!tasks_is_foreground()) {
         input_make_room();
     }
@@ -212,7 +235,7 @@ static bool is_lost_memory(const struct CpuState* state, uint64_t address) {
     return true;
 }
 
-void crash_from_exception(const struct CpuState* state) {
+void crash_from_exception(struct CpuState* state) {
     const char* name = state->exception < NUM_EXCEPTIONS ? exception_names[state->exception] : NULL;
     uint64_t address;
     __asm__ volatile ("mov %%cr2, %0" : "=r"(address));

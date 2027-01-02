@@ -1,13 +1,16 @@
 #include "linux_calls.h"
 #include "pages.h"
 #include "program.h"
+#include "shared_memory.h"
 #include "user_memory.h"
 
 #define CAN_READ 1
 #define CAN_WRITE 2
 #define CAN_RUN 4
 
+#define MAP_KIND 0xF
 #define MAP_SHARED 1
+#define MAP_SHARED_CHECKED 3 // the same, with a promise to know all flags
 #define MAP_FIXED 0x10 // exactly at this address, whatever is there now
 #define MAP_EMPTY 0x20 // not from a file
 #define MAP_FIXED_KEEP 0x100000 // the same, but only if nothing is there
@@ -100,8 +103,66 @@ int64_t linux_set_memory_end(uint64_t address) {
     return start_changing() ? stop_changing(set_memory_end(address)) : LINUX_INTERRUPTED;
 }
 
+// Find a place, or free the one that the program wants.
+static int64_t take_place(uint64_t address, uint64_t size, int flags) {
+    if (!(flags & (MAP_FIXED | MAP_FIXED_KEEP))) {
+        address = user_memory_find_free(PLACE_START, PLACE_END, size);
+        return address != 0 ? (int64_t) address : LINUX_NO_MEMORY;
+    }
+    if (!is_good_place(address, size)) {
+        return LINUX_BAD_VALUE;
+    }
+    if ((flags & MAP_FIXED_KEEP) && user_memory_find_free(address, address + size, size) == 0) {
+        return LINUX_EXISTS;
+    }
+    user_memory_remove(address, address + size);
+    return address;
+}
+
+// Memory that other programs can have too. It starts with this page of it.
+static int64_t map_shared(struct SharedMemory* memory, int64_t address, uint64_t size, uint64_t first, int access, bool is_protected) {
+    if (!is_enough_free(size)) {
+        return LINUX_NO_MEMORY;
+    }
+    for (uint64_t done = 0; done < size; done += PAGE_SIZE) {
+        if (done / PAGE_SIZE % PAGES_PER_TURN == PAGES_PER_TURN - 1) {
+            tasks_yield();
+        }
+        uint64_t page = tasks_current()->is_stop_wanted ? 0 : shared_memory_get_page(memory, first + done / PAGE_SIZE, access & CAN_WRITE);
+
+        if (page == 0 || !user_memory_set_shared(address + done, page, access & CAN_READ, access & CAN_WRITE, access & CAN_RUN, is_protected)) {
+            user_memory_remove(address, address + size);
+            return LINUX_NO_MEMORY;
+        }
+    }
+    user_memory_changed();
+    return address;
+}
+
+int64_t linux_map_shared(struct SharedMemory* memory, uint64_t address, uint64_t size, int access, bool is_protected) {
+    if (!start_changing()) {
+        return LINUX_INTERRUPTED;
+    }
+    int64_t place = take_place(address, round_up(size), address != 0 ? MAP_FIXED_KEEP : 0);
+
+    return stop_changing(place < 0 ? place : map_shared(memory, place, round_up(size), 0, access, is_protected));
+}
+
+static int64_t map_shared_file(struct LinuxFile* file, int64_t address, uint64_t size, uint64_t first, int access) {
+    struct SharedMemory* memory = file != NULL ? shared_memory_of_file(file->file) : shared_memory_new();
+
+    if (memory == NULL) {
+        return LINUX_NO_MEMORY;
+    }
+    int64_t result = map_shared(memory, address, size, first, access, file != NULL && !linux_can_write(file));
+    shared_memory_release(memory); // the program has it now
+    shared_memory_clean();
+    return result;
+}
+
 static int64_t map(uint64_t address, uint64_t size, int access, int flags, uint64_t number, uint64_t position) {
-    bool is_fixed = flags & (MAP_FIXED | MAP_FIXED_KEEP);
+    int kind = flags & MAP_KIND;
+    bool is_shared = kind == MAP_SHARED || kind == MAP_SHARED_CHECKED;
     struct LinuxFile* file = flags & MAP_EMPTY ? NULL : linux_get_file(number);
 
     if (size == 0 || position % PAGE_SIZE != 0) {
@@ -114,26 +175,23 @@ static int64_t map(uint64_t address, uint64_t size, int access, int flags, uint6
         if (file == NULL) {
             return LINUX_BAD_FILE;
         }
-        // The program gets a copy, so its changes could never reach the file.
-        if (file->kind != LINUX_FILE || ((flags & MAP_SHARED) && (access & CAN_WRITE))) {
+        if (file->kind != LINUX_FILE && file->kind != LINUX_ZERO) {
             return LINUX_NO_DEVICE;
         }
+        if (!linux_can_read(file) || (is_shared && file->kind == LINUX_FILE && (access & CAN_WRITE) && !linux_can_write(file))) {
+            return LINUX_NO_PERMISSION;
+        }
+        file = file->kind == LINUX_ZERO ? NULL : file;
     }
 
     size = round_up(size);
-    if (is_fixed) {
-        if (!is_good_place(address, size)) {
-            return LINUX_BAD_VALUE;
-        }
-        if ((flags & MAP_FIXED_KEEP) && user_memory_find_free(address, address + size, size) == 0) {
-            return LINUX_EXISTS;
-        }
-        user_memory_remove(address, address + size);
-    } else {
-        address = user_memory_find_free(PLACE_START, PLACE_END, size);
-        if (address == 0) {
-            return LINUX_NO_MEMORY;
-        }
+    int64_t place = take_place(address, size, flags);
+    if (place < 0) {
+        return place;
+    }
+    address = place;
+    if (is_shared) {
+        return map_shared_file(file, address, size, position / PAGE_SIZE, access);
     }
 
     if (access != 0 && !is_enough_free(size)) {
@@ -173,6 +231,34 @@ int64_t linux_unmap(uint64_t address, uint64_t size) {
     return stop_changing(0);
 }
 
+// Save what was written to files that are in memory.
+int64_t linux_save_memory(uint64_t address, uint64_t size, int flags) {
+    struct SharedMemory* last = NULL;
+    int64_t result = 0;
+
+    if (address % PAGE_SIZE != 0 || (flags & ~7) || (flags & 5) == 5) {
+        return LINUX_BAD_VALUE;
+    }
+    if (size > USER_STACK_END - USER_START || (size != 0 && !is_good_place(address, round_up(size)))) {
+        return LINUX_NO_MEMORY;
+    }
+    for (uint64_t page = address; page < address + round_up(size); page += PAGE_SIZE) {
+        uint64_t number, shared = user_memory_find_shared(page);
+        struct SharedMemory* memory = shared != 0 ? shared_memory_find(shared, &number) : NULL;
+
+        if (!user_memory_is_taken(page)) {
+            return LINUX_NO_MEMORY;
+        }
+        if (memory != NULL && memory != last) {
+            int64_t problem = linux_problem(shared_memory_save_all(memory));
+
+            result = problem != 0 ? problem : result;
+            last = memory;
+        }
+    }
+    return result;
+}
+
 // Everything is always in memory, so this only tells if anything is there at all.
 int64_t linux_check_memory(uint64_t address, uint64_t size, uint64_t answer) {
     if (address % PAGE_SIZE != 0) {
@@ -207,6 +293,9 @@ static int64_t protect(uint64_t address, uint64_t size, int access) {
     for (uint64_t page = address; page < end; page += PAGE_SIZE) {
         if (!user_memory_is_taken(page)) {
             return LINUX_NO_MEMORY;
+        }
+        if ((access & CAN_WRITE) && user_memory_is_protected(page)) {
+            return LINUX_NO_PERMISSION;
         }
     }
     return set_pages(address, end, access) ? 0 : LINUX_NO_MEMORY;

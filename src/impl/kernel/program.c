@@ -1,4 +1,5 @@
 #include "program.h"
+#include "services.h"
 #include "app_screen.h"
 #include "boot_info.h"
 #include "built_in.h"
@@ -23,7 +24,8 @@
 #include "user_memory.h"
 #include "user_mode.h"
 
-#define MAX_FILE_SIZE (16 * 1024 * 1024)
+#define PATIENCE 2000 // ms that a program without a window gets to end itself
+#define MAX_FILE_SIZE (128 * 1024 * 1024) // it can have more in it than what gets loaded
 
 // ---- Finding programs ----
 
@@ -443,12 +445,28 @@ static void run() {
 
 #define KEEP_FREE_TASKS 8 // that only the user can use, in case programs start too many
 
-struct Task* program_new_task(struct Task* parent) {
-    struct Task* task = parent == NULL || tasks_count_free() > KEEP_FREE_TASKS ? tasks_new() : NULL;
+// One service can't take the places of everything else.
+static bool is_service_full(const struct Identity* identity) {
+    int count = 0;
 
+    for (int i = 1; i < MAX_TASKS && identity != NULL; i++) {
+        count += tasks_get(i)->state != TASK_FREE && tasks_get(i)->identity == identity;
+    }
+    return count >= SERVICE_MOST_TASKS;
+}
+
+struct Task* program_new_task(struct Task* parent) {
+    const struct Identity* identity = tasks_current()->identity;
+    bool is_for_user = parent == NULL && identity == NULL;
+    struct Task* task = is_for_user || (tasks_count_free() > KEEP_FREE_TASKS && !is_service_full(identity)) ? tasks_new() : NULL;
+
+    if (task != NULL) {
+        task->identity = identity;
+    }
     if (task != NULL && parent != NULL) {
         task->parent = parent;
         task->group = parent->group;
+        task->is_detached = tasks_program(parent)->is_detached;
         memcpy(task->name, parent->name, TASK_NAME_SIZE);
     }
     return task;
@@ -456,9 +474,10 @@ struct Task* program_new_task(struct Task* parent) {
 
 struct Task* program_new_thread() {
     struct Task* program = tasks_program(tasks_current());
-    struct Task* thread = !tasks_current()->is_stop_wanted && tasks_count_free() > KEEP_FREE_TASKS ? tasks_new() : NULL;
+    struct Task* thread = !tasks_current()->is_stop_wanted && tasks_count_free() > KEEP_FREE_TASKS && !is_service_full(program->identity) ? tasks_new() : NULL;
 
     if (thread != NULL) {
+        thread->identity = program->identity;
         thread->program = program;
         thread->linux_program = program->linux_program;
         thread->user_memory = user_memory_current();
@@ -503,6 +522,7 @@ struct Task* program_start(const struct ProgramPlan* plan, const char** problem)
         return NULL;
     }
 
+    task->is_detached = plan->parent != NULL && plan->parent->is_detached;
     task->group = plan->group != 0 ? plan->group : tasks_number(task);
     task->job = plan->parent != NULL ? 0 : plan->job != 0 ? plan->job : tasks_number(task);
     tasks_start(task, run);
@@ -635,8 +655,22 @@ static bool is_job_running(int job) {
     return false;
 }
 
+// Does nothing in this job run, because of Ctrl+Z?
+static bool is_job_paused(int job) {
+    bool is_paused = false;
+
+    for (struct Task* task = next_in_job(job, NULL); task != NULL; task = next_in_job(job, task)) {
+        if (task->state != TASK_ENDED && !task->is_paused) {
+            return false;
+        }
+        is_paused |= task->state != TASK_ENDED;
+    }
+
+    return is_paused;
+}
+
 static bool is_here(const struct Task* task) {
-    return !task->is_system && task->program == NULL && task->console == console_current();
+    return !task->is_system && !task->is_detached && task->program == NULL && task->console == console_current();
 }
 
 // Programs that nobody waits for, because whoever started them is gone.
@@ -669,8 +703,8 @@ void program_wait(struct Task* task) {
     for (struct Task* other = next_in_job(job, NULL); other != NULL; other = next_in_job(job, other)) {
         other->is_background = false;
     }
-    keyboard_take_background_key(); // forget earlier ones
     tasks_set_foreground(find_reader(task));
+    program_continue(task);
     game_switch();
 
     while (is_job_running(job)) {
@@ -678,7 +712,7 @@ void program_wait(struct Task* task) {
         if (console_current()->is_closing) {
             program_stop_all();
             return;
-        } else if (keyboard_take_background_key()) {
+        } else if (is_job_paused(job)) {
             for (struct Task* other = next_in_job(job, NULL); other != NULL; other = next_in_job(job, other)) {
                 other->is_background = true;
             }
@@ -703,11 +737,19 @@ void program_wait(struct Task* task) {
     }
 }
 
+void program_continue(struct Task* task) {
+    for (struct Task* other = next_in_job(task->job, NULL); other != NULL; other = next_in_job(task->job, other)) {
+        if (other->state != TASK_ENDED) {
+            tasks_interrupt_group(other, SIGNAL_CONTINUE);
+        }
+    }
+}
+
 bool program_take_foreground() {
     struct Task* old = tasks_foreground();
     struct Task* task = tasks_program(tasks_current());
 
-    if (!tasks_is_foreground()) {
+    if (tasks_current()->own_console != NULL || !tasks_is_foreground()) {
         return false;
     }
     if (old != task) {
@@ -724,7 +766,7 @@ void program_print_background(const struct Task* task) {
     print_number(tasks_number(task));
     print_str("] ");
     print_str(task->name);
-    print_str(" is running in the background\n");
+    print_str(task->is_paused ? " is paused\n" : " is running in the background\n");
 }
 
 bool program_is_any_left() {
@@ -792,6 +834,44 @@ void program_stop_all() {
         program_report_ended();
         timer_rest();
     }
+
+    // the others go on without this window
+    for (int i = 1; i < MAX_TASKS; i++) {
+        struct Task* task = tasks_get(i);
+
+        if (task->state != TASK_FREE && tasks_program(task)->is_detached) {
+            if (task->own_console == console_current()) {
+                task->own_console = console_background();
+            }
+            if (task->console == console_current()) {
+                task->console = console_background();
+            }
+        }
+    }
+}
+
+void program_stop_detached() {
+    uint64_t start = timer_ms();
+    bool is_any_left = true;
+
+    for (int round = 0; is_any_left; round++) {
+        bool is_late = timer_ms() - start > PATIENCE;
+
+        is_any_left = false;
+        for (int i = 1; i < MAX_TASKS; i++) {
+            struct Task* task = tasks_get(i);
+
+            if (task->state != TASK_FREE && task->state != TASK_ENDED && task->program == NULL && task->is_detached && task->identity == NULL) {
+                is_any_left = true;
+                if (round == 0 || is_late) {
+                    tasks_interrupt(task, is_late ? SIGNAL_KILL : SIGNAL_TERMINATE);
+                    tasks_interrupt(task, SIGNAL_CONTINUE);
+                }
+            }
+        }
+        net_poll();
+        timer_rest();
+    }
 }
 
 // ---- Programs that start others ----
@@ -813,6 +893,10 @@ static void leave_children() {
         if (child->state == TASK_ENDED) {
             tasks_free(child);
         } else {
+            if (child->is_paused) {
+                tasks_interrupt(child, SIGNAL_HANG_UP); // nobody is left who could let it go on
+                tasks_interrupt(child, SIGNAL_CONTINUE);
+            }
             child->parent = NULL;
             child->job = tasks_number(child);
             child->is_background = true;
@@ -843,6 +927,7 @@ static void end(enum Ending ending, int exit_code) {
 
     struct Task* program = tasks_program(tasks_current());
     bool is_first = program == tasks_current();
+    program->is_paused = false;
     if (!program->is_ending && (is_first || !program->is_replacing)) {
         program->is_ending = true;
         program->ending = ending;

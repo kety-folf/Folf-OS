@@ -35,7 +35,11 @@ enum LinuxCall {
     CALL_pipe = 22,
     CALL_select = 23,
     CALL_sched_yield = 24,
+    CALL_msync = 26,
     CALL_mincore = 27,
+    CALL_shmget = 29,
+    CALL_shmat = 30,
+    CALL_shmctl = 31,
     CALL_dup = 32,
     CALL_dup2 = 33,
     CALL_pause = 34,
@@ -67,7 +71,9 @@ enum LinuxCall {
     CALL_wait4 = 61,
     CALL_kill = 62,
     CALL_uname = 63,
+    CALL_shmdt = 67,
     CALL_fcntl = 72,
+    CALL_flock = 73,
     CALL_fsync = 74,
     CALL_fdatasync = 75,
     CALL_truncate = 76,
@@ -79,7 +85,9 @@ enum LinuxCall {
     CALL_mkdir = 83,
     CALL_rmdir = 84,
     CALL_creat = 85,
+    CALL_link = 86,
     CALL_unlink = 87,
+    CALL_symlink = 88,
     CALL_readlink = 89,
     CALL_chmod = 90,
     CALL_fchmod = 91,
@@ -127,11 +135,14 @@ enum LinuxCall {
     CALL_inotify_init = 253,
     CALL_inotify_add_watch = 254,
     CALL_inotify_rm_watch = 255,
+    CALL_waitid = 247,
     CALL_openat = 257,
     CALL_mkdirat = 258,
     CALL_newfstatat = 262,
     CALL_unlinkat = 263,
     CALL_renameat = 264,
+    CALL_linkat = 265,
+    CALL_symlinkat = 266,
     CALL_readlinkat = 267,
     CALL_fchmodat = 268,
     CALL_utimensat = 280,
@@ -156,6 +167,7 @@ enum LinuxCall {
     CALL_sendmmsg = 307,
     CALL_renameat2 = 316,
     CALL_getrandom = 318,
+    CALL_memfd_create = 319,
     CALL_close_range = 436,
     CALL_faccessat2 = 439,
     CALL_epoll_pwait2 = 441,
@@ -227,6 +239,7 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_dup2: return a == b ? (linux_get_file(a) != NULL ? (int64_t) a : LINUX_BAD_FILE) : linux_set_number(a, b, false);
         case CALL_dup3: return a == b ? LINUX_BAD_VALUE : linux_set_number(a, b, c & CLOSE_ON_START);
         case CALL_fcntl: return linux_file_settings(a, b, c);
+        case CALL_flock: return linux_lock_file(a, b);
         case CALL_ioctl: return linux_device_settings(a, b, c);
         case CALL_pipe: return linux_make_pipe(a, 0);
         case CALL_pipe2: return linux_make_pipe(a, b);
@@ -299,6 +312,11 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_rename: return linux_rename(HERE, a, HERE, b, 0);
         case CALL_renameat: return linux_rename(a, b, c, d, 0);
         case CALL_renameat2: return linux_rename(a, b, c, d, e);
+        case CALL_link: return linux_add_name(HERE, a, HERE, b);
+        case CALL_linkat: return linux_add_name(a, b, c, d);
+        case CALL_symlink:
+        case CALL_symlinkat: return LINUX_NOT_PERMITTED; // as Linux says for such drives
+        case CALL_memfd_create: return linux_make_memory_file(a, b);
         case CALL_getcwd: return linux_get_folder(a, b);
         case CALL_chdir: return linux_change_folder(a);
         case CALL_fchdir: return linux_change_open_folder(a);
@@ -309,6 +327,11 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_munmap: return linux_unmap(a, b);
         case CALL_mprotect: return linux_protect(a, b, c);
         case CALL_mincore: return linux_check_memory(a, b, c);
+        case CALL_msync: return linux_save_memory(a, b, c);
+        case CALL_shmget: return linux_find_segment(a, b, c);
+        case CALL_shmat: return linux_use_segment(a, b, c);
+        case CALL_shmdt: return linux_leave_segment(a);
+        case CALL_shmctl: return linux_change_segment(a, b, c);
 
         // time and other information
         case CALL_clock_gettime: return linux_get_time(a, b);
@@ -360,9 +383,10 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_clone: return linux_fork(a, b, c, d, e);
         case CALL_execve: return linux_replace(a, b, c);
         case CALL_wait4: return linux_wait_child((int) a, b, c, d);
+        case CALL_waitid: return linux_wait_any_child(a, (int) b, c, d, e);
         case CALL_getpgrp: return linux_get_group(0);
         case CALL_getpgid: return linux_get_group((int) a);
-        case CALL_getsid: return tasks_number(tasks_first(get_program()));
+        case CALL_getsid: return linux_get_session((int) a);
         case CALL_setpgid: return linux_set_group((int) a, (int) b);
         case CALL_setsid: return linux_leave_group();
 
@@ -375,7 +399,7 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_sched_getaffinity: return linux_get_processors((int) a, b, c);
         case CALL_futex: return linux_use_number(a, b, c, d, e, f);
 
-        case CALL_sigaltstack: // functions for signals always use the normal stack
+        case CALL_sigaltstack: return linux_set_signal_stack(tasks_current()->linux_thread->state, a, b);
         case CALL_set_robust_list: return 0;
 
         default: return LINUX_UNKNOWN_CALL;
@@ -398,6 +422,7 @@ void linux_call(struct CpuState* state) {
     } else {
         state->rax = LINUX_UNKNOWN_CALL;
     }
+    tasks_wait_if_paused();
     if (tasks_current()->is_stop_wanted) {
         program_stop();
     }

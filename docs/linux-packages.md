@@ -74,6 +74,7 @@ Updates don't change files in `/etc` that are there already, because those are s
 - Debian expects that small programs like `rm` and `sed` are always there, so its packages
   don't say that they need them. `linux` adds them for `git`, `make` and `bash`. If a script of
   another program says "not found", type `linux install coreutils findutils grep sed`.
+  `tmux` needs `libc-bin` too: `linux install tmux libc-bin`.
 - Files that a program made itself stay after removing it, like those that Python makes to
   start faster.
 - Only what a package really needs is installed, not what Debian recommends with it.

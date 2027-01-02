@@ -47,6 +47,8 @@ int64_t linux_read_timeout(int clock, bool is_until, uint64_t address, uint64_t*
     return 0;
 }
 void linux_run_copy() {}
+static uint64_t shared_start, shared_real; // one page that is shared
+uint64_t user_memory_find_shared(uint64_t address) { return shared_start != 0 && address - shared_start < 4096 ? shared_real + address - shared_start : 0; }
 
 static struct Task* new_task(struct Task* program) {
     for (int i = 1; i < MAX_TASKS; i++) {
@@ -88,6 +90,7 @@ static struct Task* make(struct Task* program) {
 // Let a thread wait, as if it had called wait() before.
 static void put(struct Task* task, int number, uint32_t bits, uint64_t turn) {
     task->linux_thread->waits_for = ADDRESS(&numbers[number]);
+    task->linux_thread->waits_in = tasks_program(task);
     task->linux_thread->wait_bits = bits;
     task->linux_thread->wait_turn = turn;
 }
@@ -175,6 +178,18 @@ static void test_wake() {
     CHECK(use(ADDRESS(&numbers[1]), MOVE, 0, INT32_MAX, ADDRESS(&numbers[2]), 0) == 0);
     CHECK(use(ADDRESS(&numbers[1]), MOVE, 0, 1, ADDRESS(&numbers[2]) + 2, 0) == LINUX_BAD_VALUE);
     CHECK(use(ADDRESS(&numbers[2]), WAKE, INT32_MAX, 0, 0, 0) == 3);
+
+    // in shared memory, another program can wait for the same number, at another address
+    shared_start = ADDRESS(numbers); shared_real = 0x7000;
+    stranger->state = TASK_RESTING;
+    stranger->linux_thread->waits_for = 0x7004; stranger->linux_thread->waits_in = NULL; stranger->linux_thread->wait_bits = UINT32_MAX;
+    put(waiting[0], 1, UINT32_MAX, 5);
+    CHECK(use(ADDRESS(&numbers[1]), WAKE | PRIVATE, 5, 0, 0, 0) == 1 && waiting[0]->linux_thread->waits_for == 0);
+    CHECK(use(ADDRESS(&numbers[2]), WAKE, 5, 0, 0, 0) == 0);
+    CHECK(use(ADDRESS(&numbers[1]), MOVE, 0, 5, ADDRESS(&numbers[2]), 0) == 0 && stranger->linux_thread->waits_for == 0x7008);
+    CHECK(use(ADDRESS(&numbers[2]), WAKE, 5, 0, 0, 0) == 1 && stranger->linux_thread->waits_for == 0);
+    shared_start = 0;
+    stranger->state = TASK_FREE;
 }
 
 static void test_start() {

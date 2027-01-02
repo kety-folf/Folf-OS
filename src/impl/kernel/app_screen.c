@@ -72,6 +72,9 @@ static int64_t read_key(uint64_t end) {
 
     task->wants_all_keys = true;
     while (!task->is_stop_wanted) {
+        tasks_wait_if_paused();
+        was_hidden |= task->was_paused;
+        task->was_paused = false;
         if (!program_take_foreground()) {
             was_hidden = true; // something else may be on the screen now
         } else if (was_hidden || (task->screen_size != 0 && task->screen_size != get_size())) {

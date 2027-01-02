@@ -15,6 +15,7 @@
 #include "permissions.h"
 #include "processors.h"
 #include "program.h"
+#include "shared_memory.h"
 #include "streams.h"
 #include "string.h"
 #include "tasks.h"
@@ -82,6 +83,7 @@ static struct BlockDevice device = { .num_sectors = NUM_SECTORS, .read = disk_re
 static bool has_keys;
 static uint64_t now;
 struct Task* tasks_current() { return &task; }
+struct Task* tasks_get(int number) { static struct Task none; return number == 1 ? &task : &none; }
 int tasks_number(const struct Task* of) { (void) of; return 1; }
 struct Location* location_current() { return &task.folder; }
 struct Drive* drives_get(int number) { (void) number; return &drive; }
@@ -103,11 +105,14 @@ bool user_memory_copy_text(uint64_t address, char* text, size_t size) {
     for (size_t i = 0; i < size; i++) if ((text[i] = ((const char*) address)[i]) == '\0') return true;
     return false;
 }
-int64_t linux_terminal_read(uint8_t* data, uint64_t size) { (void) data; (void) size; return 0; }
-int64_t linux_terminal_write(const uint8_t* data, uint64_t size) { (void) data; return size; }
-int64_t linux_terminal_settings(uint64_t command, uint64_t address) { (void) command; (void) address; return 0; }
-bool linux_terminal_has_keys() { return has_keys; }
-uint64_t linux_terminal_news() { return 0; }
+bool linux_terminal_exists(const struct LinuxFile* file) { (void) file; return true; }
+void linux_release_input(struct LinuxInput* input) { if (input != NULL) input->users--; }
+static struct LinuxInput window = { .users = 1 };
+int64_t linux_terminal_read(const struct LinuxFile* file, uint8_t* data, uint64_t size) { (void) file; (void) data; (void) size; return 0; }
+int64_t linux_terminal_write(const struct LinuxFile* file, const uint8_t* data, uint64_t size) { (void) file; (void) data; return size; }
+int64_t linux_terminal_settings(const struct LinuxFile* file, uint64_t command, uint64_t address) { (void) file; (void) command; (void) address; return 0; }
+bool linux_terminal_has_keys(const struct LinuxFile* file) { (void) file; return has_keys; }
+uint64_t linux_terminal_news(const struct LinuxFile* file) { (void) file; return 0; }
 void folder_find_home(struct Location* location) { *location = (struct Location) { .drive = &drive, .path = "/" }; }
 uint64_t timer_ms() { return now; }
 enum NetResult dhcp_get_address(const uint8_t mac[6]) { (void) mac; return NET_NO_ADDRESS; }
@@ -136,6 +141,17 @@ int64_t linux_map(uint64_t a, uint64_t b, int c, int d, uint64_t e, uint64_t f) 
 int64_t linux_unmap(uint64_t a, uint64_t b) { return a + b; }
 int64_t linux_protect(uint64_t a, uint64_t b, int c) { return a + b + c; }
 int64_t linux_check_memory(uint64_t a, uint64_t b, uint64_t c) { return a + b + c; }
+int64_t linux_wait_any_child(int a, int64_t b, uint64_t c, int d, uint64_t e) { return a + b + c + d + e; }
+void tasks_wait_if_paused() {}
+void linux_terminal_init(struct LinuxTerminal* terminal) { memset(terminal, 0, sizeof(*terminal)); }
+int64_t linux_save_memory(uint64_t a, uint64_t b, int c) { return a + b + c; }
+int64_t linux_find_segment(int32_t a, uint64_t b, int c) { return a + b + c; }
+int64_t linux_use_segment(int32_t a, uint64_t b, int c) { return a + b + c; }
+int64_t linux_leave_segment(uint64_t a) { return a; }
+int64_t linux_change_segment(int32_t a, int b, uint64_t c) { return a + b + c; }
+void* pages_alloc_for_program(uint64_t keep) { (void) keep; return aligned_alloc(4096, 4096); }
+void pages_free(void* page, uint64_t count) { (void) count; free(page); }
+uint8_t* user_memory_reach(uint64_t page) { return (uint8_t*) page; }
 int64_t linux_get_time(int a, uint64_t b) { return a + b; }
 int64_t linux_get_clock_step(int a, uint64_t b) { return a + b; }
 int64_t linux_get_time_of_day(uint64_t a) { return a; }
@@ -158,6 +174,7 @@ int64_t linux_set_timer(int a, uint64_t b, uint64_t c) { return a + b + c; }
 int64_t linux_get_timer(int a, uint64_t b) { return a + b; }
 int64_t linux_get_waiting_signals(uint64_t a, uint64_t b) { return a + b; }
 int64_t linux_wait_for_signals(uint64_t a, uint64_t b, uint64_t c, uint64_t d) { return a + b + c + d; }
+int64_t linux_set_signal_stack(const struct CpuState* state, uint64_t a, uint64_t b) { (void) state; return a + b; }
 int64_t linux_end_signal(struct CpuState* state) { return state->rax; }
 void linux_run_signals(struct CpuState* state, int64_t call) { (void) state; (void) call; }
 int64_t linux_fork(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) { return a + b + c + d + e; }
@@ -199,6 +216,7 @@ static void new_disk() {
     memset(&task, 0, sizeof(task));
     task.folder = (struct Location) { .drive = &drive, .path = "/" };
     task.linux_program = calloc(1, sizeof(struct LinuxProgram));
+    task.linux_program->input = &window;
     task.linux_thread = calloc(1, sizeof(struct LinuxThread));
 }
 
@@ -504,6 +522,180 @@ static void compare_told_things(bool is_folder_replaced) {
         }
         j++;
     }
+}
+
+// Locks. The newer form belongs to what was opened, so one real program can have several.
+struct Part { int16_t kind, from; int64_t start, size; int32_t program; };
+
+static void test_locks() {
+    for (int round = 0; round < 300; round++) {
+        int64_t ours[5], theirs[5];
+        srand(round);
+        new_disk();
+        real(3, real(2, ADDRESS("locks"), 01102, 0600, 0), 0, 0, 0);
+        CHECK(OURS(3, OURS(2, ADDRESS("locks"), 01102)) == 0);
+        for (int i = 0; i < 4; i++) {
+            int flags = i == 3 && round % 3 == 0 ? rand() % 2 : 2;
+            ours[i] = OURS(2, ADDRESS("locks"), flags); theirs[i] = real(2, ADDRESS("locks"), flags, 0, 0);
+            CHECK(ours[i] >= 0 && theirs[i] >= 0);
+        }
+        ours[4] = OURS(32, ours[0]); theirs[4] = real(32, theirs[0], 0, 0, 0); // the same as the first
+        if (linux_can_write(task.linux_program->numbers[ours[0]])) {
+            same(__LINE__, OURS(77, ours[0], 50), real(77, theirs[0], 50, 0, 0));
+        }
+        for (int i = 0; i < 200; i++) {
+            int which = rand() % 5, command = rand() % 12 == 0 ? 6 : rand() % 3 == 0 ? 36 : 37;
+            struct Part a = { rand() % 30 == 0 ? 3 : rand() % 3, rand() % 30 == 0 ? 3 : rand() % 3, rand() % 60 - 10, rand() % 5 == 0 ? 0 : rand() % 50 - 15, rand() % 30 == 0 };
+            if (rand() % 20 == 0) a.start = INT64_MAX - rand() % 3;
+            if (rand() % 20 == 0) a.size = INT64_MAX - rand() % 3;
+            if (command == 36 && a.kind >= 2) a.kind = 0; // newer Linux has another meaning for this
+            struct Part b = a;
+            snprintf(step, sizeof(step), "locks, round %d, step %d: %d on %d, kind %d from %d, %ld and %ld", round, i, command, which, a.kind, a.from, a.start, a.size);
+            if (rand() % 8 == 0) {
+                static const int kinds[] = { 1, 2, 8, 5, 6, 12, 0, 3, 4 };
+                int how = kinds[rand() % 9] | (rand() % 9 != 0 ? 4 : 4);
+                snprintf(step, sizeof(step), "locks, round %d, step %d: whole %d on %d", round, i, how, which);
+                same(__LINE__, OURS(73, ours[which], how), real(73, theirs[which], how, 0, 0));
+                continue;
+            }
+            if (rand() % 20 == 0) same(__LINE__, OURS(8, ours[which], i % 40, 0), real(8, theirs[which], i % 40, 0, 0));
+            if (command == 6) { // with one program, these always work, but have a wall with the others
+                same(__LINE__, OURS(72, ours[which], 6, ADDRESS(&a)), real(72, theirs[which], 6, ADDRESS(&b), 0));
+                continue;
+            }
+            int64_t result = OURS(72, ours[which], command, ADDRESS(&a));
+            same(__LINE__, result, real(72, theirs[which], command, ADDRESS(&b), 0));
+            if (command == 36 && result == 0) same(__LINE__, a.kind == 2, b.kind == 2); // which one it names may differ
+            if (rand() % 25 == 0 && which != 0 && which != 4) { // closing ends them
+                same(__LINE__, OURS(3, ours[which]), real(3, theirs[which], 0, 0, 0));
+                ours[which] = OURS(2, ADDRESS("locks"), 2); theirs[which] = real(2, ADDRESS("locks"), 2, 0, 0);
+            }
+        }
+        for (int i = 0; i < 5; i++) { OURS(3, ours[i]); real(3, theirs[i], 0, 0, 0); }
+        end_program();
+    }
+    real(87, ADDRESS("locks"), 0, 0, 0);
+}
+
+// The older form belongs to programs, so compare it with a simple list of bytes.
+static void test_program_locks() {
+    for (int round = 0; round < 300; round++) {
+        struct LinuxProgram* programs[3];
+        uint8_t bytes[3][64] = { 0 };
+        int64_t numbers[3][2];
+        srand(round);
+        new_disk();
+        programs[0] = task.linux_program; programs[1] = calloc(1, sizeof(struct LinuxProgram)); programs[2] = calloc(1, sizeof(struct LinuxProgram));
+        for (int i = 0; i < 3; i++) {
+            task.linux_program = programs[i];
+            for (int j = 0; j < 2; j++) CHECK((numbers[i][j] = OURS(2, ADDRESS("locks"), 0102)) >= 0);
+        }
+        for (int i = 0; i < 200; i++) {
+            int who = rand() % 3, start = rand() % 64, end = start + rand() % (64 - start), kind = rand() % 3;
+            struct Part part = { kind, 0, start, end == 63 ? 0 : end - start + 1, 0 };
+            bool is_free = true;
+            snprintf(step, sizeof(step), "program locks, round %d, step %d", round, i);
+            task.linux_program = programs[who];
+            for (int j = 0; j < 3; j++) for (int k = start; k <= end; k++) {
+                if (j != who && bytes[j][k] != 0 && kind != 2 && (kind == 1 || bytes[j][k] == 2)) is_free = false;
+            }
+            if (rand() % 40 == 0) { // closing either number ends all locks
+                CHECK(OURS(3, numbers[who][1]) == 0 && (numbers[who][1] = OURS(2, ADDRESS("locks"), 2)) >= 0);
+                memset(bytes[who], 0, 64);
+                continue;
+            }
+            if (rand() % 4 == 0 && kind != 2) {
+                CHECK(OURS(72, numbers[who][0], 5, ADDRESS(&part)) == 0 && (part.kind == 2) == is_free);
+                if (!is_free) CHECK(part.program == 1 && part.start <= end);
+                continue;
+            }
+            same(__LINE__, OURS(72, numbers[who][rand() % 2], 6, ADDRESS(&part)), is_free ? 0 : -11);
+            if (is_free) memset(&bytes[who][start], kind == 2 ? 0 : kind + 1, end - start + 1);
+        }
+        task.linux_program = programs[1]; linux_close_all(programs[1]); free(programs[1]);
+        memset(bytes[1], 0, 64);
+        task.linux_program = calloc(1, sizeof(struct LinuxProgram)); // one becomes another
+        task.linux_program->input = &window;
+        struct LinuxProgram* next = task.linux_program;
+        memcpy(next->numbers, programs[2]->numbers, sizeof(next->numbers));
+        linux_move_locks(next, programs[2]); free(programs[2]);
+        task.linux_program = programs[0];
+        for (int k = 0; k < 64; k++) {
+            struct Part part = { 1, 0, k, 1, 0 };
+            CHECK(OURS(72, numbers[0][0], 5, ADDRESS(&part)) == 0 && (part.kind == 2) == (bytes[2][k] == 0));
+        }
+        task.linux_program = next; linux_close_all(next); free(next);
+        task.linux_program = programs[0];
+        end_program();
+    }
+}
+
+// A file that is in the memory of programs. Whoever reads it must always get the newest.
+static void test_shared_memory() {
+    static uint8_t right[70000], data[20000];
+    for (int round = 0; round < 200; round++) {
+        uint64_t pages[17] = { 0 }; // those that a program has
+        uint64_t size = 0;
+        srand(round);
+        new_disk();
+        memset(right, 0, sizeof(right));
+        int64_t file = OURS(2, ADDRESS("memory"), 0102);
+        CHECK(file >= 0);
+        for (int i = 0; i < 150; i++) {
+            uint64_t position = rand() % 65536, length = rand() % (rand() % 3 == 0 ? 20000 : 300);
+            if (position + length > 65536) length = 65536 - position;
+            struct SharedFile* shared = task.linux_program->numbers[file]->file;
+            int call = rand() % 9, page = rand() % 16;
+            if (call < 2) { // normal writing
+                for (uint64_t j = 0; j < length; j++) data[j] = rand();
+                CHECK(OURS(18, file, ADDRESS(data), length, position) == (int64_t) length);
+                if (length > 0) { memcpy(right + position, data, length); if (position + length > size) size = position + length; }
+            } else if (call < 4) {
+                int64_t count = position >= size ? 0 : length < size - position ? length : size - position;
+                CHECK(OURS(17, file, ADDRESS(data), length, position) == count && memcmp(data, right + position, count) == 0);
+            } else if (call == 4 && pages[page] == 0) {
+                struct SharedMemory* memory = shared_memory_of_file(shared);
+                pages[page] = shared_memory_get_page(memory, page, true);
+                CHECK(pages[page] != 0 && memcmp((void*) pages[page], right + page * 4096, page * 4096u < size ? (size - page * 4096 < 4096 ? size - page * 4096 : 4096) : 0) == 0);
+                shared_memory_add_user(pages[page]);
+                shared_memory_release(memory); shared_memory_clean();
+            } else if (call == 5 && pages[page] != 0) {
+                shared_memory_remove_user(pages[page]); shared_memory_clean(); pages[page] = 0;
+            } else if (call == 6 && pages[page] != 0 && page * 4096u < size) { // the program changes its memory
+                uint64_t most = size - page * 4096 < 4096 ? size - page * 4096 : 4096, start = rand() % most, count = rand() % (most - start + 1);
+                for (uint64_t j = start; j < start + count; j++) right[page * 4096 + j] = ((uint8_t*) pages[page])[j] = rand();
+            } else if (call == 7 && rand() % 4 == 0) {
+                CHECK(OURS(77, file, position) == 0);
+                if (position < size) memset(right + position, 0, size - position);
+                size = position;
+            } else if (call == 8) {
+                CHECK(OURS(74, file) == 0);
+                uint32_t done; // now the disk has it, without looking at the memory
+                CHECK(shared_file_read(shared, 0, data, sizeof(data), &done) == FAT_OK && memcmp(data, right, done) == 0);
+            }
+        }
+        CHECK(OURS(3, file) == 0); // the memory keeps the file open
+        for (int i = 0; i < 16; i++) if (pages[i] != 0) shared_memory_remove_user(pages[i]);
+        shared_memory_clean();
+        file = OURS(2, ADDRESS("memory"), 0);
+        for (uint64_t i = 0; i < size; i += sizeof(data)) {
+            int64_t count = OURS(0, file, ADDRESS(data), sizeof(data));
+            CHECK(count == (int64_t) (size - i < sizeof(data) ? size - i : sizeof(data)) && memcmp(data, right + i, count) == 0);
+        }
+        CHECK(OURS(0, file, ADDRESS(data), sizeof(data)) == 0);
+        check_disk();
+        end_program();
+    }
+
+    new_disk(); // memory with a name, and without
+    int64_t file = OURS(319, ADDRESS("some name"), 1);
+    CHECK(file >= 0 && OURS(1, file, ADDRESS("fox"), 3) == 3 && OURS(17, file, ADDRESS(data), 9, 0) == 3);
+    CHECK(OURS(319, ADDRESS("x"), 8) == LINUX_BAD_VALUE && OURS(319, 0, 0) == LINUX_BAD_ADDRESS);
+    int64_t other = OURS(2, ADDRESS("/dev/shm/first"), 0302);
+    CHECK(other >= 0 && OURS(86, ADDRESS("/dev/shm/first"), ADDRESS("/dev/shm/second")) == 0);
+    CHECK(OURS(2, ADDRESS("/dev/shm/first"), 2) == LINUX_NOT_FOUND && OURS(2, ADDRESS("/dev/shm/second"), 2) >= 0);
+    CHECK(OURS(86, ADDRESS("/dev/shm/second"), ADDRESS("third")) == LINUX_NOT_PERMITTED && OURS(88, ADDRESS("a"), ADDRESS("b")) == LINUX_NOT_PERMITTED);
+    end_program();
 }
 
 static void test_watching() {
@@ -1120,6 +1312,115 @@ static void test_both_families() {
     end_program();
 }
 
+// Open files that are sent from one program to another. Each is a counter with its own value.
+static void test_sent_files() {
+    static uint8_t data[2][9000];
+    for (int round = 0; round < 1500; round++) {
+        int32_t pairs[2][2];
+        uint64_t value = 1;
+        srand(round);
+        new_disk();
+        snprintf(step, sizeof(step), "sent files, round %d", round);
+        same(__LINE__, OURS(53, 1, 1 | 04000, 0, ADDRESS(pairs[0])), real(53, 1, 1 | 04000, 0, ADDRESS(pairs[1])));
+        struct { int32_t pid, uid, gid; } owner[2];
+        socklen_t owner_size[2] = { 12, 12 };
+        same(__LINE__, OURS(55, pairs[0][0], 1, 17, ADDRESS(&owner[0]), ADDRESS(&owner_size[0])), real6(55, pairs[1][0], 1, 17, ADDRESS(&owner[1]), ADDRESS(&owner_size[1]), 0));
+        CHECK(owner_size[0] == owner_size[1] && owner[0].pid == OURS(39));
+        for (int i = 0; i < 40; i++) {
+            union { struct cmsghdr start; uint8_t bytes[200]; } extra[2] = { 0 };
+            struct iovec parts[2][3];
+            struct msghdr message[2] = { 0 };
+            uint64_t size = rand() % 3 ? rand() % 30 : rand() % 3000;
+            uint64_t first = size > 0 ? rand() % size : 0;
+            int count = rand() % 5, what = rand() % 5, flags = 0x4040;
+            snprintf(step, sizeof(step), "sent files, round %d, step %d: %d, size %ld, %d files", round, i, what, (long) size, count);
+            for (int j = 0; j < 2; j++) {
+                parts[j][0] = (struct iovec) { data[j], first }; parts[j][1] = (struct iovec) { data[j] + first, 0 }; parts[j][2] = (struct iovec) { data[j] + first, size - first };
+                message[j].msg_iov = parts[j]; message[j].msg_iovlen = 3; message[j].msg_control = extra[j].bytes;
+            }
+            if (what < 2) {
+                int32_t files[2][5];
+                int bad = rand() % 30;
+                for (uint64_t j = 0; j < size; j++) data[0][j] = data[1][j] = rand();
+                for (int j = 0; j < count; j++, value++) {
+                    files[0][j] = OURS(290, value, 04000); files[1][j] = real(290, value, 04000, 0, 0);
+                    CHECK(files[0][j] >= 0 && files[1][j] >= 0);
+                }
+                for (int j = 0; j < 2; j++) {
+                    extra[j].start = (struct cmsghdr) { .cmsg_len = CMSG_LEN(count * 4), .cmsg_level = 1, .cmsg_type = 1 };
+                    memcpy(CMSG_DATA(&extra[j].start), files[j], count * 4);
+                    if (bad == 0 && count > 0) memcpy(CMSG_DATA(&extra[j].start), &(int) { 99 }, 4);
+                    if (bad == 1) extra[j].start.cmsg_len = rand() % 2 ? 3 : 300;
+                    if (bad == 2) extra[j].start.cmsg_type = 9;
+                    if (bad == 3) extra[j].start.cmsg_level = 41;
+                    message[j].msg_controllen = CMSG_SPACE(count * 4);
+                }
+                if (bad == 1) extra[1].start.cmsg_len = extra[0].start.cmsg_len;
+                int64_t result = OURS(46, pairs[0][0], ADDRESS(&message[0]), flags);
+                same(__LINE__, result, real(46, pairs[1][0], ADDRESS(&message[1]), flags, 0));
+                for (int j = 0; j < count; j++) { OURS(3, files[0][j]); real(3, files[1][j], 0, 0, 0); }
+            } else if (what < 4) {
+                int64_t room = rand() % 3 ? 200 : rand() % 40;
+                bool is_list = what == 2 || rand() % 2, is_closing = rand() % 2;
+                memset(data, 0, sizeof(data));
+                if (rand() % 5 == 0) flags |= 2;
+                if (rand() % 5 == 0) flags |= 0x100;
+                if (is_closing) flags |= 0x40000000;
+                if (flags & 2) { message[0].msg_iovlen = message[1].msg_iovlen = 1; parts[0][0].iov_len = parts[1][0].iov_len = size; }
+                message[0].msg_controllen = message[1].msg_controllen = room;
+                int64_t result = is_list ? OURS(47, pairs[0][1], ADDRESS(&message[0]), flags) : OURS(0, pairs[0][1], ADDRESS(data[0]), size);
+                same(__LINE__, result, is_list ? real(47, pairs[1][1], ADDRESS(&message[1]), flags, 0) : real(0, pairs[1][1], ADDRESS(data[1]), size, 0));
+                CHECK(memcmp(data[0], data[1], sizeof(data[0])) == 0);
+                if (result < 0 || !is_list) continue;
+                if ((flags & 2) && message[0].msg_controllen == 0 && !(message[0].msg_flags & 8)) {
+                    // when it only looks, Linux also shows the files of what comes after that
+                    for (uint64_t j = 0; message[1].msg_controllen > 0 && j < (extra[1].start.cmsg_len - 16) / 4; j++) {
+                        int32_t file;
+                        memcpy(&file, CMSG_DATA(&extra[1].start) + j * 4, 4);
+                        real(3, file, 0, 0, 0);
+                    }
+                    continue;
+                }
+                same(__LINE__, message[0].msg_flags, message[1].msg_flags);
+                same(__LINE__, message[0].msg_controllen, message[1].msg_controllen);
+                if (message[0].msg_controllen == 0) continue;
+                CHECK(memcmp(&extra[0].start, &extra[1].start, sizeof(extra[0].start)) == 0);
+                for (uint64_t j = 0; j < (extra[0].start.cmsg_len - 16) / 4; j++) {
+                    int32_t files[2];
+                    uint64_t values[2] = { 0 };
+                    for (int k = 0; k < 2; k++) memcpy(&files[k], CMSG_DATA(&extra[k].start) + j * 4, 4);
+                    same(__LINE__, OURS(0, files[0], ADDRESS(&values[0]), 8), real(0, files[1], ADDRESS(&values[1]), 8, 0));
+                    same(__LINE__, values[0], values[1]);
+                    same(__LINE__, OURS(72, files[0], 1, 0), real(72, files[1], 1, 0, 0));
+                    OURS(3, files[0]); real(3, files[1], 0, 0, 0);
+                }
+            } else if (rand() % 20 == 0) {
+                break; // with some still on their way
+            }
+        }
+        for (int i = 0; i < 2; i++) real(3, pairs[1][i], 0, 0, 0);
+        linux_close_all(task.linux_program);
+        end_program();
+    }
+
+    // a socket inside itself, which nobody could ever free
+    int32_t pair[2];
+    new_disk();
+    snprintf(step, sizeof(step), "a socket inside itself");
+    CHECK(OURS(53, 1, 1, 0, ADDRESS(pair)) == 0);
+    for (int i = 0; i < 2; i++) {
+        uint8_t bytes[CMSG_SPACE(4)] = { 0 };
+        struct msghdr message = { .msg_iov = &(struct iovec) { "x", 1 }, .msg_iovlen = 1, .msg_control = bytes, .msg_controllen = sizeof(bytes) };
+        *(struct cmsghdr*) bytes = (struct cmsghdr) { .cmsg_len = CMSG_LEN(4), .cmsg_level = 1, .cmsg_type = 1 };
+        memcpy(CMSG_DATA((struct cmsghdr*) bytes), &pair[1 - i], 4);
+        CHECK(OURS(46, pair[i], ADDRESS(&message), 0) == -109);
+        memcpy(CMSG_DATA((struct cmsghdr*) bytes), &pair[i], 4);
+        CHECK(OURS(46, pair[i], ADDRESS(&message), 0) == (i == 0 ? 1 : -109));
+    }
+    linux_close_all(task.linux_program);
+    end_program();
+}
+
 static void test_socket_cases() {
     uint8_t data[2000] = { 0 };
     struct sockaddr_in internet = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK), .sin_port = htons(45671) };
@@ -1268,8 +1569,8 @@ static void test_socket_cases() {
     // a list that is too long, and open files
     struct msghdr message = { .msg_iov = (struct iovec*) data, .msg_iovlen = 2000 };
     CHECK(OURS(46, pair[0], ADDRESS(&message), 0) == -90 && OURS(46, pair[0], 1, 0) == -14);
-    message.msg_iovlen = 0; message.msg_controllen = 20;
-    CHECK(OURS(46, pair[0], ADDRESS(&message), 0) == -95);
+    message.msg_iovlen = 0; message.msg_controllen = 20; message.msg_control = (void*) 1;
+    CHECK(OURS(46, pair[0], ADDRESS(&message), 0) == -14);
 
     // several packets at once, as used for names of computers
     struct { struct msghdr msg_hdr; unsigned msg_len; } many[2] = { 0 };
@@ -1919,6 +2220,9 @@ int main() {
     disk = malloc(NUM_SECTORS * SECTOR_SIZE);
     CHECK(mkdtemp(folder) != NULL && chdir(folder) == 0);
 
+    test_locks();
+    test_program_locks();
+    test_shared_memory();
     test_special_cases();
     test_program_folders();
     test_read_only();
@@ -1927,6 +2231,7 @@ int main() {
     test_pipes();
     test_sockets();
     test_socket_cases();
+    test_sent_files();
     test_both_families();
     test_lists();
     test_list_cases();

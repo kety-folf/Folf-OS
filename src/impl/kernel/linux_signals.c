@@ -12,13 +12,13 @@
 // was doing is kept on its stack, and "rt_sigreturn" goes on with it.
 
 #define NUM_SIGNALS LINUX_SIGNALS
-#define SIGNAL_STOP 19
 #define ACTION_NORMAL 0
 #define ACTION_IGNORE 1
 #define FLAG_RESTART 0x10000000 // go on waiting after the signal
+#define FLAG_OTHER_STACK 0x08000000
 #define FLAG_NOT_BLOCKED 0x40000000 // it can come again while its function runs
 #define FLAG_ONCE 0x80000000
-#define NEVER_BLOCKED (SIGNAL_BIT(SIGNAL_KILL) | SIGNAL_BIT(SIGNAL_STOP))
+#define NEVER_BLOCKED (SIGNAL_BIT(SIGNAL_KILL) | SIGNAL_BIT(SIGNAL_PAUSE))
 
 // Those that mean the program itself found a problem
 #define PROBLEM_SIGNALS (SIGNAL_BIT(3) | SIGNAL_BIT(4) | SIGNAL_BIT(5) | SIGNAL_BIT(6) | SIGNAL_BIT(7) | SIGNAL_BIT(8) | SIGNAL_BIT(11))
@@ -29,13 +29,25 @@
 #define SAFE_FLAGS 0xCD5 // those of calculations, and the direction
 #define INTERRUPTS_ON 0x202
 
+#define STACK_IS_USED 1
+#define STACK_IS_OFF 2
+#define STACK_OFF_MEANWHILE 0x80000000 // not while a function runs
+#define SMALLEST_STACK 2048
+
+struct OtherStack {
+    uint64_t start;
+    uint32_t flags;
+    uint32_t unused;
+    uint64_t size;
+};
+
 // What the function finds on the stack. Programs know this layout.
 struct SignalFrame {
     uint64_t return_address;
 
     uint64_t flags;
     uint64_t link;
-    uint64_t stack[3];
+    struct OtherStack stack;
     uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
     uint64_t rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp, rip, rflags;
     uint16_t cs, gs, fs, ss;
@@ -300,6 +312,10 @@ static void give_up(int signal) {
         program_stop();
     }
 
+    if (program()->session != 0) {
+        program_crashed(); // it doesn't belong to this window, so another program tells the user
+    }
+
     // the same look as when the CPU finds a problem (see crash.c)
     if (!tasks_is_foreground()) {
         input_make_room();
@@ -317,8 +333,8 @@ static void give_up(int signal) {
 static bool is_target(const struct Task* other, int64_t number) {
     const struct Task* task = whole_program();
 
-    if (other->state == TASK_FREE || other->program != NULL || other->is_system || other->console != task->console) {
-        return false; // programs of other windows are none of its business
+    if (other->state == TASK_FREE || other->program != NULL || other->is_system || !tasks_are_near(other, task)) {
+        return false;
     }
     return number > 0 ? tasks_number(other) == number : other->group == (number == 0 ? task->group : -number);
 }
@@ -372,7 +388,7 @@ int64_t linux_send_thread_signal(int64_t program_number, int64_t number, uint64_
     if (signal > NUM_SIGNALS || number <= 0) {
         return LINUX_BAD_VALUE;
     }
-    if (other == NULL || other->state == TASK_FREE || other->is_system || other->console != tasks_current()->console
+    if (other == NULL || other->state == TASK_FREE || other->is_system || !tasks_are_near(other, tasks_current())
         || (program_number > 0 && tasks_number(tasks_program(other)) != program_number)) {
         return LINUX_NO_PROGRAM;
     }
@@ -387,13 +403,73 @@ int64_t linux_send_thread_signal(int64_t program_number, int64_t number, uint64_
 
 // ---- Running the function ----
 
-static bool make_frame(struct CpuState* state, int signal, uint64_t blocked) {
+static bool is_on_other_stack(uint64_t position) {
+    return position > thread()->signal_stack && position - thread()->signal_stack <= thread()->signal_stack_size
+        && !(thread()->signal_stack_flags & STACK_OFF_MEANWHILE);
+}
+
+static struct OtherStack get_stack(uint64_t position) {
+    struct OtherStack stack = { .start = thread()->signal_stack, .size = thread()->signal_stack_size };
+
+    stack.flags = stack.size == 0 ? STACK_IS_OFF : (is_on_other_stack(position) ? STACK_IS_USED : 0) | thread()->signal_stack_flags;
+    return stack;
+}
+
+int64_t linux_set_signal_stack(const struct CpuState* state, uint64_t address, uint64_t old) {
+    struct OtherStack before = get_stack(state->rsp);
+    struct OtherStack stack;
+
+    if (address != 0) {
+        if (!user_memory_check(address, sizeof(stack), false)) {
+            return LINUX_BAD_ADDRESS;
+        }
+        memcpy(&stack, (const void*) address, sizeof(stack));
+        uint32_t mode = stack.flags & ~STACK_OFF_MEANWHILE;
+
+        if (is_on_other_stack(state->rsp)) {
+            return LINUX_NOT_PERMITTED;
+        }
+        if (mode != 0 && mode != STACK_IS_USED && mode != STACK_IS_OFF) {
+            return LINUX_BAD_VALUE;
+        }
+        if (mode == STACK_IS_OFF) {
+            stack.start = 0;
+            stack.size = 0;
+        } else if (stack.size < SMALLEST_STACK) {
+            return LINUX_NO_MEMORY;
+        }
+    }
+    if (old != 0 && !user_memory_check(old, sizeof(before), true)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    if (address != 0) {
+        thread()->signal_stack = stack.start;
+        thread()->signal_stack_size = stack.size;
+        thread()->signal_stack_flags = stack.flags & STACK_OFF_MEANWHILE;
+    }
+    if (old != 0) {
+        memcpy((void*) old, &before, sizeof(before));
+    }
+    return 0;
+}
+
+// What the CPU found wrong, for the function of a signal. All 0 for other signals.
+struct Problem {
+    int reason;
+    uint64_t address;
+    uint64_t error_code;
+    uint64_t exception;
+};
+
+static bool make_frame(struct CpuState* state, int signal, uint64_t blocked, struct Problem problem) {
     const struct LinuxAction* action = &program()->actions[signal - 1];
     uint8_t floats[FLOATS_SIZE] __attribute__((aligned(16)));
-    uint64_t floats_address = (state->rsp - BELOW_STACK - FLOATS_SIZE) / 16 * 16;
+    bool is_other = (action->flags & FLAG_OTHER_STACK) && thread()->signal_stack_size != 0 && !is_on_other_stack(state->rsp);
+    uint64_t top = is_other ? thread()->signal_stack + thread()->signal_stack_size : state->rsp - BELOW_STACK;
+    uint64_t floats_address = (top - FLOATS_SIZE) / 16 * 16;
     uint64_t address = (floats_address - sizeof(struct SignalFrame)) / 16 * 16 - 8;
 
-    if (state->rsp < USER_LOW_START || !user_memory_check(address, state->rsp - BELOW_STACK - address, true)
+    if (top < USER_LOW_START || (is_other && address < thread()->signal_stack) || !user_memory_check(address, top - address, true)
         || action->function >= HIGHEST_ADDRESS) {
         return false;
     }
@@ -402,6 +478,7 @@ static bool make_frame(struct CpuState* state, int signal, uint64_t blocked) {
     memset(frame, 0, sizeof(*frame));
     *frame = (struct SignalFrame) {
         .return_address = action->return_address,
+        .stack = get_stack(state->rsp),
         .r8 = state->r8, .r9 = state->r9, .r10 = state->r10, .r11 = state->r11,
         .r12 = state->r12, .r13 = state->r13, .r14 = state->r14, .r15 = state->r15,
         .rdi = state->rdi, .rsi = state->rsi, .rbp = state->rbp, .rbx = state->rbx,
@@ -410,8 +487,16 @@ static bool make_frame(struct CpuState* state, int signal, uint64_t blocked) {
         .cs = state->cs, .ss = state->ss,
         .old_blocked = blocked, .blocked = blocked,
         .floats = floats_address,
+        .error_code = problem.error_code,
+        .exception = problem.exception,
+        .bad_address = problem.address,
         .signal = signal,
+        .info = { 0, problem.reason, 0, problem.address, problem.address >> 32 },
     };
+    if (thread()->signal_stack_flags & STACK_OFF_MEANWHILE) {
+        thread()->signal_stack_size = 0; // it comes back with the frame
+        thread()->signal_stack_flags = 0;
+    }
     __asm__ volatile ("fxsave %0" : "=m"(floats));
     memcpy((void*) floats_address, floats, sizeof(floats));
 
@@ -426,9 +511,21 @@ static bool make_frame(struct CpuState* state, int signal, uint64_t blocked) {
 }
 
 static bool is_repeated(int64_t call) {
-    // read, write, readv, writev, wait4, futex, and those of sockets
-    return call == 0 || call == 1 || call == 19 || call == 20 || call == 61 || call == 202
+    // read, write, readv, writev, wait4, locks, futex, and those of sockets
+    return call == 72 || call == 73 || call == 0 || call == 1 || call == 19 || call == 20 || call == 61 || call == 202
         || (call >= 42 && call <= 47) || call == 288;
+}
+
+// It runs as soon as the program does. What else has to wait until it is done?
+static void start_function(int signal, uint64_t old_blocked) {
+    struct LinuxAction* action = &program()->actions[signal - 1];
+    uint64_t bit = SIGNAL_BIT(signal);
+
+    tasks_current()->signals_blocked = (old_blocked | action->blocked | (action->flags & FLAG_NOT_BLOCKED ? 0 : bit)) & ~NEVER_BLOCKED;
+    if (action->flags & FLAG_ONCE) {
+        action->function = ACTION_NORMAL;
+        __atomic_and_fetch(&whole_program()->signals_caught, ~bit, __ATOMIC_SEQ_CST);
+    }
 }
 
 void linux_run_signals(struct CpuState* state, int64_t call) {
@@ -450,7 +547,12 @@ void linux_run_signals(struct CpuState* state, int64_t call) {
 
     if (!(whole->signals_caught & bit)) {
         task->signals_blocked = old_blocked;
-        if (!((whole->signals_ignored | HARMLESS_SIGNALS) & bit)) {
+        if (PAUSE_SIGNALS & ~whole->signals_ignored & bit) {
+            tasks_pause(signal);
+            if (task->is_stop_wanted) {
+                program_stop();
+            }
+        } else if (!((whole->signals_ignored | HARMLESS_SIGNALS) & bit)) {
             give_up(signal);
         }
         return;
@@ -461,14 +563,22 @@ void linux_run_signals(struct CpuState* state, int64_t call) {
         state->rip -= 2;
         state->rax = call;
     }
-    if (!make_frame(state, signal, old_blocked)) {
+    if (!make_frame(state, signal, old_blocked, (struct Problem) { 0 })) {
         give_up(SIGNAL_BAD_ADDRESS);
     }
-    task->signals_blocked = (old_blocked | action->blocked | (action->flags & FLAG_NOT_BLOCKED ? 0 : bit)) & ~NEVER_BLOCKED;
-    if (action->flags & FLAG_ONCE) {
-        action->function = ACTION_NORMAL;
-        __atomic_and_fetch(&whole->signals_caught, ~bit, __ATOMIC_SEQ_CST);
+    start_function(signal, old_blocked);
+}
+
+bool linux_catch_problem(struct CpuState* state, int signal, int reason, uint64_t address) {
+    uint64_t blocked = tasks_current()->signals_blocked;
+    struct Problem problem = { reason, address, state->error_code, state->exception };
+
+    // it can't go on without the function, so blocking doesn't help
+    if (!(whole_program()->signals_caught & ~blocked & SIGNAL_BIT(signal)) || !make_frame(state, signal, blocked, problem)) {
+        return false;
     }
+    start_function(signal, blocked);
+    return true;
 }
 
 int64_t linux_end_signal(struct CpuState* state) {
@@ -507,5 +617,10 @@ int64_t linux_end_signal(struct CpuState* state) {
     state->rip = frame.rip;
     state->rflags = (frame.rflags & SAFE_FLAGS) | INTERRUPTS_ON;
     tasks_current()->signals_blocked = frame.blocked & ~NEVER_BLOCKED;
+    if (!is_on_other_stack(frame.rsp) && (frame.stack.flags & STACK_IS_OFF || frame.stack.size >= SMALLEST_STACK)) {
+        thread()->signal_stack = frame.stack.start;
+        thread()->signal_stack_size = frame.stack.flags & STACK_IS_OFF ? 0 : frame.stack.size;
+        thread()->signal_stack_flags = frame.stack.flags & STACK_OFF_MEANWHILE;
+    }
     return frame.rax;
 }

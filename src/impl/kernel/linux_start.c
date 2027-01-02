@@ -146,7 +146,7 @@ static int64_t find_file(uint64_t path, struct Location* location) {
 static struct Stream* make_stream(uint64_t number, bool is_output) {
     const struct LinuxFile* file = linux_get_file(number);
 
-    if (file != NULL && file->kind == LINUX_TERMINAL) {
+    if (file != NULL && file->kind == LINUX_TERMINAL && file->stream == NULL) {
         return NULL;
     }
     if (file != NULL && file->stream != NULL && (is_output ? linux_can_write(file) : linux_can_read(file))) {
@@ -216,43 +216,36 @@ int64_t linux_replace(uint64_t path, uint64_t arguments, uint64_t settings) {
 // ---- Waiting for others ----
 
 #define WAIT_NOT 1 // only look
+#define WAIT_PAUSED 2
+#define WAIT_ENDED 4
+#define WAIT_CONTINUED 8
+#define WAIT_KEEP 0x01000000 // so that it can be asked again
+#define WAIT_FLAGS 0xE0000000 // about threads, which don't matter here
 
 static bool is_wanted(const struct Task* child, int64_t which) {
     return which == -1 || (which > 0 ? tasks_number(child) == which : child->group == (which == 0 ? tasks_program(tasks_current())->group : -which));
 }
 
-int64_t linux_wait_child(int64_t which, uint64_t address, int options, uint64_t usage) {
-    const struct Task* program = tasks_program(tasks_current());
+// What can be said about a child, as bits for waiting. 0 is nothing.
+static int get_news(const struct Task* child) {
+    return child->state == TASK_ENDED ? WAIT_ENDED : child->is_paused && child->pause_signal != 0 ? WAIT_PAUSED
+        : !child->is_paused && child->is_continue_new ? WAIT_CONTINUED : 0;
+}
 
-    if ((address != 0 && !user_memory_check(address, sizeof(int32_t), true))) {
-        return LINUX_BAD_ADDRESS;
-    }
+// Find a child with news. Returns its number, 0 if there is none yet, or what is wrong.
+static int64_t find_child(int64_t which, int options) {
+    const struct Task* program = tasks_program(tasks_current());
 
     while (true) {
         bool is_any = false;
 
         for (struct Task* child = program_next_child(program, NULL); child != NULL; child = program_next_child(program, child)) {
-            if (!is_wanted(child, which)) {
-                continue;
-            }
-            is_any = true;
-            if (child->state != TASK_ENDED) {
-                continue;
-            }
-
-            int32_t status = child->ending == ENDED ? (child->exit_code & 0xFF) << 8 : child->signal;
-            int64_t number = tasks_number(child);
-            if (usage != 0) {
-                int64_t result = linux_get_usage(usage);
-                if (result != 0) {
-                    return result;
+            if (is_wanted(child, which)) {
+                is_any = true;
+                if (get_news(child) & options) {
+                    return tasks_number(child);
                 }
             }
-            if (address != 0) {
-                memcpy((void*) address, &status, sizeof(status));
-            }
-            tasks_free(child);
-            return number;
         }
 
         if (!is_any) {
@@ -268,12 +261,96 @@ int64_t linux_wait_child(int64_t which, uint64_t address, int options, uint64_t 
     }
 }
 
+// The program knows it now.
+static void take_news(struct Task* child, int news) {
+    if (news == WAIT_ENDED) {
+        tasks_free(child);
+    } else if (news == WAIT_PAUSED) {
+        child->pause_signal = 0;
+    } else {
+        child->is_continue_new = false;
+    }
+}
+
+int64_t linux_wait_child(int64_t which, uint64_t address, int options, uint64_t usage) {
+    if (options & ~(WAIT_NOT | WAIT_PAUSED | WAIT_CONTINUED | WAIT_FLAGS)) {
+        return LINUX_BAD_VALUE;
+    }
+    if ((address != 0 && !user_memory_check(address, sizeof(int32_t), true))) {
+        return LINUX_BAD_ADDRESS;
+    }
+    int64_t number = find_child(which, options | WAIT_ENDED);
+    if (number <= 0) {
+        return number;
+    }
+
+    struct Task* child = tasks_get(number);
+    int news = get_news(child);
+    int32_t status = news == WAIT_PAUSED ? child->pause_signal << 8 | 0x7F : news == WAIT_CONTINUED ? 0xFFFF
+        : child->ending == ENDED ? (child->exit_code & 0xFF) << 8 : child->signal;
+    if (usage != 0) {
+        int64_t result = linux_get_usage(usage);
+        if (result != 0) {
+            return result;
+        }
+    }
+    if (address != 0) {
+        memcpy((void*) address, &status, sizeof(status));
+    }
+    take_news(child, news);
+    return number;
+}
+
+#define CHILD_EXITED 1
+#define CHILD_KILLED 2
+#define CHILD_PAUSED 5
+#define CHILD_CONTINUED 6
+
+int64_t linux_wait_any_child(int kind, int64_t which, uint64_t address, int options, uint64_t usage) {
+    int32_t info[32] = { 0 };
+
+    if (!(options & (WAIT_ENDED | WAIT_PAUSED | WAIT_CONTINUED)) || (options & ~(WAIT_NOT | WAIT_ENDED | WAIT_PAUSED | WAIT_CONTINUED | WAIT_KEEP | WAIT_FLAGS))
+        || kind < 0 || kind > 2 || (kind != 0 && which <= 0 && !(kind == 2 && which == 0))) {
+        return LINUX_BAD_VALUE; // 0 is for any, 1 for one, 2 for a group
+    }
+    if (address != 0 && !user_memory_check(address, sizeof(info), true)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    int64_t number = find_child(kind == 0 ? -1 : kind == 1 ? which : -which, options);
+    if (number < 0) {
+        return number;
+    }
+
+    if (number > 0) {
+        struct Task* child = tasks_get(number);
+        int news = get_news(child);
+        bool is_exit = news == WAIT_ENDED && child->ending == ENDED;
+
+        info[0] = SIGNAL_CHILD;
+        info[2] = is_exit ? CHILD_EXITED : news == WAIT_ENDED ? CHILD_KILLED : news == WAIT_PAUSED ? CHILD_PAUSED : CHILD_CONTINUED;
+        info[4] = number;
+        info[5] = linux_get_user();
+        info[6] = is_exit ? child->exit_code & 0xFF : news == WAIT_ENDED ? child->signal : news == WAIT_PAUSED ? child->pause_signal : SIGNAL_CONTINUE;
+        int64_t result = usage != 0 ? linux_get_usage(usage) : 0;
+        if (result != 0) {
+            return result;
+        }
+        if (!(options & WAIT_KEEP)) {
+            take_news(child, news);
+        }
+    }
+    if (address != 0) {
+        memcpy((void*) address, info, sizeof(info));
+    }
+    return 0;
+}
+
 // ---- Groups ----
 
 static struct Task* find_program(int64_t number) {
     struct Task* task = number == 0 ? tasks_program(tasks_current()) : number > 0 && number < MAX_TASKS ? tasks_get(number) : NULL;
 
-    return task != NULL && task->state != TASK_FREE && task->program == NULL && !task->is_system && task->console == tasks_current()->console ? task : NULL;
+    return task != NULL && task->state != TASK_FREE && task->program == NULL && !task->is_system && tasks_are_near(task, tasks_current()) ? task : NULL;
 }
 
 int64_t linux_get_group(int64_t number) {
@@ -318,7 +395,10 @@ int64_t linux_leave_group() {
     if (task->group == tasks_number(task)) {
         return LINUX_NOT_PERMITTED; // as on Linux, if it is the first one
     }
+    linux_terminal_leave(task->linux_program, tasks_number(task));
     task->group = tasks_number(task);
+    task->linux_program->session = task->group;
+    task->is_detached = true;
     return task->group;
 }
 

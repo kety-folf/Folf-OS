@@ -83,9 +83,6 @@ bool keyboard_has_typed();
 // Set a function to call again and again while a command line waits for a key.
 void keyboard_set_idle(void (*idle)());
 
-// Was Ctrl+Z pressed since the last call?
-bool keyboard_take_background_key();
-
 // Was Ctrl+C pressed in the shell since the last call? If so, also forget the
 // other keys. For commands that take long.
 bool keyboard_take_stop_key();

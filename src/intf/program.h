@@ -78,6 +78,9 @@ bool program_take_foreground();
 // until they end or Ctrl+Z is pressed.
 void program_wait(struct Task* task);
 
+// Let everything that was started together with this program go on after Ctrl+Z.
+void program_continue(struct Task* task);
+
 void program_print_background(const struct Task* task);
 
 // Tell the user about programs in the background that have ended.
@@ -92,11 +95,13 @@ bool program_is_any_left(); // is there anything to report?
 
 void program_stop_task(struct Task* task);
 void program_stop_all();
+void program_stop_detached(); // those that don't belong to any window, when the user leaves. Not services.
 
 // Shell commands. They get the words typed after the name, or NULL.
 void command_tasks(char* unused1, char* unused2);
 void command_stop(char* number, char* unused);
 void command_fg(char* number, char* unused);
+void command_bg(char* number, char* unused);
 
 // ---- For the program itself ----
 

@@ -87,6 +87,17 @@ struct MemoryPart {
 // Find the part after this one, in any memory. Start with everything 0. False at the end.
 bool user_memory_next_part(uint64_t memory, struct MemoryPart* part);
 
+// Put a page of shared memory in a free place (see shared_memory.h). If it must not change,
+// the program can't get the right to write to it later either.
+bool user_memory_set_shared(uint64_t address, uint64_t page, bool can_read, bool can_write, bool can_run, bool is_protected);
+
+// The real address of something in shared memory, or 0 if it isn't shared.
+uint64_t user_memory_find_shared(uint64_t address);
+bool user_memory_is_protected(uint64_t address);
+
+// Where the kernel can always use a real page.
+uint8_t* user_memory_reach(uint64_t page);
+
 // Is there a page here, or is its place kept free?
 bool user_memory_is_taken(uint64_t address);
 

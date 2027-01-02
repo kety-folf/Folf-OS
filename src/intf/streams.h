@@ -22,16 +22,29 @@ enum StreamKind {
     STREAM_PIPE_WRITER,
     STREAM_NOTHING, // empty, and throws everything away
     STREAM_SOCKET, // see sockets.h
+    STREAM_TERMINAL, // one that a program made, see terminals.h
 };
 
 struct Pipe; // see streams.c
 struct Socket;
+struct Terminal;
+
+// Something that goes along with what is written to a pipe, such as open files for the
+// program that reads it (see linux_sockets.c).
+struct Gift {
+    struct Gift* next;
+    uint64_t start; // which bytes it belongs to, counted from the first one ever
+    uint64_t end;
+    void (*forget)(struct Gift* gift); // nobody will get it
+};
 
 struct Stream {
     enum StreamKind kind;
     int users;
     struct Pipe* pipe;
     struct Socket* socket;
+    struct Terminal* terminal;
+    int terminal_end;
     struct SharedFile* file;
     uint64_t position; // in the file
     bool is_adding; // always write at the end of the file
@@ -43,6 +56,7 @@ struct Stream {
 #define STREAM_NO_READER -100 // nobody will ever read what is written
 #define STREAM_INTERRUPTED -101
 #define STREAM_MUST_WAIT -102 // only if waiting isn't allowed
+#define TERMINAL_NOT_YOURS -103 // or nobody has the other end
 // Sockets have more of them.
 
 // These return false or NULL if there is no memory.
@@ -51,6 +65,7 @@ struct Stream* stream_make_nothing();
 struct Stream* stream_make_file(struct SharedFile* file); // takes over the file
 void stream_tell(const struct Stream* stream, enum FatChange change); // something happened to its file
 struct Stream* stream_make_socket(struct Socket* socket); // the same
+struct Stream* stream_make_terminal(struct Terminal* terminal, int end); // the same
 
 enum StreamUse {
     STREAM_READ,
@@ -71,8 +86,17 @@ int64_t stream_read(struct Stream* stream, uint8_t* data, uint64_t size, bool ca
 // Look at what is in a pipe, but leave it there. Never waits.
 int64_t stream_peek(const struct Stream* stream, uint8_t* data, uint64_t size);
 
+// The same, but never more than what belongs to one gift, and without leaving it out of sight:
+// gift gets it or NULL, and left how much there still is of what belongs to it. After only
+// looking, it stays in the pipe.
+int64_t stream_read_gift(struct Stream* stream, uint8_t* data, uint64_t size, bool is_peek, struct Gift** gift, uint64_t* left);
+const struct Gift* stream_first_gift(const struct Stream* stream); // or NULL
+
 // Write everything. Less only if something went wrong halfway.
 int64_t stream_write(struct Stream* stream, const uint8_t* data, uint64_t size, bool can_wait);
+
+// The pipe gets this together with the last size bytes that were written.
+void stream_give(struct Stream* stream, struct Gift* gift, uint64_t size);
 
 // Would these not wait?
 bool stream_can_read(const struct Stream* stream);

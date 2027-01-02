@@ -34,6 +34,8 @@ struct Socket {
     bool is_connected;
     struct Stream* input; // NULL if that direction has ended
     struct Stream* output;
+    struct SocketOwner owner;
+    struct SocketOwner their_owner;
 
     bool is_listening;
     int room;
@@ -154,6 +156,8 @@ static bool join(struct Socket* one, struct Socket* other) {
     other->output = streams[1];
     other->input = streams[2];
     one->output = streams[3];
+    one->their_owner = other->owner;
+    other->their_owner = one->owner;
     one->is_connected = true;
     other->is_connected = true;
     return true;
@@ -395,6 +399,9 @@ static int64_t connect_local(struct Socket* socket, const struct SocketAddress* 
         if (server->num_visitors < server->room) {
             struct Socket* visitor = socket_make(SOCKET_LOCAL);
 
+            if (visitor != NULL) {
+                visitor->owner = server->owner;
+            }
             if (visitor == NULL || !join(socket, visitor)) {
                 memory_free(visitor);
                 return SOCKET_NO_MEMORY;
@@ -580,7 +587,9 @@ static int64_t read_packet(struct Socket* socket, uint8_t* data, uint64_t size, 
     return length;
 }
 
-static int64_t read_local(struct Socket* socket, uint8_t* data, uint64_t size, bool is_peek) {
+static int64_t read_local(struct Socket* socket, uint8_t* data, uint64_t size, struct SocketRead* how) {
+    how->gift = NULL;
+    how->left = 0;
     if (!socket->is_connected) {
         return SOCKET_WRONG_KIND;
     }
@@ -590,7 +599,15 @@ static int64_t read_local(struct Socket* socket, uint8_t* data, uint64_t size, b
     if (!stream_can_read(socket->input)) {
         return STREAM_MUST_WAIT; // even to read nothing
     }
-    return is_peek ? stream_peek(socket->input, data, size) : stream_read(socket->input, data, size, false);
+
+    int64_t result = stream_read_gift(socket->input, data, size, how->is_peek, &how->gift, &how->left);
+    if (how->gift != NULL && !how->takes_gift) {
+        if (!how->is_peek) {
+            how->gift->forget(how->gift);
+        }
+        how->gift = NULL;
+    }
+    return result;
 }
 
 int64_t socket_read(struct Socket* socket, uint8_t* data, uint64_t size, struct SocketRead* how) {
@@ -601,7 +618,7 @@ int64_t socket_read(struct Socket* socket, uint8_t* data, uint64_t size, struct 
             net_poll();
         }
 
-        int64_t result = socket->kind == SOCKET_LOCAL ? read_local(socket, data, size, how->is_peek)
+        int64_t result = socket->kind == SOCKET_LOCAL ? read_local(socket, data, size, how)
             : socket->kind == SOCKET_PACKETS ? read_packet(socket, data, size, how) : read_connection(socket, data, size, how->is_peek);
         if (result != STREAM_MUST_WAIT) {
             return result;
@@ -662,7 +679,7 @@ static int64_t write_packet(struct Socket* socket, const uint8_t* data, uint64_t
     return problem == 0 ? (int64_t) size : problem;
 }
 
-int64_t socket_write(struct Socket* socket, const uint8_t* data, uint64_t size, const struct SocketAddress* to, bool can_wait) {
+static int64_t write(struct Socket* socket, const uint8_t* data, uint64_t size, const struct SocketAddress* to, struct Gift* gift, bool can_wait) {
     uint64_t start = timer_ms();
     uint64_t done = 0;
 
@@ -673,6 +690,10 @@ int64_t socket_write(struct Socket* socket, const uint8_t* data, uint64_t size, 
         int64_t result = socket->kind == SOCKET_LOCAL ? write_local(socket, data + done, size - done)
             : write_connection(socket, data + done, size - done);
 
+        if (result > 0 && gift != NULL) {
+            stream_give(socket->output, gift, result);
+            gift = NULL;
+        }
         if (result >= 0) {
             done += result;
             if (done == size) {
@@ -688,6 +709,45 @@ int64_t socket_write(struct Socket* socket, const uint8_t* data, uint64_t size, 
             return done > 0 ? (int64_t) done : result;
         }
     }
+}
+
+int64_t socket_write(struct Socket* socket, const uint8_t* data, uint64_t size, const struct SocketAddress* to, bool can_wait) {
+    return write(socket, data, size, to, NULL, can_wait);
+}
+
+int64_t socket_write_gift(struct Socket* socket, const uint8_t* data, uint64_t size, struct Gift* gift, bool can_wait) {
+    return write(socket, data, size, NULL, gift, can_wait);
+}
+
+bool socket_gets(const struct Socket* socket, const struct Socket* writer, bool (*is_inside)(const struct Gift* gift, const struct Socket* writer)) {
+    if (socket->input != NULL) {
+        if (writer->output != NULL && writer->output->pipe == socket->input->pipe) {
+            return true;
+        }
+        for (const struct Gift* gift = stream_first_gift(socket->input); gift != NULL; gift = gift->next) {
+            if (is_inside(gift, writer)) {
+                return true;
+            }
+        }
+    }
+    for (int i = 0; i < socket->num_visitors; i++) {
+        if (socket_gets(socket->visitors[i], writer, is_inside)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void socket_set_owner(struct Socket* socket, struct SocketOwner owner) {
+    socket->owner = owner;
+}
+
+void socket_set_their_owner(struct Socket* socket, struct SocketOwner owner) {
+    socket->their_owner = owner;
+}
+
+struct SocketOwner socket_their_owner(const struct Socket* socket) {
+    return socket->their_owner;
 }
 
 // ---- The rest ----

@@ -24,7 +24,8 @@ struct Game; // see game.c
 struct LinuxProgram; // see linux_program.h
 struct LinuxThread;
 struct Console; // see console.h
-struct Stream; // see streams.h
+struct Stream;
+struct Identity; // see streams.h
 
 enum TaskState {
     TASK_FREE,
@@ -49,6 +50,12 @@ struct Task {
     uint64_t work; // how long it ran, also its threads (see cpu_cycles)
 
     struct Console* console; // where it prints
+
+    // A program that has a session of its own doesn't belong to a window, like a server.
+    // When the window closes it goes on without one. It can still use a window that it was
+    // given, and then that is its console until it is done.
+    bool is_detached;
+    struct Console* own_console; // meanwhile, or NULL
     bool wants_all_keys; // also arrows and such, when it reads what is typed
     bool wants_control_keys; // Ctrl and a letter, except C and Z
     bool wants_stop_keys; // also C and Z, which then do nothing else
@@ -65,6 +72,7 @@ struct Task {
     uint64_t user_memory; // while another task runs
     uint64_t thread_pointer; // see user_mode.h
 
+    const struct Identity* identity; // of a service, or NULL (see permissions.h)
     bool is_system; // the command line of a window, not a program
 
     // A program can have several threads: tasks that run at the same time in the same
@@ -75,6 +83,13 @@ struct Task {
     bool had_threads;
     bool is_ending; // how it ends can't change any more
     bool is_replacing; // it becomes another program, so only the other threads end
+
+    // A paused program does nothing until it gets SIGNAL_CONTINUE. Its parent can ask about
+    // both, and hears of each only once.
+    volatile bool is_paused;
+    volatile int pause_signal; // or 0 if the parent knows
+    volatile bool is_continue_new;
+    bool was_paused; // so its screen may have to be drawn again
 
     // Programs that belong together, such as those joined with "|". Ctrl+C stops all
     // of them, and each can read what is typed. 0 for a command line.
@@ -130,6 +145,15 @@ static inline struct Task* tasks_program(const struct Task* task) {
     return task->program != NULL ? task->program : (struct Task*) task;
 }
 
+static inline struct Console* tasks_console(const struct Task* task) {
+    return task->own_console != NULL ? task->own_console : task->console;
+}
+
+// Can they find each other? Programs of other windows are none of a program's business.
+static inline bool tasks_are_near(const struct Task* a, const struct Task* b) {
+    return a->identity == b->identity && (tasks_console(a) == tasks_console(b) || tasks_program(a)->is_detached || tasks_program(b)->is_detached);
+}
+
 // Get an unused task, or NULL. It starts at tasks_start, in the same folder and
 // on the same console.
 struct Task* tasks_new();
@@ -177,27 +201,39 @@ uint32_t tasks_load(int which);
 uint32_t tasks_started(); // ever
 uint64_t tasks_memory(const struct Task* task); // its number, for user_memory.h
 
-// Should the current task stop waiting, because it must end or got a signal?
+// Should the current task stop waiting, because it must end or got a signal? If its program
+// is paused, this only answers when it goes on.
 bool tasks_is_interrupted();
 
 // Ask for a program to end. For a Linux program that is a signal, which it may catch
 // or ignore. This can be used in interrupts.
+#define SIGNAL_HANG_UP 1 // the terminal is gone
 #define SIGNAL_INTERRUPT 2 // Ctrl+C
 #define SIGNAL_KILL 9 // always works
 #define SIGNAL_PIPE 13
 #define SIGNAL_ALARM 14
 #define SIGNAL_TERMINATE 15
 #define SIGNAL_CHILD 17
+#define SIGNAL_CONTINUE 18
+#define SIGNAL_PAUSE 19 // always works
+#define SIGNAL_PAUSE_KEY 20 // Ctrl+Z
 #define SIGNAL_WINDOW 28 // it has another size
 #define SIGNAL_BIT(signal) (1ull << ((signal) - 1))
 
-// Child, continue, urgent and window changes do nothing unless a program asks. Neither do
-// those that would only make it pause.
-#define HARMLESS_SIGNALS (SIGNAL_BIT(17) | SIGNAL_BIT(18) | SIGNAL_BIT(19) | SIGNAL_BIT(20) | SIGNAL_BIT(21) | SIGNAL_BIT(22) | SIGNAL_BIT(23) | SIGNAL_BIT(28))
+// Child, continue, urgent and window changes do nothing unless a program asks.
+#define HARMLESS_SIGNALS (SIGNAL_BIT(17) | SIGNAL_BIT(18) | SIGNAL_BIT(23) | SIGNAL_BIT(28))
+
+// These make it pause. The last two are for programs in the background that use the terminal.
+#define PAUSE_SIGNALS (SIGNAL_BIT(19) | SIGNAL_BIT(20) | SIGNAL_BIT(21) | SIGNAL_BIT(22))
 void tasks_interrupt(struct Task* task, int signal);
 void tasks_interrupt_thread(struct Task* task, int signal); // only this one may catch it
 void tasks_stop_threads(struct Task* program); // all except the first one
 void tasks_interrupt_group(const struct Task* task, int signal);
+
+// Pause the program of the current task, and wait here while it is paused. Use these only
+// where the kernel has nothing that other programs could need.
+void tasks_pause(int signal);
+void tasks_wait_if_paused();
 
 // This one runs as soon as it can, before all others. NULL for none.
 void tasks_set_urgent(struct Task* task);

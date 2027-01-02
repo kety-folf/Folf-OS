@@ -1,5 +1,6 @@
 #include "linux_calls.h"
 #include "bytes.h"
+#include "memory.h"
 #include "net.h"
 #include "sockets.h"
 #include "streams.h"
@@ -11,8 +12,7 @@
 
 // Sockets, as Linux programs know them. What they do is in sockets.c.
 //
-// Programs can't send open files to each other. Programs that could use that normally try
-// without it.
+// Over local ones, programs can also send open files to each other.
 
 #define FAMILY_NONE 0
 #define FAMILY_LOCAL 1
@@ -34,6 +34,9 @@
 #define NOW_DONT_WAIT 0x40
 #define NOW_ALL 0x100
 #define NOW_NO_SIGNAL 0x4000
+
+#define GET_CLOSE_ON_START 0x40000000 // files that come along
+#define EXTRA_IS_CUT 0x8 // in the answer
 
 #define MAX_LIST 1024
 #define MAX_PACKETS 1024
@@ -71,6 +74,28 @@ struct Message {
     uint64_t extra_size;
     int32_t flags;
 };
+
+// What comes before each thing that is sent along
+struct ExtraStart {
+    uint64_t size; // with this
+    int32_t level;
+    int32_t type;
+};
+
+#define EXTRA_LEVEL 1
+#define EXTRA_FILES 1
+#define EXTRA_OWNER 2 // who sends it
+#define MOST_FILES 253 // in one message
+#define MOST_FILES_SENT 1024 // that nobody got yet
+#define WHOLE_SIZE 32768 // what can come with files, at most
+
+struct FileGift {
+    struct Gift gift;
+    int count;
+    struct LinuxFile* files[MOST_FILES];
+};
+
+static int num_sent = 0; // of MOST_FILES_SENT
 
 struct MessageOfMany {
     struct Message message;
@@ -249,6 +274,10 @@ static int64_t get_kind(int family, int type, int protocol, enum SocketKind* kin
     return 0;
 }
 
+static struct SocketOwner get_owner() {
+    return (struct SocketOwner) { tasks_number(tasks_program(tasks_current())), linux_get_user(), linux_get_user() };
+}
+
 int64_t linux_make_socket(int family, int type, int protocol) {
     enum SocketKind kind;
     int64_t problem = get_kind(family, type, protocol, &kind);
@@ -280,6 +309,8 @@ int64_t linux_make_socket_pair(int family, int type, int protocol, uint64_t addr
     if (!socket_make_pair(pair)) {
         return LINUX_NO_MEMORY;
     }
+    socket_set_their_owner(pair[0], get_owner());
+    socket_set_their_owner(pair[1], get_owner());
     numbers[0] = linux_add_socket(pair[0], flags);
     if (numbers[0] < 0) {
         socket_close(pair[1]);
@@ -314,7 +345,11 @@ int64_t linux_listen(uint64_t number, int room) {
     struct Socket* socket;
     int64_t problem = get_socket(number, &socket);
 
-    return problem != 0 ? problem : translate_order(socket_listen(socket, room));
+    if (problem != 0) {
+        return problem;
+    }
+    socket_set_owner(socket, get_owner());
+    return translate_order(socket_listen(socket, room));
 }
 
 int64_t linux_accept(uint64_t number, uint64_t address, uint64_t size_address, int flags) {
@@ -363,6 +398,7 @@ int64_t linux_connect(uint64_t number, uint64_t address, uint64_t size) {
     if (result != 0) {
         return result;
     }
+    socket_set_owner(socket, get_owner());
     result = socket_connect(socket, &to, can_wait(number, 0));
     if (result == SOCKET_NOBODY && to.name[0] == '\0') {
         return LINUX_REFUSED; // there is no file that could be missing
@@ -429,10 +465,9 @@ int64_t linux_send(uint64_t number, uint64_t data, uint64_t size, int flags, uin
     return send(number, socket, (const void*) data, size, has_address ? &to : NULL, flags);
 }
 
-// from can be NULL. The result can be more than size for a packet that was cut off, but
-// only if the program asked for that.
-static int64_t receive(uint64_t number, struct Socket* socket, uint8_t* data, uint64_t size, struct SocketAddress* from, int flags, bool* is_cut) {
-    struct SocketRead how = { .can_wait = can_wait(number, flags), .is_peek = flags & NOW_PEEK, .from = from };
+// from and the gift in how are for who calls this. The result can be more than size for a
+// packet that was cut off, but only if the program asked for that.
+static int64_t receive(uint64_t number, struct Socket* socket, uint8_t* data, uint64_t size, int flags, struct SocketRead* how, bool* is_cut) {
     bool is_packet = socket_kind(socket) == SOCKET_PACKETS;
     uint64_t total = 0;
     int64_t result;
@@ -440,21 +475,24 @@ static int64_t receive(uint64_t number, struct Socket* socket, uint8_t* data, ui
     if (flags & NOW_URGENT) {
         return LINUX_BAD_VALUE;
     }
+    how->can_wait = can_wait(number, flags);
+    how->is_peek = flags & NOW_PEEK;
     do {
-        result = socket_read(socket, data + total, size - total, &how);
+        result = socket_read(socket, data + total, size - total, how);
         total += result > 0 ? result : 0;
-    } while (result > 0 && total < size && (flags & NOW_ALL) && !is_packet && !how.is_peek);
+    } while (result > 0 && total < size && (flags & NOW_ALL) && !is_packet && !how->is_peek && how->gift == NULL);
 
     if (result < 0 && total == 0) {
         return result == SOCKET_WRONG_KIND ? LINUX_BAD_VALUE : linux_stream_result(result, false);
     }
-    *is_cut = is_packet && how.whole_size > total;
-    return *is_cut && (flags & NOW_WHOLE_SIZE) ? how.whole_size : total;
+    *is_cut = is_packet && how->whole_size > total;
+    return *is_cut && (flags & NOW_WHOLE_SIZE) ? how->whole_size : total;
 }
 
 int64_t linux_receive(uint64_t number, uint64_t data, uint64_t size, int flags, uint64_t address, uint64_t size_address) {
     struct Socket* socket;
     struct SocketAddress from;
+    struct SocketRead how = { .from = &from };
     bool is_cut;
     int64_t result = get_socket(number, &socket);
 
@@ -464,7 +502,7 @@ int64_t linux_receive(uint64_t number, uint64_t data, uint64_t size, int flags, 
     if (!user_memory_check(data, size, true)) {
         return LINUX_BAD_ADDRESS;
     }
-    result = receive(number, socket, (uint8_t*) data, size, &from, flags, &is_cut);
+    result = receive(number, socket, (uint8_t*) data, size, flags, &how, &is_cut);
     if (result >= 0) {
         // only for packets, others know who it is
         int64_t problem = give_address(address, size_address, socket, socket_kind(socket) == SOCKET_PACKETS ? &from : NULL);
@@ -525,6 +563,159 @@ static int64_t send_parts(uint64_t number, struct Socket* socket, const struct M
     return total > 0 ? total : send(number, socket, NULL, 0, NULL, flags);
 }
 
+// ---- Sending files ----
+
+static void forget_files(struct Gift* gift) {
+    struct FileGift* files = (struct FileGift*) gift;
+
+    num_sent -= files->count;
+    for (int i = 0; i < files->count; i++) {
+        linux_release_file(files->files[i]);
+    }
+    memory_free(files);
+}
+
+static bool is_inside(const struct Gift* gift, const struct Socket* writer) {
+    const struct FileGift* files = (const struct FileGift*) gift;
+
+    for (int i = 0; i < files->count; i++) {
+        const struct Stream* stream = files->files[i]->stream;
+
+        if (stream != NULL && stream->kind == STREAM_SOCKET && socket_gets(stream->socket, writer, is_inside)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static int64_t add_files(struct FileGift* files, uint64_t numbers, uint64_t count) {
+    if (count > (uint64_t) (MOST_FILES - files->count)) {
+        return LINUX_BAD_VALUE;
+    }
+    for (uint64_t i = 0; i < count; i++) {
+        uint32_t number;
+        memcpy(&number, (const uint32_t*) numbers + i, sizeof(number));
+
+        struct LinuxFile* file = linux_look_at_file(number);
+        if (file == NULL) {
+            return LINUX_BAD_FILE;
+        }
+        linux_keep_file(file);
+        files->files[files->count++] = file;
+        num_sent++;
+    }
+    return 0;
+}
+
+// Read what should be sent along. The gift stays NULL if that is nothing.
+static int64_t read_extra(const struct Socket* socket, const struct Message* message, struct Gift** gift) {
+    struct FileGift* files;
+    int64_t problem = 0;
+
+    *gift = NULL;
+    if (message->extra_size < sizeof(struct ExtraStart)) {
+        return 0;
+    }
+    if (socket_kind(socket) != SOCKET_LOCAL) {
+        return LINUX_NOT_SUPPORTED;
+    }
+    if (!user_memory_check(message->extra, message->extra_size, false)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    files = memory_alloc(sizeof(*files));
+    if (files == NULL) {
+        return LINUX_NO_MEMORY;
+    }
+    files->gift.forget = forget_files;
+    files->count = 0;
+
+    for (uint64_t at = 0; problem == 0 && message->extra_size - at >= sizeof(struct ExtraStart);) {
+        struct ExtraStart start;
+
+        memcpy(&start, (const void*) (message->extra + at), sizeof(start));
+        if (start.size < sizeof(start) || start.size > message->extra_size - at) {
+            problem = LINUX_BAD_VALUE;
+        } else if (start.level == EXTRA_LEVEL && start.type == EXTRA_FILES) {
+            problem = add_files(files, message->extra + at + sizeof(start), (start.size - sizeof(start)) / sizeof(int32_t));
+        } else if (start.level == EXTRA_LEVEL && start.type != EXTRA_OWNER) {
+            problem = LINUX_BAD_VALUE;
+        }
+        at += (start.size + 7) / 8 * 8;
+        if (at > message->extra_size) {
+            break;
+        }
+    }
+    // a socket that is only in something that it would have to read itself would stay forever
+    if (problem == 0 && (num_sent > MOST_FILES_SENT || is_inside(&files->gift, socket))) {
+        problem = LINUX_TOO_MANY_INSIDE;
+    }
+    if (problem != 0 || files->count == 0) {
+        forget_files(&files->gift);
+        return problem;
+    }
+    *gift = &files->gift;
+    return 0;
+}
+
+// Linux never mixes what comes with files with what comes later. So it must be written at
+// once.
+static int64_t send_with_gift(uint64_t number, struct Socket* socket, const struct Message* message, struct Gift* gift, int flags) {
+    uint64_t size = 0;
+    uint64_t used = 0;
+    struct ListItem item;
+
+    for (uint64_t i = 0; i < message->count && size < WHOLE_SIZE; i++) {
+        if (!get_item(message, i, false, &item)) {
+            return LINUX_BAD_ADDRESS;
+        }
+        size += item.size < WHOLE_SIZE - size ? item.size : WHOLE_SIZE - size;
+    }
+    uint8_t* data = memory_alloc(size + 1);
+    if (data == NULL) {
+        return LINUX_NO_MEMORY;
+    }
+    for (uint64_t i = 0; i < message->count && used < size; i++) {
+        uint64_t length = get_item(message, i, false, &item) ? item.size : 0;
+
+        length = length < size - used ? length : size - used;
+        memcpy(data + used, (const void*) item.address, length);
+        used += length;
+    }
+    int64_t result = socket_write_gift(socket, data, used, gift, can_wait(number, flags));
+    memory_free(data);
+    return linux_stream_result(result, !(flags & NOW_NO_SIGNAL));
+}
+
+// Give the program the files. Returns how much of its room was used.
+static uint64_t give_files(const struct FileGift* files, const struct Message* message, int flags, bool* is_cut) {
+    uint64_t room = message->extra_size;
+    int fitting = room <= sizeof(struct ExtraStart) ? 0 : (room - sizeof(struct ExtraStart)) / sizeof(int32_t) < (uint64_t) files->count
+        ? (int) ((room - sizeof(struct ExtraStart)) / sizeof(int32_t)) : files->count;
+    int done = 0;
+
+    if (!user_memory_check(message->extra, sizeof(struct ExtraStart) + fitting * sizeof(int32_t), true)) {
+        fitting = 0;
+    }
+    while (done < fitting) {
+        int32_t number = linux_give_number(files->files[done], flags & GET_CLOSE_ON_START);
+
+        if (number < 0) {
+            break;
+        }
+        memcpy((void*) (message->extra + sizeof(struct ExtraStart) + done * sizeof(number)), &number, sizeof(number));
+        done++;
+    }
+    *is_cut = done < files->count;
+    if (done == 0) {
+        return 0;
+    }
+
+    struct ExtraStart start = { sizeof(start) + done * sizeof(int32_t), EXTRA_LEVEL, EXTRA_FILES };
+    memcpy((void*) message->extra, &start, sizeof(start));
+    uint64_t used = (start.size + 7) / 8 * 8;
+    return used < room ? used : room;
+}
+
 // A packet must be sent as a whole.
 static int64_t send_packet(uint64_t number, struct Socket* socket, const struct Message* message, int flags) {
     uint8_t data[UDP_MAX_DATA];
@@ -563,8 +754,18 @@ int64_t linux_send_message(uint64_t number, uint64_t address, int flags) {
     if (problem != 0) {
         return problem;
     }
-    if (message.extra_size != 0) {
-        return LINUX_NOT_SUPPORTED; // such as open files
+    struct Gift* gift;
+    problem = read_extra(socket, &message, &gift);
+    if (problem != 0) {
+        return problem;
+    }
+    if (gift != NULL) {
+        int64_t result = send_with_gift(number, socket, &message, gift, flags);
+
+        if (result <= 0) {
+            forget_files(gift);
+        }
+        return result;
     }
     return socket_kind(socket) == SOCKET_PACKETS ? send_packet(number, socket, &message, flags) : send_parts(number, socket, &message, flags);
 }
@@ -591,7 +792,9 @@ int64_t linux_send_messages(uint64_t number, uint64_t address, uint64_t count, i
     return done;
 }
 
-static int64_t receive_parts(uint64_t number, struct Socket* socket, const struct Message* message, int flags) {
+static int64_t receive_parts(uint64_t number, struct Socket* socket, const struct Message* message, int flags, struct Gift** gift) {
+    struct SocketRead how = { .takes_gift = true };
+    uint64_t left = 0; // that came together with the gift
     int64_t total = 0;
     bool is_all_empty = true;
     bool is_cut;
@@ -605,9 +808,21 @@ static int64_t receive_parts(uint64_t number, struct Socket* socket, const struc
         if (item.size == 0) {
             continue;
         }
+        if (*gift != NULL && left == 0) {
+            break;
+        }
+        if (*gift != NULL && item.size > left) {
+            item.size = left;
+        }
         is_all_empty = false;
         bool must_wait = total == 0 || (flags & NOW_ALL);
-        int64_t result = receive(number, socket, (uint8_t*) item.address, item.size, NULL, must_wait ? flags : flags | NOW_DONT_WAIT, &is_cut);
+        int64_t result = receive(number, socket, (uint8_t*) item.address, item.size, must_wait ? flags : flags | NOW_DONT_WAIT, &how, &is_cut);
+        if (*gift == NULL) {
+            *gift = how.gift;
+            left = how.left;
+        } else {
+            left -= result > 0 ? result : 0;
+        }
         if (result < 0) {
             return total > 0 ? total : result;
         }
@@ -616,20 +831,25 @@ static int64_t receive_parts(uint64_t number, struct Socket* socket, const struc
             break;
         }
     }
-    return is_all_empty ? receive(number, socket, NULL, 0, NULL, flags, &is_cut) : total;
+    if (is_all_empty) {
+        total = receive(number, socket, NULL, 0, flags, &how, &is_cut);
+        *gift = how.gift;
+    }
+    return total;
 }
 
 static int64_t receive_packet(uint64_t number, struct Socket* socket, const struct Message* message, struct SocketAddress* from, int flags, bool* is_cut) {
     uint8_t data[UDP_MAX_DATA];
     uint64_t room = 0;
     uint64_t used = 0;
+    struct SocketRead how = { .from = from };
 
     for (uint64_t i = 0; i < message->count && room < sizeof(data); i++) {
         uint64_t size = ((const struct ListItem*) message->list)[i].size;
         room = size < sizeof(data) - room ? room + size : sizeof(data);
     }
 
-    int64_t result = receive(number, socket, data, room, from, flags, is_cut);
+    int64_t result = receive(number, socket, data, room, flags, &how, is_cut);
     for (uint64_t i = 0; result > 0 && i < message->count && used < room && used < (uint64_t) result; i++) {
         struct ListItem item;
         memcpy(&item, (const struct ListItem*) message->list + i, sizeof(item));
@@ -658,10 +878,16 @@ int64_t linux_receive_message(uint64_t number, uint64_t address, int flags) {
     if (result != 0) {
         return result;
     }
+    struct Gift* gift = NULL;
+    bool is_extra_cut = false;
     bool is_packet = socket_kind(socket) == SOCKET_PACKETS;
-    result = is_packet ? receive_packet(number, socket, &message, &from, flags, &is_cut) : receive_parts(number, socket, &message, flags);
+    result = is_packet ? receive_packet(number, socket, &message, &from, flags, &is_cut) : receive_parts(number, socket, &message, flags, &gift);
     if (result < 0) {
         return result;
+    }
+    message.extra_size = gift != NULL ? give_files((const struct FileGift*) gift, &message, flags, &is_extra_cut) : 0;
+    if (gift != NULL && !(flags & NOW_PEEK)) {
+        forget_files(gift); // the program has its own numbers for them now
     }
 
     int64_t size = is_packet && message.address != 0 ? write_address(message.address, message.address_size, socket, &from) : 0;
@@ -669,8 +895,7 @@ int64_t linux_receive_message(uint64_t number, uint64_t address, int flags) {
         return size;
     }
     message.address_size = size;
-    message.extra_size = 0;
-    message.flags = is_cut ? NOW_WHOLE_SIZE : 0;
+    message.flags = (is_cut ? NOW_WHOLE_SIZE : 0) | (is_extra_cut ? EXTRA_IS_CUT : 0) | (flags & GET_CLOSE_ON_START);
     memcpy((void*) address, &message, sizeof(message));
     return result;
 }
@@ -686,6 +911,7 @@ int64_t linux_receive_message(uint64_t number, uint64_t address, int flags) {
 #define SETTING_PROBLEM 4
 #define SETTING_SEND_ROOM 7
 #define SETTING_RECEIVE_ROOM 8
+#define SETTING_OWNER 17 // of the other side
 #define SETTING_RECEIVE_TIME 20
 #define SETTING_SEND_TIME 21
 #define SETTING_IS_LISTENING 30
@@ -794,6 +1020,7 @@ static int64_t get_setting(struct Socket* socket, int level, int setting, int32_
 int64_t linux_get_socket(uint64_t number, int level, int setting, uint64_t address, uint64_t size_address) {
     struct Socket* socket;
     struct Time time;
+    struct SocketOwner owner;
     int32_t value;
     int32_t size;
     const void* answer = &value;
@@ -819,6 +1046,13 @@ int64_t linux_get_socket(uint64_t number, int level, int setting, uint64_t addre
         time = (struct Time) { limit / 1000, limit % 1000 * 1000 };
         answer = &time;
         answer_size = sizeof(time);
+    } else if (level == LEVEL_SOCKET && setting == SETTING_OWNER) {
+        owner = socket_their_owner(socket);
+        if (owner.program == 0) {
+            owner = (struct SocketOwner) { 0, -1, -1 };
+        }
+        answer = &owner;
+        answer_size = sizeof(owner);
     } else {
         problem = get_setting(socket, level, setting, &value);
         if (problem != 0) {

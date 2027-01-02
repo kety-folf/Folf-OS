@@ -2,7 +2,9 @@
 #include "console.h"
 #include "linux_calls.h"
 #include "memory.h"
+#include "streams.h"
 #include "string.h"
+#include "terminals.h"
 #include "user_memory.h"
 
 // Linux programs read about the computer and other programs in /proc, which looks like a
@@ -225,9 +227,18 @@ static void write_file_name(struct Text* text, const struct LinuxFile* file, int
         text_add(text, file->kind == LINUX_PROC_FOLDER || file->is_proc ? file->text : "");
         return;
     }
+    if (file->kind == LINUX_TERMINAL && file->stream != NULL) {
+        bool is_keeper = file->stream->terminal_end == TERMINAL_KEEPER;
+
+        text_add(text, is_keeper ? "/dev/ptmx" : "/dev/pts/");
+        if (!is_keeper) {
+            text_add_number(text, terminal_number(file->stream->terminal));
+        }
+        return;
+    }
     text_add(text, get_kind_name(file->kind));
     if (file->kind == LINUX_TERMINAL) {
-        text_add_number(text, console_number(console_current()));
+        text_add_number(text, console_number(file->input->console));
     } else if (file->kind == LINUX_PIPE || file->kind == LINUX_SOCKET) {
         text_add_line(text, "", number, "]");
     }
@@ -262,6 +273,9 @@ int64_t linux_proc_read_link(const char* name, uint64_t address, uint64_t size) 
     }
     if ((int64_t) size <= 0) {
         return LINUX_BAD_VALUE;
+    }
+    if (place.task != NULL && place.task->identity != tasks_current()->identity) {
+        return LINUX_NO_PERMISSION; // a service, or what someone else is doing
     }
     if (place.task == NULL) {
         text_add_number(&text, tasks_number(tasks_program(tasks_current())));

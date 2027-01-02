@@ -27,6 +27,9 @@ struct StartRequest {
 // ---- Printing ----
 
 int64_t program_call_print_on_screen(uint64_t address, uint64_t size) {
+    if (tasks_current()->identity != NULL && tasks_current()->output != NULL) {
+        return program_call_print(address, size); // a service has no screen, but a log
+    }
     if (!user_memory_check(address, size, false)) {
         return PROBLEM_BAD_ADDRESS;
     }

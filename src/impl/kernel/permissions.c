@@ -1,10 +1,22 @@
 #include "permissions.h"
 #include "accounts.h"
 #include "string.h"
+#include "tasks.h"
 
 static struct Drive* installed_drive = NULL;
 static char user[ACCOUNT_NAME_SIZE] = "";
 static bool is_admin = false;
+static struct Drive* service_drive = NULL;
+
+static const struct Identity* get_identity() {
+    const struct Task* task = tasks_current();
+
+    return task != NULL ? task->identity : NULL;
+}
+
+void permissions_set_service_drive(struct Drive* drive) {
+    service_drive = drive;
+}
 
 void permissions_set_user(struct Drive* drive, const char* name, bool admin) {
     installed_drive = drive;
@@ -14,19 +26,19 @@ void permissions_set_user(struct Drive* drive, const char* name, bool admin) {
 }
 
 const char* permissions_user() {
-    return user;
+    return get_identity() != NULL ? get_identity()->name : user;
 }
 
 bool permissions_is_admin() {
-    return is_admin;
+    return get_identity() != NULL ? get_identity()->is_admin : is_admin;
 }
 
 bool permissions_is_portable() {
-    return installed_drive == NULL;
+    return permissions_installed_drive() == NULL;
 }
 
 struct Drive* permissions_installed_drive() {
-    return installed_drive;
+    return get_identity() != NULL ? service_drive : installed_drive;
 }
 
 // Get the first two names in a path, and count them all. A file can have a
@@ -75,7 +87,7 @@ enum FatResult permissions_check(const struct Location* location, enum Access ac
     char names[2][FAT_NAME_SIZE];
     int count;
 
-    if (installed_drive == NULL || location->drive != installed_drive) {
+    if (permissions_is_portable() || location->drive != permissions_installed_drive()) {
         return FAT_OK;
     }
 
@@ -86,14 +98,14 @@ enum FatResult permissions_check(const struct Location* location, enum Access ac
 
     if (same_name(names[0], "boot")) {
         bool is_accounts = same_name(names[1], "accounts.a") || same_name(names[1], "accounts.b");
-        return is_admin && !is_accounts ? FAT_OK : FAT_NOT_ALLOWED;
+        return permissions_is_admin() && !is_accounts ? FAT_OK : FAT_NOT_ALLOWED;
     }
-    if (is_admin) {
+    if (permissions_is_admin()) {
         return FAT_OK;
     }
 
     if (same_name(names[0], "home") && count >= 2) {
-        if (!same_name(names[1], user)) {
+        if (!same_name(names[1], permissions_user())) {
             return FAT_NOT_ALLOWED;
         }
         // everything inside it, but the folder itself has to stay

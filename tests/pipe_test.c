@@ -51,6 +51,10 @@ static bool disk_flush(struct BlockDevice* device) { (void) device; return true;
 static struct BlockDevice device = { .num_sectors = NUM_SECTORS, .read = disk_read, .write = disk_write, .flush = disk_flush, .read_many = disk_read_many };
 
 struct Task* tasks_current() { return &task; }
+struct Task* tasks_get(int number) { (void) number; return &task; }
+void tasks_interrupt(struct Task* to, int signal) { (void) to; (void) signal; }
+struct LinuxTerminal;
+void linux_terminal_init(struct LinuxTerminal* terminal) { (void) terminal; }
 struct Location* location_current() { return &task.folder; }
 struct Drive* drives_find(const char* name) { (void) name; return NULL; }
 bool tasks_is_interrupted() { return task.is_stop_wanted; }
