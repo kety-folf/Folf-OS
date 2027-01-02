@@ -202,24 +202,57 @@ static struct LinuxFile* make_file(enum LinuxFileKind kind, int flags) {
     return file;
 }
 
-// Where programs look for the certificates to trust. Each Linux has its own place.
 static void use_window(struct LinuxFile* file, struct LinuxInput* input) {
     file->input = input;
     input->users++;
 }
 
+// OpenSSL can also look in a folder, where each certificate is in a file named after a part of
+// its hash: "4042bcee.0". It uses everything that is in such a file, so it can get the whole list.
+static bool is_hashed_certificate(const char* name) {
+    static const char* const folders[] = { "/etc/ssl/certs/", "/usr/lib/ssl/certs/" };
+
+    for (int i = 0; i < 2; i++) {
+        size_t length = strlen(folders[i]);
+
+        if (strlen(name) == length + 10 && memcmp(name, folders[i], length) == 0 && strcmp(name + length + 8, ".0") == 0) {
+            for (const char* digit = name + length; *digit != '.'; digit++) {
+                if (!((*digit >= '0' && *digit <= '9') || (*digit >= 'a' && *digit <= 'f'))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+// Where programs look for the certificates to trust. Each Linux has its own place.
 static bool is_certificate_list(const char* name) {
-    return strcmp(name, "/etc/ssl/certs/ca-certificates.crt") == 0 || strcmp(name, "/usr/lib/ssl/cert.pem") == 0
+    return is_hashed_certificate(name) || strcmp(name, "/etc/ssl/certs/ca-certificates.crt") == 0 || strcmp(name, "/usr/lib/ssl/cert.pem") == 0
         || strcmp(name, "/etc/ssl/cert.pem") == 0 || strcmp(name, "/etc/pki/tls/certs/ca-bundle.crt") == 0;
+}
+
+// "/etc//hosts" is the same as "/etc/hosts".
+static void join_slashes(char* path) {
+    char* to = path;
+
+    for (const char* from = path; *from != '\0'; from++) {
+        if (*from != '/' || from[1] != '/') {
+            *to++ = *from;
+        }
+    }
+    *to = '\0';
 }
 
 // Linux programs look in two files to find other computers by name, and in another one for
 // certificates. If the user hasn't made those, they get what Folf-OS has itself.
-static bool make_text(const char* name, struct LinuxFile* file) {
+static bool make_text(char* name, struct LinuxFile* file) {
     static const char hosts[] = "127.0.0.1 localhost\n::1 localhost\n";
     static const char server[] = "nameserver ";
     char* text = file->text;
 
+    join_slashes(name);
     file->data = (const uint8_t*) text;
     if (is_certificate_list(name)) {
         file->data = built_in_certificates(&file->size);

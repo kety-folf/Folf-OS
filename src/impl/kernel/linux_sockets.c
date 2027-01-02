@@ -6,7 +6,9 @@
 #include "streams.h"
 #include "string.h"
 #include "tasks.h"
+#include "timer.h"
 #include "user_memory.h"
+#include "x11.h"
 
 #include <stddef.h>
 
@@ -338,6 +340,9 @@ int64_t linux_name_socket(uint64_t number, uint64_t address, uint64_t size) {
     if (problem == 0) {
         problem = read_address(address, size, socket, &name);
     }
+    if (problem == 0 && socket_kind(socket) == SOCKET_LOCAL && !x11_is_allowed() && x11_is_server(&name)) {
+        return LINUX_NAME_TAKEN;
+    }
     return problem != 0 ? problem : translate_order(socket_name(socket, &name));
 }
 
@@ -377,6 +382,20 @@ int64_t linux_accept(uint64_t number, uint64_t address, uint64_t size_address, i
     return linux_add_socket(visitor, FLAG_BOTH | flags);
 }
 
+#define X11_TIME 5000 // ms to start it
+
+// The first program with a window has to wait until there is a server for it.
+static int64_t connect_x11(struct Socket* socket, const struct SocketAddress* to, bool can_wait) {
+    uint64_t start = timer_ms();
+    int64_t result = x11_is_allowed() ? socket_connect(socket, to, can_wait) : SOCKET_NOBODY;
+
+    while (result == SOCKET_NOBODY && timer_ms() - start < X11_TIME && !tasks_is_interrupted() && x11_want()) {
+        timer_rest();
+        result = socket_connect(socket, to, can_wait);
+    }
+    return result;
+}
+
 int64_t linux_connect(uint64_t number, uint64_t address, uint64_t size) {
     struct Socket* socket;
     struct SocketAddress to;
@@ -399,7 +418,11 @@ int64_t linux_connect(uint64_t number, uint64_t address, uint64_t size) {
         return result;
     }
     socket_set_owner(socket, get_owner());
-    result = socket_connect(socket, &to, can_wait(number, 0));
+    if (socket_kind(socket) == SOCKET_LOCAL && x11_is_server(&to)) {
+        result = connect_x11(socket, &to, can_wait(number, 0));
+    } else {
+        result = socket_connect(socket, &to, can_wait(number, 0));
+    }
     if (result == SOCKET_NOBODY && to.name[0] == '\0') {
         return LINUX_REFUSED; // there is no file that could be missing
     }

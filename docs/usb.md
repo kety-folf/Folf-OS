@@ -50,7 +50,7 @@ it fails. So an old file can never end up on the next flash drive.
 
 ## Limits
 
-- It was only tried in VMware until now, not with real devices. VMware can't start from a
+- It was only tried in VMware and QEMU until now, not with real devices. VMware can't start from a
   flash drive, so there only the part after the loader was tried.
 - The PC needs a USB 3 or USB 2 controller. Nearly all since about 2002 have one.
 - On a USB 2 controller, USB 1 devices such as keyboards only work behind a USB 2 hub. Many

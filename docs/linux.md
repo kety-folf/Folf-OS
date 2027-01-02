@@ -104,7 +104,7 @@ computer. Programs from older Linux systems need two more libraries for names li
 
 Programs such as `wget` check who a server is with a list of certificates. Folf-OS has
 the list of Mozilla, and programs find it where they expect it, for example at
-`/etc/ssl/certs/ca-certificates.crt`. It is a part of the kernel file, so `update` can
+`/etc/ssl/certs/ca-certificates.crt`, or under a hash in that folder. It is a part of the kernel file, so `update` can
 bring a newer one. To trust others, make a file there yourself: then programs get that
 one instead. The list is in [src/data](../src/data/certificates.pem), with its license.
 
@@ -118,6 +118,7 @@ The clock of the PC must be right, because certificates are only valid for some 
 | The shells `dash` and `bash` 5 from Debian 13 | Work, with pipes, functions, `trap`, background programs and Ctrl+C. A test script gives the same results as on Linux. Only `dash` was also tried by typing commands. |
 | `vim.tiny`, `nano`, `less`, `whiptail`, `watch`, `tput`, `stty` from Debian 13 | Work |
 | `wget` and `openssl` from Debian 13 | Work, with http and https. They refuse servers with a wrong or old certificate. |
+| Programs with windows, such as `xterm` and `dillo` from Debian 13 | Work, see [x11.md](x11.md) |
 | `make` and `touch` from Debian 13 | Work: `make` only makes what is older than its sources |
 | `top`, `ps`, `free`, `uptime` and `pgrep` from Debian 13 | Work. They show users as numbers. |
 | Python 3.13 from Debian 13 | Works: files, threads, `json`, `zlib`, `hashlib`, `asyncio`, sockets and starting programs. It also needs the folder `/usr/lib/python3.13`. |
@@ -150,6 +151,7 @@ rustc -O --target x86_64-unknown-linux-musl hello.rs
 | | |
 |---|---|
 | Text | `printf`, `scanf`, colors, reading single keys, and waiting for one |
+| Windows | Those of X11, see [x11.md](x11.md) |
 | Screen | What the `linux` terminal can do: moving, colors, lines, and a second screen |
 | Network | Connections, servers and packets (TCP and UDP, IPv4 and IPv6), and connections inside the computer, which can also pass on open files |
 | Files | Everything usual, also changing a part, adding to the end, renaming and folders |
@@ -171,7 +173,7 @@ windows work as usual. Ctrl+D ends what you type, as on Linux.
 
 ## What doesn't work yet
 
-- Anything with its own windows
+- 3D graphics, and some other things in windows (see [x11.md](x11.md))
 - Starting another program in place of this one (`exec`) from a thread that isn't the
   first. From the first one it works.
 - Most letters that aren't in Western Europe: they are shown as `?`.

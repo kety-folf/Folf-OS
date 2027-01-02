@@ -70,6 +70,18 @@ void keyboard_forget_typed();
 void keyboard_set_desktop(bool is_running, bool wants_all);
 int keyboard_next_desktop_key(); // or 0
 
+// For windows whose programs want to know when each key goes down and up (see
+// pixel_windows.h). The desktop still gets its own keys.
+struct RawKey {
+    uint16_t key; // as in keyboard_handle_key, and RAW_EXTENDED
+    bool is_pressed;
+    uint8_t held; // before this key: 1 is Shift, 2 Caps Lock, 4 Ctrl, 8 Alt
+};
+#define RAW_EXTENDED 0x100
+void keyboard_keep_raw(bool is_wanted);
+bool keyboard_next_raw(struct RawKey* key); // false if there is none
+uint8_t keyboard_held();
+
 // ---- For typing ----
 
 // Type something in the focused window, like a key does. False if there is no room now.

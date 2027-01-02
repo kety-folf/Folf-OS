@@ -22,6 +22,7 @@ void mouse_handle_byte(uint8_t byte);
 #define MOUSE_USB 1
 #define MOUSE_BUTTON_LEFT (1 << 0)
 #define MOUSE_BUTTON_RIGHT (1 << 1)
+#define MOUSE_BUTTON_MIDDLE (1 << 2)
 void mouse_count_others(int change);
 void mouse_move(int kind, int x, int y, uint8_t buttons);
 void mouse_turn(int steps); // the wheel. Down is positive here too.
@@ -32,6 +33,8 @@ struct MouseChange {
     bool was_clicked; // the left button went down since the last call
     bool was_right_clicked;
     bool is_down;
+    uint8_t clicked; // all buttons that went down, as above
+    uint8_t buttons; // that are down now
     int wheel; // steps down since the last call, or up if it is negative
 };
 

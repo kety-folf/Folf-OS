@@ -15,6 +15,7 @@
 #include "memory.h"
 #include "net.h"
 #include "permissions.h"
+#include "pixel_windows.h"
 #include "print.h"
 #include "program.h"
 #include "shell.h"
@@ -33,6 +34,8 @@
 #define BLINK_TIME 500
 #define NOTICE_TIME 6000
 #define TRIAL_TIME 20000 // for a new size of the screen
+#define LEAVE_TIME 3000 // for programs to close their windows
+#define PATIENCE 2000 // with a program that doesn't notice that someone wants to close it
 
 // ---- Windows ----
 
@@ -50,12 +53,18 @@
 #define DRAG_START 6 // pixels before a maximized window comes loose
 #define CASCADE 28 // between windows that were opened after each other
 
-#define MAX_WINDOWS (MAX_CONSOLES - 1)
+#define MAX_TEXT_WINDOWS (MAX_CONSOLES - 1) // with a command line
+#define MAX_PIXEL_WINDOWS 48 // of programs that draw every pixel
+#define MAX_WINDOWS (MAX_TEXT_WINDOWS + MAX_PIXEL_WINDOWS)
+#define TITLE_SIZE 64
+#define MIN_PIXELS_WIDTH 96 // or the buttons don't fit
+#define MIN_PIXELS_HEIGHT 16
 
 enum WindowState {
     WINDOW_FREE,
     WINDOW_OPEN,
     WINDOW_CLOSING, // not visible, but its programs may still be stopping
+    WINDOW_MENU, // of a program. It has no frame, and is on top of everything else.
 };
 
 enum WindowPart {
@@ -79,40 +88,55 @@ struct Window {
     bool is_minimized;
     bool is_maximized;
     bool is_full_screen;
-    struct Console* console;
+    struct Console* console; // this and the task are NULL for windows with pixels
     struct Task* task;
     int x; // may be outside the screen
     int y;
     int width; // of the text. The frame is around it.
     int height;
     struct Area normal; // the same when it is not maximized or on the full screen
-    char title[TASK_NAME_SIZE];
+    char title[TITLE_SIZE];
     char program[PATH_SIZE]; // what to start with, or empty
     char file[PATH_SIZE]; // what it gets, or empty
 
     // What was drawn: each cell, and CELL_CURSOR if the cursor is there.
-    uint32_t cells[CONSOLE_MAX_ROWS][CONSOLE_MAX_COLUMNS];
+    uint32_t (*cells)[CONSOLE_MAX_COLUMNS];
     int columns;
     int rows;
     bool is_game;
     bool is_resized; // everything must be drawn
     uint32_t font_version;
     uint32_t pixels_version;
+
+    // Only if its program draws every pixel (see pixel_windows.h)
+    struct Task* owner; // or NULL
+    uint32_t* pixels; // row after row, in the size below. NULL if there was no memory.
+    int pixels_width;
+    int pixels_height;
+    struct PixelWindow limits; // and its pointer
+    uint64_t close_time; // when someone wanted to close it, or 0
 };
 
 #define CELL_CURSOR (1 << 16)
 #define CELL_MARKED (1 << 17) // with the mouse
 
 #define WINDOW_PAGES ((MAX_WINDOWS * sizeof(struct Window) + PAGE_SIZE - 1) / PAGE_SIZE)
+#define CELLS_SIZE (CONSOLE_MAX_ROWS * sizeof(uint32_t[CONSOLE_MAX_COLUMNS]))
+#define CELL_PAGES ((MAX_TEXT_WINDOWS * CELLS_SIZE + PAGE_SIZE - 1) / PAGE_SIZE)
 
-static struct Window* windows; // stays there once it was needed
+static struct Window* windows; // stays there once it was needed. Those with text come first.
+static uint32_t (*all_cells)[CONSOLE_MAX_COLUMNS];
 static struct Window* order[MAX_WINDOWS]; // the open ones, and the last is on top
 static int num_open;
+static struct Window* menus[MAX_PIXEL_WINDOWS]; // of programs, and the last is on top
+static int num_menus;
 static int num_started; // since the desktop started
 
 static bool is_running = false;
 static volatile bool is_end_wanted;
 static volatile enum DesktopEnd wanted_end;
+static uint64_t leave_until; // when programs must have closed their windows, or 0
+static enum DesktopEnd leave_end; // and what to do then
 
 // What a program wants to open
 static volatile bool is_window_wanted;
@@ -141,6 +165,14 @@ static struct Window* held_window; // or NULL, also for an icon
 static int press_x;
 static int press_y;
 static bool is_dragging_files; // see clipboard.h for which ones
+
+// The mouse and the keys for windows with pixels
+static struct Window* hovered_pixels; // where the mouse is, or NULL
+static struct Window* grabbed_pixels; // where a button went down, until all are released
+static struct Task* grab_owner; // its program, also if the window closed meanwhile
+static uint8_t pixel_buttons; // that are down there
+static struct Window* keys_window; // or NULL
+static bool is_pointer_old; // another shape is needed
 
 // Text that is being marked, in a window whose program doesn't use the mouse
 static struct Window* marked_window; // or NULL
@@ -250,6 +282,9 @@ static void add_damage(struct Area area) {
 // ---- Where things are ----
 
 static struct Area window_area(const struct Window* window) {
+    if (window->state == WINDOW_MENU) {
+        return (struct Area) { window->x, window->y, window->width, window->height };
+    }
     // with a black line around it
     return (struct Area) { window->x - 1, window->y - 1, window->width + FRAME_WIDTH + 2, window->height + FRAME_HEIGHT + 2 };
 }
@@ -259,6 +294,9 @@ static struct Area title_area(const struct Window* window) {
 }
 
 static struct Area text_area(const struct Window* window) {
+    if (window->state == WINDOW_MENU) {
+        return window_area(window);
+    }
     return (struct Area) { window->x + BORDER, window->y + BORDER + TITLE_HEIGHT, window->width, window->height };
 }
 
@@ -411,6 +449,22 @@ static void draw_window_text(const struct Window* window, const struct Area* are
     canvas_set_clip(area->x, area->y, area->width, area->height);
 }
 
+// What its program has drawn. A new part may still be missing.
+static void draw_pixels(const struct Window* window, const struct Area* area) {
+    struct Area text = text_area(window);
+    struct Area visible = intersect(&text, area);
+    struct Area drawn = { text.x, text.y, window->pixels_width, window->pixels_height };
+
+    canvas_set_clip(visible.x, visible.y, visible.width, visible.height);
+    if (window->pixels == NULL || !contains(&drawn, &visible)) {
+        canvas_fill(visible.x, visible.y, visible.width, visible.height, COLOR_FACE);
+    }
+    if (window->pixels != NULL) {
+        canvas_picture(text.x, text.y, window->pixels_width, window->pixels_height, window->pixels);
+    }
+    canvas_set_clip(area->x, area->y, area->width, area->height);
+}
+
 static void draw_window(const struct Window* window, const struct Area* area) {
     struct Area outside = window_area(window);
     struct Area title = title_area(window);
@@ -429,7 +483,12 @@ static void draw_window(const struct Window* window, const struct Area* area) {
         draw_button(window, PART_MAXIMIZE);
         draw_button(window, PART_CLOSE);
     }
-    if (overlaps(&text, area)) {
+    if (!overlaps(&text, area)) {
+        return;
+    }
+    if (window->owner != NULL) {
+        draw_pixels(window, area);
+    } else {
         draw_window_text(window, area);
     }
 }
@@ -506,6 +565,13 @@ static void draw_area(struct Area area) {
     if (is_bar_visible() && overlaps(&bar, &area)) {
         draw_bar();
     }
+    for (int i = 0; i < num_menus; i++) {
+        struct Area place = window_area(menus[i]);
+
+        if (overlaps(&place, &area)) {
+            draw_pixels(menus[i], &area);
+        }
+    }
     if (is_menu_open && overlaps(&menu, &area)) {
         draw_menu();
     }
@@ -552,7 +618,7 @@ static const char* last_name(const char* path) {
 static void update_title(struct Window* window) {
     const struct Task* task = window->console->foreground;
     const char* title = task != window->task ? task->name : window->program[0] != '\0' ? last_name(window->program) : "Command line";
-    char shown[TASK_NAME_SIZE];
+    char shown[TITLE_SIZE];
 
     copy_name(shown, built_in_title(title), sizeof(shown));
     if (strcmp(window->title, shown) != 0) {
@@ -618,6 +684,9 @@ static void update_windows(uint64_t now) {
     bool is_blink_on = now / BLINK_TIME % 2 == 0;
 
     for (int i = 0; i < num_open; i++) {
+        if (order[i]->owner != NULL) {
+            continue; // its program says when something changes
+        }
         update_title(order[i]);
         update_text(order[i], is_blink_on && order[i] == top_window() && !is_menu_open);
         if (order[i]->is_game) {
@@ -635,6 +704,78 @@ static void update_windows(uint64_t now) {
 
 // ---- Opening, closing and choosing windows ----
 
+void desktop_read_pointer(struct PixelEvent* event) {
+    *event = (struct PixelEvent) { .x = mouse_x, .y = mouse_y, .screen_x = mouse_x, .screen_y = mouse_y, .held = keyboard_held(),
+        .time = timer_ms() };
+    event->buttons = (pixel_buttons & MOUSE_BUTTON_LEFT ? 1 : 0) | (pixel_buttons & MOUSE_BUTTON_MIDDLE ? 2 : 0)
+        | (pixel_buttons & MOUSE_BUTTON_RIGHT ? 4 : 0);
+}
+
+// Tell a program what happened to its window, or to the screen if that is NULL.
+static void tell_program(const struct Task* owner, const struct Window* window, enum PixelEventKind kind, uint32_t key, uint32_t held) {
+    struct PixelEvent event;
+
+    desktop_read_pointer(&event);
+    event.kind = kind;
+    event.key = key;
+    event.held = held;
+    if (window != NULL) {
+        struct Area text = text_area(window);
+        bool is_size = kind == PIXELS_RESIZED;
+        bool is_place = kind == PIXELS_MOVED_WINDOW;
+
+        event.window = window - windows + 1;
+        event.x = is_size ? text.width : is_place ? text.x : mouse_x - text.x;
+        event.y = is_size ? text.height : is_place ? text.y : mouse_y - text.y;
+    }
+    pixel_events_add(owner, &event);
+}
+
+static void tell(const struct Window* window, enum PixelEventKind kind) {
+    tell_program(window->owner, window, kind, 0, keyboard_held());
+}
+
+// Programs close their menus when something else is clicked. That isn't for the program
+// that was clicked itself, or NULL.
+static void tell_outside(const struct Task* clicked) {
+    for (int i = MAX_TEXT_WINDOWS; i < MAX_WINDOWS; i++) {
+        const struct Task* owner = windows[i].state != WINDOW_FREE ? windows[i].owner : NULL;
+        bool is_told = owner == NULL || owner == clicked;
+
+        for (int other = MAX_TEXT_WINDOWS; other < i; other++) {
+            is_told |= windows[other].state != WINDOW_FREE && windows[other].owner == owner;
+        }
+        if (!is_told) {
+            tell_program(owner, NULL, PIXELS_CLICK_OUTSIDE, 0, keyboard_held());
+        }
+    }
+}
+
+// Only one window hears of the keys.
+static void update_keys_window(struct Window* window) {
+    if (window != keys_window) {
+        if (keys_window != NULL) {
+            tell(keys_window, PIXELS_LOST_KEYS);
+        }
+        keyboard_keep_raw(false); // forget those for another window
+        keys_window = window;
+        if (window != NULL) {
+            tell(window, PIXELS_HAS_KEYS);
+        }
+    }
+    keyboard_keep_raw(window != NULL);
+}
+
+static void send_raw_keys() {
+    struct RawKey key;
+
+    while (keyboard_next_raw(&key)) {
+        if (keys_window != NULL) {
+            tell_program(keys_window->owner, keys_window, key.is_pressed ? PIXELS_KEY_DOWN : PIXELS_KEY_UP, key.key, key.held);
+        }
+    }
+}
+
 // Give the keys to the window on top. Call after every change of the order.
 static void update_focus() {
     struct Window* window = top_window();
@@ -644,7 +785,9 @@ static void update_focus() {
         console_focus(console);
         speaker_stop(); // the game that started it is not in front any more
     }
+    is_pointer_old = true; // something else can be below it
     keyboard_set_desktop(true, is_menu_open);
+    update_keys_window(window != NULL && window->owner != NULL && !is_menu_open ? window : NULL);
 }
 
 static int find_place(const struct Window* window) {
@@ -711,7 +854,101 @@ static void forget(const struct Window* window) {
     pressed_window = pressed_window == window ? NULL : pressed_window;
 }
 
+// The same for a window that won't come back.
+static void forget_pixels(const struct Window* window) {
+    hovered_pixels = hovered_pixels == window ? NULL : hovered_pixels;
+    grabbed_pixels = grabbed_pixels == window ? NULL : grabbed_pixels;
+    keys_window = keys_window == window ? NULL : keys_window;
+}
+
 // ---- Sizes ----
+
+static uint64_t count_pages(int width, int height) {
+    return ((uint64_t) width * height * sizeof(uint32_t) + PAGE_SIZE - 1) / PAGE_SIZE;
+}
+
+static void free_pixels(struct Window* window) {
+    if (window->pixels != NULL) {
+        pages_free(window->pixels, count_pages(window->pixels_width, window->pixels_height));
+        window->pixels = NULL;
+    }
+}
+
+#define KEEP_FREE_PAGES 2048 // 8 MB for everything else
+
+// Give a window pixels for its size, and keep what was there. Without enough memory it still
+// has the old ones, and the rest stays empty.
+static bool resize_pixels(struct Window* window) {
+    uint64_t count = count_pages(window->width, window->height);
+    uint32_t* old = window->pixels;
+
+    if (old != NULL && window->width == window->pixels_width && window->height == window->pixels_height) {
+        return true;
+    }
+    uint32_t* pixels = pages_available_for_kernel() > count + KEEP_FREE_PAGES ? pages_alloc(count) : NULL;
+    if (pixels == NULL) {
+        return false;
+    }
+    for (int y = 0; y < window->height; y++) {
+        uint32_t* row = &pixels[(uint64_t) y * window->width];
+        int same = old == NULL || y >= window->pixels_height ? 0 : window->width < window->pixels_width ? window->width : window->pixels_width;
+
+        memcpy(row, old + (same > 0 ? (uint64_t) y * window->pixels_width : 0), same * sizeof(uint32_t));
+        for (int x = same; x < window->width; x++) {
+            row[x] = COLOR_FACE;
+        }
+    }
+    free_pixels(window);
+    window->pixels = pixels;
+    window->pixels_width = window->width;
+    window->pixels_height = window->height;
+    return true;
+}
+
+// The nearest size that the program and the screen allow. Some windows only grow in steps,
+// such as whole letters.
+static int fit_pixels(int size, int base, int step, int least, int most, int room) {
+    most = most > 0 && most < room ? most : room;
+    least = least < most ? least : most;
+    size = limit(size, least, most);
+    if (step > 1 && size > base) {
+        size = base + (size - base) / step * step;
+        size += size < least && size + step <= most ? step : 0;
+    }
+    return size;
+}
+
+static int fit_pixels_width(const struct Window* window, int width, int room) {
+    const struct PixelWindow* limits = &window->limits;
+    int least = limits->least_width > MIN_PIXELS_WIDTH ? limits->least_width : MIN_PIXELS_WIDTH;
+    int most = limits->most_width > 0 && limits->most_width < least ? least : limits->most_width;
+
+    return fit_pixels(width, limits->base_width, limits->step_width, least, most, room);
+}
+
+static int fit_pixels_height(const struct Window* window, int height, int room) {
+    const struct PixelWindow* limits = &window->limits;
+    int least = limits->least_height > MIN_PIXELS_HEIGHT ? limits->least_height : MIN_PIXELS_HEIGHT;
+    int most = limits->most_height > 0 && limits->most_height < least ? least : limits->most_height;
+
+    return fit_pixels(height, limits->base_height, limits->step_height, least, most, room);
+}
+
+static int most_width() {
+    return limit(canvas_width() - FRAME_WIDTH, 1, PIXELS_MOST);
+}
+
+static int most_height() {
+    return limit(canvas_height() - BAR_HEIGHT - FRAME_HEIGHT, 1, PIXELS_MOST);
+}
+
+// Some windows always have the same size, and would only get an empty part.
+static bool can_grow(const struct Window* window) {
+    const struct PixelWindow* limits = &window->limits;
+
+    return window->owner == NULL || ((limits->most_width <= 0 || limits->most_width > limits->least_width)
+        && (limits->most_height <= 0 || limits->most_height > limits->least_height));
+}
 
 // Put a window where it belongs now, and give its console the right size.
 static void place_window(struct Window* window) {
@@ -725,9 +962,22 @@ static void place_window(struct Window* window) {
     }
 
     add_damage(window_area(window));
+    bool is_moved = place.x != window->x || place.y != window->y;
     window->x = place.x;
     window->y = place.y;
-    if (place.width != window->width || place.height != window->height) {
+    if (window->owner != NULL) {
+        bool is_resized = place.width != window->width || place.height != window->height;
+
+        window->width = place.width;
+        window->height = place.height;
+        resize_pixels(window);
+        if (is_moved) {
+            tell(window, PIXELS_MOVED_WINDOW);
+        }
+        if (is_resized) {
+            tell(window, PIXELS_RESIZED);
+        }
+    } else if (place.width != window->width || place.height != window->height) {
         window->width = place.width;
         window->height = place.height;
         window->is_resized = true;
@@ -743,6 +993,9 @@ static void place_window(struct Window* window) {
 }
 
 static void toggle_maximized(struct Window* window) {
+    if (!can_grow(window)) {
+        return;
+    }
     if (window->is_full_screen) {
         window->is_full_screen = false;
     } else {
@@ -753,6 +1006,9 @@ static void toggle_maximized(struct Window* window) {
 }
 
 static void toggle_full_screen(struct Window* window) {
+    if (!can_grow(window)) {
+        return;
+    }
     window->is_full_screen = !window->is_full_screen;
     forget(window);
     place_window(window);
@@ -802,9 +1058,55 @@ static void hide(struct Window* window) {
     update_focus();
 }
 
+static void hide_menu(struct Window* window) {
+    int place = 0;
+
+    while (menus[place] != window) {
+        place++;
+    }
+    add_damage(window_area(window));
+    num_menus--;
+    for (; place < num_menus; place++) {
+        menus[place] = menus[place + 1];
+    }
+}
+
+// Nothing has to end first, because its program goes on.
+static void remove_pixels(struct Window* window) {
+    forget_pixels(window);
+    if (window->state == WINDOW_MENU) {
+        hide_menu(window);
+    } else {
+        hide(window);
+    }
+    pixel_events_forget(window->owner, window - windows + 1);
+    free_pixels(window);
+    window->owner = NULL;
+    window->state = WINDOW_FREE;
+}
+
 static void close_window(struct Window* window) {
+    if (window->owner != NULL) {
+        window->owner->is_stop_wanted = true;
+        remove_pixels(window);
+        return;
+    }
     window->console->is_closing = true;
     hide(window);
+}
+
+// Its program closes it. Only one that doesn't even look at what happens is stopped.
+static void ask_pixels_to_close(struct Window* window) {
+    uint64_t now = timer_ms();
+
+    if (pixel_events_has(window->owner, window - windows + 1, PIXELS_ASK_CLOSE)) {
+        if (now - window->close_time > PATIENCE) {
+            window->owner->is_stop_wanted = true;
+        }
+        return;
+    }
+    window->close_time = now;
+    tell(window, PIXELS_ASK_CLOSE);
 }
 
 // A program with something that isn't saved asks about it, and then ends itself. If it doesn't
@@ -812,6 +1114,10 @@ static void close_window(struct Window* window) {
 static bool ask_to_close(struct Window* window) {
     struct Console* console = window->console;
 
+    if (window->owner != NULL) {
+        ask_pixels_to_close(window);
+        return true;
+    }
     if (!console->foreground->wants_to_close || console->is_close_waiting) {
         close_window(window);
         return false;
@@ -826,18 +1132,55 @@ static bool ask_all_to_close() {
     for (int i = num_open - 1; i >= 0; i--) {
         const struct Console* console = order[i]->console;
 
-        if (console->foreground->wants_to_close && !console->is_close_waiting) {
+        if (console != NULL && console->foreground->wants_to_close && !console->is_close_waiting) {
             return ask_to_close(order[i]);
         }
     }
     return false;
 }
 
+#define ANSWER_TIME 60000 // ms. If someone wants to leave again within it, that is the answer.
+
+// The same for windows with pixels, which takes a moment. Returns false if there is nothing
+// to wait for.
+static bool ask_pixels_before_leaving(enum DesktopEnd end) {
+    uint64_t now = timer_ms();
+    bool is_asked = false;
+
+    for (int i = num_open - 1; i >= 0; i--) {
+        if (order[i]->owner != NULL && (order[i]->close_time == 0 || now - order[i]->close_time > ANSWER_TIME)) {
+            ask_pixels_to_close(order[i]);
+            is_asked = true;
+        }
+    }
+    leave_until = is_asked ? now + LEAVE_TIME : 0;
+    leave_end = end;
+    return is_asked;
+}
+
+static void check_leaving() {
+    bool is_done = true;
+
+    if (leave_until == 0) {
+        return;
+    }
+    for (int i = 0; i < num_open; i++) {
+        is_done &= order[i]->owner == NULL;
+    }
+    if (is_done) {
+        leave_until = 0;
+        desktop_end(leave_end);
+    } else if (timer_ms() >= leave_until) {
+        leave_until = 0;
+        show_notice("A program is still open. Close it first, or choose that again.");
+    }
+}
+
 // Clean up after windows whose command line has ended. Returns how many are left.
 static int collect_ended() {
     int count = 0;
 
-    for (int i = 0; i < MAX_WINDOWS; i++) {
+    for (int i = 0; i < MAX_TEXT_WINDOWS; i++) {
         struct Window* window = &windows[i];
 
         if (window->state != WINDOW_FREE && window->task->state == TASK_ENDED) {
@@ -856,7 +1199,7 @@ static int collect_ended() {
 
 // The task of each window starts here.
 static void run_window() {
-    for (int i = 0; i < MAX_WINDOWS; i++) {
+    for (int i = 0; i < MAX_TEXT_WINDOWS; i++) {
         if (windows[i].state != WINDOW_FREE && windows[i].task == tasks_current()) {
             shell_run_window(windows[i].program, windows[i].file);
             return;
@@ -868,10 +1211,10 @@ static void open_window(const char* program, const char* file) {
     struct Window* window = windows;
     const char* name = last_name(program);
 
-    while (window < windows + MAX_WINDOWS && window->state != WINDOW_FREE) {
+    while (window < windows + MAX_TEXT_WINDOWS && window->state != WINDOW_FREE) {
         window++;
     }
-    struct Console* console = window < windows + MAX_WINDOWS ? console_open() : NULL;
+    struct Console* console = window < windows + MAX_TEXT_WINDOWS ? console_open() : NULL;
     if (console == NULL) {
         show_notice("There are too many windows. Close one first.");
         return;
@@ -885,6 +1228,7 @@ static void open_window(const char* program, const char* file) {
 
     int step = num_started++ % 6;
     memset(window, 0, sizeof(*window));
+    window->cells = all_cells + (window - windows) * CONSOLE_MAX_ROWS;
     window->state = WINDOW_OPEN;
     window->console = console;
     window->task = task;
@@ -930,6 +1274,206 @@ bool desktop_open_window(const char* program, const char* file) {
     copy_name(wanted_file, file, sizeof(wanted_file));
     is_window_wanted = true;
     return true;
+}
+
+// ---- Windows with pixels ----
+
+static int read_limit(int size) {
+    return limit(size, 0, PIXELS_MOST);
+}
+
+static void set_limits(struct Window* window, const struct PixelWindow* wanted) {
+    window->limits.least_width = read_limit(wanted->least_width);
+    window->limits.least_height = read_limit(wanted->least_height);
+    window->limits.most_width = read_limit(wanted->most_width);
+    window->limits.most_height = read_limit(wanted->most_height);
+    window->limits.base_width = read_limit(wanted->base_width);
+    window->limits.base_height = read_limit(wanted->base_height);
+    window->limits.step_width = read_limit(wanted->step_width);
+    window->limits.step_height = read_limit(wanted->step_height);
+}
+
+static void set_title(struct Window* window, const struct PixelWindow* wanted) {
+    memcpy(window->title, wanted->title, sizeof(window->title));
+    window->title[sizeof(window->title) - 1] = '\0';
+}
+
+// The title always stays on the screen.
+static void set_pixels_place(struct Window* window, int x, int y) {
+    window->normal.x = limit(limit(x, -PIXELS_MOST, 2 * PIXELS_MOST) - BORDER, KEEP_VISIBLE - window->normal.width - FRAME_WIDTH, canvas_width() - KEEP_VISIBLE);
+    window->normal.y = limit(limit(y, -PIXELS_MOST, 2 * PIXELS_MOST) - BORDER - TITLE_HEIGHT, 0, canvas_height() - BAR_HEIGHT - TITLE_HEIGHT - BORDER);
+}
+
+static void tell_result(const struct Window* window, struct PixelWindow* wanted) {
+    struct Area text = text_area(window);
+
+    wanted->x = text.x;
+    wanted->y = text.y;
+    wanted->width = text.width;
+    wanted->height = text.height;
+}
+
+int desktop_open_pixels(struct Task* owner, struct PixelWindow* wanted) {
+    struct Window* window = windows + MAX_TEXT_WINDOWS;
+    bool is_menu = wanted->flags & PIXELS_MENU;
+
+    while (window < windows + MAX_WINDOWS && window->state != WINDOW_FREE) {
+        window++;
+    }
+    if (!is_running || is_end_wanted || window == windows + MAX_WINDOWS) {
+        return 0;
+    }
+    memset(window, 0, sizeof(*window));
+    window->owner = owner;
+    window->limits.pointer = wanted->pointer;
+    set_limits(window, wanted);
+    set_title(window, wanted);
+    window->normal.width = is_menu ? limit(wanted->width, 1, PIXELS_MOST) : fit_pixels_width(window, wanted->width, most_width());
+    window->normal.height = is_menu ? limit(wanted->height, 1, PIXELS_MOST) : fit_pixels_height(window, wanted->height, most_height());
+    if (is_menu) {
+        window->normal.x = limit(wanted->x, -PIXELS_MOST, 2 * PIXELS_MOST);
+        window->normal.y = limit(wanted->y, -PIXELS_MOST, 2 * PIXELS_MOST);
+    } else if (wanted->x == PIXELS_ANYWHERE) {
+        int step = num_started++ % 6;
+
+        window->normal.x = limit((canvas_width() - window->normal.width - FRAME_WIDTH) / 4 + step * CASCADE, 0,
+            limit(canvas_width() - window->normal.width - FRAME_WIDTH, 0, canvas_width()));
+        window->normal.y = limit(24 + step * CASCADE, 0, limit(canvas_height() - BAR_HEIGHT - window->normal.height - FRAME_HEIGHT, 0, canvas_height()));
+    } else {
+        set_pixels_place(window, wanted->x, wanted->y);
+    }
+    window->x = window->normal.x;
+    window->y = window->normal.y;
+    window->width = window->normal.width;
+    window->height = window->normal.height;
+    if (!resize_pixels(window)) {
+        window->owner = NULL;
+        return 0;
+    }
+
+    if (is_menu) {
+        window->state = WINDOW_MENU;
+        menus[num_menus++] = window;
+    } else {
+        if (top_window() != NULL) {
+            add_damage(title_area(top_window()));
+        }
+        window->state = WINDOW_OPEN;
+        order[num_open++] = window;
+        add_damage(bar_area());
+        update_focus();
+    }
+    add_damage(window_area(window));
+    tell_result(window, wanted);
+    return window - windows + 1;
+}
+
+static struct Window* find_pixels_of(const struct Task* owner, uint64_t number) {
+    struct Window* window = number > MAX_TEXT_WINDOWS && number <= MAX_WINDOWS ? &windows[number - 1] : NULL;
+
+    return window != NULL && is_running && window->state != WINDOW_FREE && window->owner == owner ? window : NULL;
+}
+
+static void raise_menu(struct Window* window) {
+    hide_menu(window);
+    menus[num_menus++] = window;
+}
+
+bool desktop_change_pixels(const struct Task* owner, uint64_t number, struct PixelWindow* wanted, uint32_t what) {
+    struct Window* window = find_pixels_of(owner, number);
+
+    if (window == NULL) {
+        return false;
+    }
+    bool is_menu = window->state == WINDOW_MENU;
+    if (what & PIXELS_LIMITS) {
+        set_limits(window, wanted);
+    }
+    if (what & PIXELS_SIZE) {
+        window->normal.width = is_menu ? limit(wanted->width, 1, PIXELS_MOST) : fit_pixels_width(window, wanted->width, most_width());
+        window->normal.height = is_menu ? limit(wanted->height, 1, PIXELS_MOST) : fit_pixels_height(window, wanted->height, most_height());
+    }
+    if (what & PIXELS_PLACE && is_menu) {
+        window->normal.x = limit(wanted->x, -PIXELS_MOST, 2 * PIXELS_MOST);
+        window->normal.y = limit(wanted->y, -PIXELS_MOST, 2 * PIXELS_MOST);
+    } else if (what & PIXELS_PLACE) {
+        set_pixels_place(window, wanted->x, wanted->y);
+    }
+    if (what & (PIXELS_PLACE | PIXELS_SIZE) && !window->is_maximized && !window->is_full_screen) {
+        // the program gets the result now, so it needs no events for it
+        add_damage(window_area(window));
+        window->x = window->normal.x;
+        window->y = window->normal.y;
+        window->width = window->normal.width;
+        window->height = window->normal.height;
+        resize_pixels(window);
+        add_damage(window_area(window));
+    }
+    if (what & PIXELS_TITLE && !is_menu) {
+        set_title(window, wanted);
+        add_damage(title_area(window));
+        add_damage(task_button_area(window));
+    }
+    if (what & PIXELS_POINTER) {
+        window->limits.pointer = wanted->pointer;
+        is_pointer_old = true;
+    }
+    if (what & PIXELS_RAISE) {
+        if (is_menu) {
+            raise_menu(window);
+        } else {
+            raise(window);
+        }
+    }
+    tell_result(window, wanted);
+    return true;
+}
+
+bool desktop_show_pixels(const struct Task* owner, uint64_t number, const struct PixelPart* part) {
+    const struct Window* window = find_pixels_of(owner, number);
+
+    if (window == NULL) {
+        return false;
+    }
+    if (part->x >= window->pixels_width || part->y >= window->pixels_height || part->x <= -part->width || part->y <= -part->height) {
+        return true; // it just became smaller
+    }
+    struct Area area = { part->x, part->y, part->width, part->height };
+    struct Area all = { 0, 0, window->pixels_width, window->pixels_height };
+    struct Area new = intersect(&area, &all);
+    struct Area text = text_area(window);
+
+    for (int y = new.y; y < new.y + new.height; y++) {
+        memcpy(&window->pixels[(uint64_t) y * window->pixels_width + new.x], &part->pixels[(uint64_t) (y - part->y) * part->stride + (new.x - part->x)],
+            new.width * sizeof(uint32_t));
+    }
+    new.x += text.x;
+    new.y += text.y;
+    if (!window->is_minimized && overlaps(&new, &text)) {
+        add_damage(intersect(&new, &text));
+    }
+    return true;
+}
+
+bool desktop_close_pixels(const struct Task* owner, uint64_t number) {
+    struct Window* window = find_pixels_of(owner, number);
+
+    if (window != NULL) {
+        remove_pixels(window);
+    }
+    return window != NULL;
+}
+
+void desktop_close_all_pixels(const struct Task* owner) {
+    for (int i = MAX_TEXT_WINDOWS; windows != NULL && i < MAX_WINDOWS; i++) {
+        if (windows[i].state != WINDOW_FREE && windows[i].owner == owner) {
+            remove_pixels(&windows[i]);
+        }
+    }
+    if (grab_owner == owner) {
+        grab_owner = NULL;
+        pixel_buttons = 0;
+    }
 }
 
 // ---- The menu ----
@@ -1032,8 +1576,11 @@ static void choose_item() {
         show_notice("Something isn't saved yet. Answer that first.");
         return;
     }
-    desktop_end(item->action == ACTION_SIGN_OUT ? DESKTOP_SIGN_OUT : item->action == ACTION_RESTART ? DESKTOP_RESTART
-        : item->action == ACTION_SHUT_DOWN ? DESKTOP_SHUT_DOWN : DESKTOP_EXIT);
+    enum DesktopEnd end = item->action == ACTION_SIGN_OUT ? DESKTOP_SIGN_OUT : item->action == ACTION_RESTART ? DESKTOP_RESTART
+        : item->action == ACTION_SHUT_DOWN ? DESKTOP_SHUT_DOWN : DESKTOP_EXIT;
+    if (!ask_pixels_before_leaving(end)) {
+        desktop_end(end);
+    }
 }
 
 static int find_item(int x, int y) {
@@ -1050,6 +1597,9 @@ static int find_item(int x, int y) {
 // ---- The keyboard ----
 
 static void handle_key(int key) {
+    if (num_menus > 0) {
+        tell_outside(NULL);
+    }
     if (key == KEY_MENU) {
         if (is_menu_open) {
             close_menu();
@@ -1094,7 +1644,7 @@ static int find_edges(const struct Window* window, int x, int y) {
     int from_right = window->x + window->width + FRAME_WIDTH - 1 - x;
     int from_bottom = window->y + window->height + FRAME_HEIGHT - 1 - y;
 
-    if (window->is_maximized || window->is_full_screen
+    if (window->is_maximized || window->is_full_screen || !can_grow(window)
         || (from_left >= BORDER && from_top >= BORDER && from_right >= BORDER && from_bottom >= BORDER)) {
         return 0;
     }
@@ -1255,6 +1805,10 @@ static void press_plain_text(struct Window* window, bool is_right) {
 
 // Tell the program in a window where it was clicked.
 static void press_text(struct Window* window, bool is_right) {
+    if (window->owner != NULL) {
+        return; // its program knows already, or this is only the edge
+    }
+
     struct Console* console = window->console;
     struct Area text = text_area(window);
     int column = (mouse_x - text.x) / FONT_WIDTH;
@@ -1328,9 +1882,9 @@ static bool is_background_at_mouse() {
 static void turn(int steps) {
     struct Window* window = find_text_window();
     struct Console* console = window != NULL ? window->console : NULL;
-    const struct Task* task = window != NULL ? console->foreground : NULL;
+    const struct Task* task = console != NULL ? console->foreground : NULL;
 
-    if (window == NULL || window->is_game) {
+    if (window == NULL || window->owner != NULL || window->is_game) {
         return;
     }
     if (task->wants_wheel) {
@@ -1362,7 +1916,7 @@ static void drop_files() {
 
     // what is dropped on the desktop is the work of the program that it comes from
     window = is_on_desktop ? held_window : window;
-    if (window == NULL || !window->console->foreground->wants_drops) {
+    if (window == NULL || window->owner != NULL || !window->console->foreground->wants_drops) {
         return;
     }
     int cell = find_cell(window);
@@ -1436,14 +1990,19 @@ static void press_background(bool is_right) {
     }
 }
 
-static void press(bool is_right) {
-    struct Area bar = bar_area();
-
+static void start_press() {
     // the program decides if the mouse holds something
     clipboard_keep(CLIPBOARD_DRAGGED, NULL, 0);
     held_window = NULL;
     press_x = mouse_x;
     press_y = mouse_y;
+}
+
+static void press(bool is_right) {
+    struct Area bar = bar_area();
+
+    start_press();
+    tell_outside(NULL);
 
     if (is_menu_open) {
         select_item(find_item(mouse_x, mouse_y));
@@ -1524,6 +2083,9 @@ static void drag() {
         dragged->x = x;
         dragged->y = y;
         add_damage(window_area(dragged));
+        if (dragged->owner != NULL) {
+            tell(dragged, PIXELS_MOVED_WINDOW);
+        }
     }
 }
 
@@ -1537,11 +2099,15 @@ static void resize() {
     struct Area size = old_size;
     int right = mouse_x - old_mouse_x;
     int down = mouse_y - old_mouse_y;
+    bool has_pixels = resized->owner != NULL;
     int max_width = limit(canvas_width() - FRAME_WIDTH, 0, CONSOLE_MAX_COLUMNS * FONT_WIDTH);
-    int max_height = limit(canvas_height() - BAR_HEIGHT - FRAME_HEIGHT, 0, CONSOLE_MAX_ROWS * FONT_HEIGHT);
+    int max_height = has_pixels ? most_height() : limit(canvas_height() - BAR_HEIGHT - FRAME_HEIGHT, 0, CONSOLE_MAX_ROWS * FONT_HEIGHT);
 
     if (resized_edges & (EDGE_LEFT | EDGE_RIGHT)) {
-        size.width = choose_size(old_size.width, resized_edges & EDGE_LEFT ? -right : right, FONT_WIDTH, min_width(resized), max_width);
+        int change = resized_edges & EDGE_LEFT ? -right : right;
+
+        size.width = has_pixels ? fit_pixels_width(resized, old_size.width + change + resized->limits.step_width / 2, most_width())
+            : choose_size(old_size.width, change, FONT_WIDTH, min_width(resized), max_width);
     }
     if (resized_edges & EDGE_TOP) {
         // the title must stay on the screen
@@ -1549,7 +2115,10 @@ static void resize() {
         max_height = max_height < room ? max_height : room;
     }
     if (resized_edges & (EDGE_TOP | EDGE_BOTTOM)) {
-        size.height = choose_size(old_size.height, resized_edges & EDGE_TOP ? -down : down, FONT_HEIGHT, min_height(resized), max_height);
+        int change = resized_edges & EDGE_TOP ? -down : down;
+
+        size.height = has_pixels ? fit_pixels_height(resized, old_size.height + change + resized->limits.step_height / 2, max_height)
+            : choose_size(old_size.height, change, FONT_HEIGHT, min_height(resized), max_height);
     }
 
     // the other edge stays where it is
@@ -1583,6 +2152,112 @@ static enum PointerShape get_shape(int edges) {
     return POINTER_ARROW;
 }
 
+// ---- The mouse in windows with pixels ----
+
+// The window at the mouse, if that is over its pixels
+static struct Window* find_pixels() {
+    for (int i = num_menus - 1; i >= 0 && !is_menu_open; i--) {
+        struct Area area = window_area(menus[i]);
+
+        if (is_inside(&area, mouse_x, mouse_y)) {
+            return menus[i];
+        }
+    }
+    struct Window* window = find_text_window();
+    struct Area text = window != NULL ? text_area(window) : (struct Area) { 0 };
+    return window != NULL && window->owner != NULL && is_inside(&text, mouse_x, mouse_y) ? window : NULL;
+}
+
+static void move_over(struct Window* window) {
+    static int last_x;
+    static int last_y;
+    bool is_new = window != hovered_pixels;
+
+    if (is_new && hovered_pixels != NULL) {
+        tell(hovered_pixels, PIXELS_LEFT);
+    }
+    hovered_pixels = window;
+    if (window != NULL && (is_new || mouse_x != last_x || mouse_y != last_y)) {
+        tell(window, PIXELS_MOVED);
+    }
+    last_x = mouse_x;
+    last_y = mouse_y;
+}
+
+static void tell_button(struct Task* owner, const struct Window* window, bool is_down, uint32_t number) {
+    tell_program(owner, window, is_down ? PIXELS_BUTTON_DOWN : PIXELS_BUTTON_UP, number, keyboard_held());
+}
+
+// Everything goes to the window where the first button went down, until all are released.
+static void press_pixels(struct Window* window) {
+    start_press();
+    clicked_icon = -1;
+    mark_icon(-1);
+    tell_outside(window->owner);
+    if (window->state == WINDOW_OPEN) {
+        raise(window);
+    }
+    grabbed_pixels = window;
+    grab_owner = window->owner;
+}
+
+#define MOST_WHEEL 10 // steps at once
+
+// Returns the buttons that were used for this.
+static uint8_t handle_pixels_mouse(const struct MouseChange* change) {
+    static const struct {
+        uint8_t button;
+        uint8_t number; // for programs
+    } buttons[] = { { MOUSE_BUTTON_LEFT, 1 }, { MOUSE_BUTTON_MIDDLE, 2 }, { MOUSE_BUTTON_RIGHT, 3 } };
+    uint8_t used = 0;
+
+    move_over(grab_owner != NULL ? grabbed_pixels : find_pixels());
+    for (int i = 0; i < 3; i++) {
+        uint8_t button = buttons[i].button;
+        bool is_new = change->clicked & button;
+        bool is_down = change->buttons & button;
+
+        if (pixel_buttons & button && (is_new || !is_down)) {
+            pixel_buttons &= ~button;
+            tell_button(grab_owner, grabbed_pixels, false, buttons[i].number);
+        }
+        if (!is_new) {
+            continue;
+        }
+        if (grab_owner == NULL) {
+            struct Window* window = find_pixels();
+
+            if (window == NULL) {
+                continue;
+            }
+            press_pixels(window);
+        }
+        used |= button;
+        pixel_buttons |= button;
+        tell_button(grab_owner, grabbed_pixels, true, buttons[i].number);
+        if (!is_down) {
+            pixel_buttons &= ~button; // it was very quick
+            tell_button(grab_owner, grabbed_pixels, false, buttons[i].number);
+        }
+    }
+    if (grab_owner != NULL && pixel_buttons == 0) {
+        grab_owner = NULL;
+        grabbed_pixels = NULL;
+        move_over(find_pixels());
+    }
+    for (int i = 0; i < limit(change->wheel < 0 ? -change->wheel : change->wheel, 0, MOST_WHEEL) && hovered_pixels != NULL; i++) {
+        tell_button(hovered_pixels->owner, hovered_pixels, true, change->wheel < 0 ? 4 : 5);
+        tell_button(hovered_pixels->owner, hovered_pixels, false, change->wheel < 0 ? 4 : 5);
+    }
+    return used;
+}
+
+static enum PointerShape pixels_shape(const struct Window* window) {
+    uint32_t shape = window->limits.pointer;
+
+    return shape <= POINTER_RISING || shape == POINTER_TEXT ? (enum PointerShape) shape : POINTER_ARROW;
+}
+
 // Show where a window can be resized.
 static enum PointerShape find_shape() {
     struct Area bar = bar_area();
@@ -1592,6 +2267,9 @@ static enum PointerShape find_shape() {
     }
     if (is_dragging_files) {
         return POINTER_FILES;
+    }
+    if (dragged == NULL && (grabbed_pixels != NULL || find_pixels() != NULL)) {
+        return pixels_shape(grabbed_pixels != NULL ? grabbed_pixels : find_pixels());
     }
     if (dragged != NULL || is_menu_open || (is_bar_visible() && is_inside(&bar, mouse_x, mouse_y))) {
         return POINTER_ARROW;
@@ -1613,6 +2291,10 @@ static bool handle_mouse() {
     if (!gui_take_mouse(&change)) {
         return false;
     }
+
+    // what the desktop itself does with the mouse is none of a program's business
+    bool is_used = dragged != NULL || resized != NULL || pressed_window != NULL || held_window != NULL || marked_window != NULL || is_dragging_files;
+    uint8_t used = is_used ? 0 : handle_pixels_mouse(&change);
     if (dragged != NULL) {
         drag();
     }
@@ -1622,9 +2304,9 @@ static bool handle_mouse() {
     if (is_menu_open && !change.was_clicked && find_item(mouse_x, mouse_y) >= 0) {
         select_item(find_item(mouse_x, mouse_y));
     }
-    if (change.was_clicked) {
+    if (change.was_clicked && !(used & MOUSE_BUTTON_LEFT)) {
         press(false);
-    } else if (change.was_right_clicked && dragged == NULL && resized == NULL && pressed_window == NULL) {
+    } else if (change.was_right_clicked && !(used & MOUSE_BUTTON_RIGHT) && dragged == NULL && resized == NULL && pressed_window == NULL) {
         press(true);
     }
     if (change.wheel != 0) {
@@ -1650,20 +2332,32 @@ static bool handle_mouse() {
 static struct Task* background_task;
 static bool is_background_wanted; // start it as soon as that is possible
 
+static struct Task* x11_task; // the same, for Linux programs that have windows
+static volatile bool is_x11_wanted;
+
 void desktop_show_background() {
     add_damage((struct Area) { 0, 0, canvas_width(), canvas_height() });
 }
 
-static void start_background() {
-    char* words[] = { "settings", "apply" };
-    struct ProgramPlan plan = { .count = 2, .words = words };
+static struct Task* start_hidden(char* words[], int count) {
+    struct ProgramPlan plan = { .count = count, .words = words };
     const char* problem;
 
-    program_find_built_in("settings", &plan.location);
-    background_task = program_start(&plan, &problem);
-    if (background_task != NULL) {
-        background_task->is_background = true;
+    program_find_built_in(words[0], &plan.location);
+    struct Task* task = program_start(&plan, &problem);
+    if (task != NULL) {
+        task->is_background = true;
     }
+    return task;
+}
+
+static void start_background() {
+    background_task = start_hidden((char*[]) { "settings", "apply" }, 2);
+}
+
+bool desktop_start_x11() {
+    is_x11_wanted = is_running && !is_end_wanted;
+    return is_x11_wanted;
 }
 
 static void collect_background() {
@@ -1675,6 +2369,14 @@ static void collect_background() {
         is_background_wanted = false;
         start_background();
     }
+    if (x11_task != NULL && x11_task->state == TASK_ENDED) {
+        tasks_free(x11_task);
+        x11_task = NULL;
+    }
+    if (x11_task == NULL && is_x11_wanted) {
+        x11_task = start_hidden((char*[]) { "x11" }, 1);
+    }
+    is_x11_wanted = false; // whoever needs it asks again
 }
 
 // ---- The size of the screen ----
@@ -1682,6 +2384,15 @@ static void collect_background() {
 // Put a window on the new screen, and make it smaller if it doesn't fit any more.
 static void fit_window(struct Window* window) {
     struct Area* normal = &window->normal;
+
+    if (window->owner != NULL) {
+        normal->width = fit_pixels_width(window, normal->width, most_width());
+        normal->height = fit_pixels_height(window, normal->height, most_height());
+        set_pixels_place(window, normal->x + BORDER, normal->y + BORDER + TITLE_HEIGHT);
+        forget(window);
+        place_window(window);
+        return;
+    }
     struct Task* task = window->console->foreground;
 
     if (task != NULL && task->screen_size != 0) {
@@ -1703,6 +2414,11 @@ static void change_size(uint32_t size) {
     is_menu_open = false;
     for (int i = 0; i < num_open; i++) {
         fit_window(order[i]);
+    }
+    for (int i = MAX_TEXT_WINDOWS; i < MAX_WINDOWS; i++) {
+        if (windows[i].state != WINDOW_FREE) {
+            tell_program(windows[i].owner, NULL, PIXELS_SCREEN_CHANGED, 0, 0);
+        }
     }
     num_damage = 0;
     add_damage((struct Area) { 0, 0, canvas_width(), canvas_height() });
@@ -1766,6 +2482,8 @@ static void run() {
         while ((key = keyboard_next_desktop_key()) != 0) {
             handle_key(key);
         }
+        send_raw_keys();
+        check_leaving();
         bool is_moved = handle_mouse();
         type_pasted();
         if (now - text_time >= TEXT_TIME) {
@@ -1773,24 +2491,32 @@ static void run() {
             update_windows(now);
         }
         draw_damage();
-        if (is_moved) {
+        if (is_moved || (is_pointer_old && gui_has_mouse())) {
             canvas_move_pointer(mouse_x, mouse_y, find_shape());
         }
+        is_pointer_old = false;
         timer_rest();
     }
 }
 
 static void close_all() {
     is_background_wanted = false;
+    is_x11_wanted = false;
     while (num_open > 0) {
         close_window(order[num_open - 1]);
+    }
+    while (num_menus > 0) {
+        close_window(menus[num_menus - 1]);
     }
     draw_damage();
     if (background_task != NULL) {
         background_task->is_stop_wanted = true;
     }
+    if (x11_task != NULL) {
+        x11_task->is_stop_wanted = true;
+    }
     clipboard_forget(); // the next person may not see it
-    while (collect_ended() > 0 || background_task != NULL) {
+    while (collect_ended() > 0 || background_task != NULL || x11_task != NULL) {
         collect_background();
         timer_rest();
     }
@@ -1822,6 +2548,13 @@ static void start() {
     desktop_icons_start();
     was_hint_shown = false;
     pressed_window = NULL;
+    num_menus = 0;
+    leave_until = 0;
+    hovered_pixels = NULL;
+    grabbed_pixels = NULL;
+    grab_owner = NULL;
+    pixel_buttons = 0;
+    keys_window = NULL;
 }
 
 static bool make_windows() {
@@ -1831,7 +2564,10 @@ static bool make_windows() {
             memset(windows, 0, WINDOW_PAGES * PAGE_SIZE);
         }
     }
-    return windows != NULL;
+    if (all_cells == NULL) {
+        all_cells = pages_alloc(CELL_PAGES);
+    }
+    return windows != NULL && all_cells != NULL;
 }
 
 const char* desktop_run(enum DesktopEnd* end) {
@@ -1861,6 +2597,7 @@ const char* desktop_run(enum DesktopEnd* end) {
     close_all();
     mouse_set_options(MOUSE_NORMAL_SPEED, false, false); // the next person may like something else
     keyboard_set_desktop(false, false);
+    keyboard_keep_raw(false);
     tasks_set_urgent(NULL);
     is_running = false;
     // the login screen comes next, except that a size nobody has kept must not stay

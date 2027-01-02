@@ -138,6 +138,9 @@ uint64_t clock_ms() { return clock_seconds * 1000; }
 const uint8_t* built_in_certificates(uint32_t* size) { *size = 12; return (const uint8_t*) "certificates"; }
 int64_t linux_get_priority(uint64_t a) { return a; }
 int64_t linux_get_user() { return account.number; }
+static bool has_desktop;
+static int num_x11_starts;
+bool desktop_start_x11() { num_x11_starts++; return has_desktop; }
 
 struct Console* console_current() { return NULL; }
 int console_number(const struct Console* console) { (void) console; return 0; }
@@ -2121,25 +2124,79 @@ static void test_power_cuts() {
 
 // The certificates, which aren't on the disk until the user makes that file
 static void test_certificates() {
-    const char* names[] = { "/etc/ssl/certs/ca-certificates.crt", "/usr/lib/ssl/cert.pem", "/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt" };
+    const char* names[] = { "/etc/ssl/certs/ca-certificates.crt", "/usr/lib/ssl/cert.pem", "/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/certs/4042bcee.0", "/usr/lib/ssl/certs/0123abcd.0", "/etc/ssl/certs//4042bcee.0" };
     char data[20];
     struct stat info;
 
     new_disk();
     snprintf(step, sizeof(step), "certificates");
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 7; i++) {
         int64_t file = OURS(2, ADDRESS(names[i]), 0);
         CHECK(file >= 0 && OURS(0, file, ADDRESS(data), 20) == 12 && memcmp(data, "certificates", 12) == 0 && OURS(0, file, ADDRESS(data), 20) == 0);
         CHECK(OURS(17, file, ADDRESS(data), 20, 5) == 7 && OURS(8, file, 0, 2) == 12 && OURS(1, file, ADDRESS(data), 1) == -9 && OURS(3, file) == 0);
         CHECK(OURS(4, ADDRESS(names[i]), ADDRESS(&info)) == 0 && info.st_size == 12 && S_ISREG(info.st_mode));
         CHECK(OURS(21, ADDRESS(names[i]), 4) == 0 && OURS(21, ADDRESS(names[i]), 2) == -2 && OURS(2, ADDRESS(names[i]), 1) == -2);
     }
+    CHECK(OURS(2, ADDRESS("/etc/ssl/certs/4042bcee.1"), 0) == -2 && OURS(2, ADDRESS("/etc/ssl/certs/4042bceg.0"), 0) == -2);
+    CHECK(OURS(2, ADDRESS("/etc/ssl/certs/042bcee.0"), 0) == -2 && OURS(2, ADDRESS("/etc/ssl/certs/../4042bcee.0"), 0) == -2);
     CHECK(OURS(2, ADDRESS("/etc/ssl/certs/ca-certificates.crt2"), 0) == -2 && OURS(21, ADDRESS("/etc/other"), 4) == -2);
     CHECK(OURS(83, ADDRESS("/etc"), 0755) == 0 && OURS(83, ADDRESS("/etc/ssl"), 0755) == 0);
     int64_t file = OURS(2, ADDRESS(names[2]), 0102, 0644);
     CHECK(file >= 0 && OURS(1, file, ADDRESS("own"), 3) == 3 && OURS(3, file) == 0);
     file = OURS(2, ADDRESS(names[2]), 0);
     CHECK(file >= 0 && OURS(0, file, ADDRESS(data), 20) == 3 && memcmp(data, "own", 3) == 0);
+    end_program();
+}
+
+// A program can't become someone else, but it may say that it stays who it is.
+static void test_users() {
+    uint32_t ids[3] = { 0 }, own, other;
+
+    new_disk();
+    snprintf(step, sizeof(step), "users");
+    own = OURS(102);
+    other = own + 1;
+    CHECK(OURS(118, ADDRESS(&ids[0]), ADDRESS(&ids[1]), ADDRESS(&ids[2])) == 0 && ids[0] == own && ids[1] == own && ids[2] == own);
+    CHECK(OURS(120, ADDRESS(&ids[0]), 0, ADDRESS(&ids[2])) == -14);
+    CHECK(OURS(105, own) == 0 && OURS(106, own) == 0 && OURS(105, other) == -1 && OURS(106, other) == -1);
+    CHECK(OURS(113, -1, own) == 0 && OURS(114, own, other) == -1);
+    CHECK(OURS(117, own, -1, own) == 0 && OURS(117, -1, -1, other) == -1 && OURS(119, other, -1, -1) == -1);
+    CHECK(OURS(115, 0, 0) == 1 && OURS(115, 3, ADDRESS(ids)) == 1 && ids[0] == own && OURS(115, 3, 0) == -14 && OURS(115, -1, 0) == -22);
+    CHECK(OURS(116, 0, 0) == 0 && OURS(116, 1, ADDRESS(&own)) == 0 && OURS(116, 1, ADDRESS(&other)) == -1);
+    CHECK(OURS(116, 1, 0) == -14 && OURS(116, 1ull << 40, ADDRESS(ids)) == -22);
+    end_program();
+}
+
+// The first program with a window waits until there is an X11 server.
+static void test_x11_server() {
+    static const struct Identity service = { 0 };
+    struct sockaddr_un path = { .sun_family = AF_UNIX, .sun_path = "/tmp/.X11-unix/X0" }, hidden = { .sun_family = AF_UNIX };
+    int size = 2 + strlen(path.sun_path) + 1, hidden_size = 2 + 1 + strlen(path.sun_path);
+
+    strcpy(hidden.sun_path + 1, path.sun_path);
+    new_disk();
+    snprintf(step, sizeof(step), "x11 server");
+    int program = OURS(41, 1, 1, 0);
+    num_x11_starts = 0;
+    uint64_t start = now;
+    CHECK(OURS(42, program, ADDRESS(&path), size) == -111 && now - start < 1000); // no desktop
+    has_desktop = true;
+    start = now;
+    CHECK(OURS(42, program, ADDRESS(&hidden), hidden_size) == -111 && now - start >= 5000 && num_x11_starts > 1); // it never comes
+    task.identity = &service;
+    num_x11_starts = 0;
+    int server = OURS(41, 1, 1, 0);
+    CHECK(OURS(42, program, ADDRESS(&path), size) == -111 && OURS(49, server, ADDRESS(&path), size) == -98);
+    CHECK(OURS(49, server, ADDRESS(&hidden), hidden_size) == -98 && num_x11_starts == 0);
+    task.identity = NULL;
+    CHECK(OURS(49, server, ADDRESS(&hidden), hidden_size) == 0 && OURS(50, server, 5) == 0);
+    CHECK(OURS(42, program, ADDRESS(&path), size) == 0 && OURS(1, program, ADDRESS("hi"), 2) == 2 && num_x11_starts == 0);
+    int client = OURS(43, server, 0, 0);
+    char text[3] = "";
+    CHECK(client >= 0 && OURS(0, client, ADDRESS(text), 3) == 2 && strcmp(text, "hi") == 0);
+    CHECK(OURS(4, ADDRESS("/tmp/.X11-unix/X0"), ADDRESS(disk)) == -2); // it isn't a file
+    has_desktop = false;
     end_program();
 }
 
@@ -2488,6 +2545,8 @@ int main(int argc, char** argv) {
     test_power_cuts();
     test_dates();
     test_certificates();
+    test_users();
+    test_x11_server();
     test_file_dates();
 
     char command[64];

@@ -41,6 +41,7 @@
 #define COMMAND_TELL (1u << 6) // when nothing that was taken out is used any more
 #define COMMAND_RARELY (8u << 16) // interrupts, which we don't use
 #define STATUS_BROKEN (1u << 4)
+#define STATUS_TOLD (1u << 5) // the answer to COMMAND_TELL. Writing it clears it.
 #define STATUS_STOPPED (1u << 12)
 
 #define PORT_CONNECTED (1u << 0)
@@ -224,6 +225,7 @@ static bool take_out(struct UsbPipe* pipe) {
             return false;
         }
     }
+    registers[STATUS] = STATUS_TOLD; // some controllers do nothing else until we have seen it
     return true;
 }
 

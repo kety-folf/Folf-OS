@@ -16,13 +16,17 @@ x86_64_asm_object_files := $(patsubst src/impl/x86_64/%.asm, build/x86_64/%.o, $
 
 x86_64_object_files := $(x86_64_c_object_files) $(x86_64_asm_object_files)
 
+# Fast, but without what could surprise: a kernel uses the same memory in different ways, has
+# something at address 0, and its stacks are small.
+KERNEL_FLAGS := -O2 -fconserve-stack -fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks -fno-tree-loop-distribute-patterns
+
 $(kernel_object_files): build/kernel/%.o : src/impl/kernel/%.c
 	mkdir -p $(dir $@) && \
-	$(CC) -c -I src/intf -ffreestanding -mno-red-zone -mgeneral-regs-only -fno-omit-frame-pointer $(patsubst build/kernel/%.o, src/impl/kernel/%.c, $@) -o $@
+	$(CC) -c -I src/intf -ffreestanding $(KERNEL_FLAGS) -mno-red-zone -mgeneral-regs-only -fno-omit-frame-pointer $(patsubst build/kernel/%.o, src/impl/kernel/%.c, $@) -o $@
 
 $(x86_64_c_object_files): build/x86_64/%.o : src/impl/x86_64/%.c
 	mkdir -p $(dir $@) && \
-	$(CC) -c -I src/intf -ffreestanding -mno-red-zone -mgeneral-regs-only -fno-omit-frame-pointer $(patsubst build/x86_64/%.o, src/impl/x86_64/%.c, $@) -o $@
+	$(CC) -c -I src/intf -ffreestanding $(KERNEL_FLAGS) -mno-red-zone -mgeneral-regs-only -fno-omit-frame-pointer $(patsubst build/x86_64/%.o, src/impl/x86_64/%.c, $@) -o $@
 
 $(x86_64_asm_object_files): build/x86_64/%.o : src/impl/x86_64/%.asm
 	mkdir -p $(dir $@) && \
@@ -144,6 +148,8 @@ test:
 	$(TEST_CC) -O1 tests/package_test.c src/impl/kernel/signature.c src/impl/kernel/number25519.c src/impl/kernel/sha512.c -o build/tests/package_test && \
 	$(TEST_CC) -O1 tests/update_test.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c src/impl/kernel/new_file.c -o build/tests/update_test && \
 	$(TEST_CC) -O1 tests/desktop_test.c -o build/tests/desktop_test && \
+	$(TEST_CC) -O1 tests/window_test.c src/impl/kernel/pixel_windows.c -o build/tests/window_test && \
+	$(TEST_CC) -O1 -iquote programs/lib tests/x11_test.c tests/x11_test_computer.c $(wildcard programs/built_in/x11/*.c) src/impl/kernel/font.c -o build/tests/x11_test && \
 	$(TEST_CC) -O1 -I programs/lib tests/browser_test.c -o build/tests/browser_test && \
 	$(TEST_CC) -O1 -I programs/lib tests/linux_packages_test.c programs/lib/words.c src/impl/kernel/sha256.c -o build/tests/linux_packages_test && \
 	$(TEST_CC) -O1 -I programs/lib tests/picture_test.c programs/lib/settings_file.c programs/lib/mouse_options.c programs/lib/png.c programs/lib/jpeg.c programs/lib/bmp.c programs/lib/inflate.c -o build/tests/picture_test && \
@@ -151,7 +157,7 @@ test:
 	$(TEST_CC) -O1 -pthread tests/edit_test.c programs/built_in/edit/buffer.c programs/lib/files.c programs/lib/clipboard.c programs/lib/dialog.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/folder.c programs/lib/room.c programs/lib/words.c src/impl/kernel/font.c src/impl/kernel/clipboard.c -o build/tests/edit_test && \
 	$(TEST_CC) -O1 tests/computer_test.c programs/built_in/taskmanager/services_tab.c programs/lib/services.c programs/lib/dialog.c programs/lib/clipboard.c programs/lib/files.c programs/lib/computer.c programs/lib/words.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/room.c src/impl/kernel/font.c -o build/tests/computer_test && \
 	$(TEST_CC) -O1 tests/disks_window_test.c programs/lib/disks.c programs/lib/dialog.c programs/lib/clipboard.c programs/lib/files.c programs/lib/words.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/room.c src/impl/kernel/font.c -o build/tests/disks_window_test && \
-	$(TEST_CC) -O1 tests/linux_test.c src/impl/kernel/linux_calls.c src/impl/kernel/linux_files.c src/impl/kernel/linux_locks.c src/impl/kernel/shared_memory.c src/impl/kernel/linux_folders.c src/impl/kernel/linux_wait.c src/impl/kernel/linux_watch.c src/impl/kernel/linux_events.c src/impl/kernel/linux_changes.c src/impl/kernel/linux_sockets.c src/impl/kernel/sockets.c src/impl/kernel/connections.c src/impl/kernel/udp.c src/impl/kernel/net_user.c src/impl/kernel/net.c src/impl/kernel/net_address.c src/impl/kernel/ip6.c src/impl/kernel/sha256.c src/impl/kernel/network_cards.c src/impl/kernel/streams.c src/impl/kernel/terminals.c src/impl/kernel/linux_terminals.c src/impl/kernel/shared_files.c src/impl/kernel/location.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/linux_test && \
+	$(TEST_CC) -O1 tests/linux_test.c src/impl/kernel/linux_calls.c src/impl/kernel/linux_users.c src/impl/kernel/x11.c src/impl/kernel/linux_files.c src/impl/kernel/linux_locks.c src/impl/kernel/shared_memory.c src/impl/kernel/linux_folders.c src/impl/kernel/linux_wait.c src/impl/kernel/linux_watch.c src/impl/kernel/linux_events.c src/impl/kernel/linux_changes.c src/impl/kernel/linux_sockets.c src/impl/kernel/sockets.c src/impl/kernel/connections.c src/impl/kernel/udp.c src/impl/kernel/net_user.c src/impl/kernel/net.c src/impl/kernel/net_address.c src/impl/kernel/ip6.c src/impl/kernel/sha256.c src/impl/kernel/network_cards.c src/impl/kernel/streams.c src/impl/kernel/terminals.c src/impl/kernel/linux_terminals.c src/impl/kernel/shared_files.c src/impl/kernel/location.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/linux_test && \
 	$(TEST_CC) -O1 tests/service_test.c src/impl/kernel/service_file.c -o build/tests/service_test && \
 	$(TEST_CC) -O1 tests/proc_test.c src/impl/kernel/linux_proc.c src/impl/kernel/linux_proc_text.c -o build/tests/proc_test && \
 	$(TEST_CC) -O1 tests/terminal_test.c src/impl/kernel/terminals.c -o build/tests/terminal_test && \
@@ -184,6 +190,8 @@ test:
 	build/tests/package_test && \
 	build/tests/update_test && \
 	build/tests/desktop_test && \
+	build/tests/window_test && \
+	build/tests/x11_test && \
 	build/tests/browser_test && \
 	build/tests/linux_packages_test && \
 	build/tests/picture_test && \

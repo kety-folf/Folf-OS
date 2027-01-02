@@ -58,15 +58,14 @@ static int moved_x = 0;
 static int moved_y = 0;
 static int turned = 0;
 static bool is_changed = false;
-static bool was_clicked = false;
-static bool was_right_clicked = false;
+static uint8_t clicked = 0; // the buttons that went down
 static int speed = MOUSE_NORMAL_SPEED;
 static bool is_wheel_reversed = false;
 static bool is_left_handed = false;
 static int rest_x = 0; // what was too little to move the pointer
 static int rest_y = 0;
 static uint8_t buttons_down[2]; // of each kind, only used by the interrupt handler
-static bool is_down = false;
+static uint8_t buttons_now = 0; // of all mice
 
 static bool send(uint16_t port, uint8_t value) {
     for (int i = 0; i < TRIES; i++) {
@@ -181,9 +180,8 @@ bool mouse_start() {
     moved_y = 0;
     turned = 0;
     is_changed = false;
-    was_clicked = false;
-    was_right_clicked = false;
-    is_down = false;
+    clicked = 0;
+    buttons_now = 0;
     buttons_down[MOUSE_PS2] = 0;
     buttons_down[MOUSE_USB] = 0;
     is_on = set_up();
@@ -225,17 +223,13 @@ void mouse_move(int kind, int x, int y, uint8_t buttons) {
     __atomic_fetch_add(&moved_y, y, __ATOMIC_SEQ_CST);
 
     if (is_left_handed) {
-        buttons = (buttons & MOUSE_BUTTON_LEFT ? MOUSE_BUTTON_RIGHT : 0) | (buttons & MOUSE_BUTTON_RIGHT ? MOUSE_BUTTON_LEFT : 0);
+        buttons = (buttons & MOUSE_BUTTON_LEFT ? MOUSE_BUTTON_RIGHT : 0) | (buttons & MOUSE_BUTTON_RIGHT ? MOUSE_BUTTON_LEFT : 0)
+            | (buttons & MOUSE_BUTTON_MIDDLE);
     }
     buttons_down[kind] = buttons;
     buttons = buttons_down[0] | buttons_down[1];
-    if (buttons & ~before & MOUSE_BUTTON_LEFT) {
-        __atomic_store_n(&was_clicked, true, __ATOMIC_SEQ_CST);
-    }
-    if (buttons & ~before & MOUSE_BUTTON_RIGHT) {
-        __atomic_store_n(&was_right_clicked, true, __ATOMIC_SEQ_CST);
-    }
-    __atomic_store_n(&is_down, (buttons & MOUSE_BUTTON_LEFT) != 0, __ATOMIC_SEQ_CST);
+    __atomic_fetch_or(&clicked, buttons & ~before, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&buttons_now, buttons, __ATOMIC_SEQ_CST);
     __atomic_store_n(&is_changed, true, __ATOMIC_SEQ_CST);
 }
 
@@ -271,7 +265,7 @@ void mouse_handle_byte(uint8_t byte) {
     int x = packet[1] - (packet[0] & X_IS_NEGATIVE ? 256 : 0);
     int y = packet[2] - (packet[0] & Y_IS_NEGATIVE ? 256 : 0);
 
-    mouse_move(MOUSE_PS2, is_too_far ? 0 : x, is_too_far ? 0 : -y, packet[0] & (MOUSE_BUTTON_LEFT | MOUSE_BUTTON_RIGHT));
+    mouse_move(MOUSE_PS2, is_too_far ? 0 : x, is_too_far ? 0 : -y, packet[0] & (MOUSE_BUTTON_LEFT | MOUSE_BUTTON_RIGHT | MOUSE_BUTTON_MIDDLE));
     if (packet_size == WHEEL_PACKET_SIZE) {
         mouse_turn((int8_t) packet[3]);
     }
@@ -293,9 +287,11 @@ bool mouse_take_change(struct MouseChange* change) {
 
     change->x = use_speed(__atomic_exchange_n(&moved_x, 0, __ATOMIC_SEQ_CST), &rest_x);
     change->y = use_speed(__atomic_exchange_n(&moved_y, 0, __ATOMIC_SEQ_CST), &rest_y);
-    change->was_clicked = __atomic_exchange_n(&was_clicked, false, __ATOMIC_SEQ_CST);
-    change->was_right_clicked = __atomic_exchange_n(&was_right_clicked, false, __ATOMIC_SEQ_CST);
+    change->clicked = __atomic_exchange_n(&clicked, 0, __ATOMIC_SEQ_CST);
+    change->was_clicked = change->clicked & MOUSE_BUTTON_LEFT;
+    change->was_right_clicked = change->clicked & MOUSE_BUTTON_RIGHT;
     change->wheel = __atomic_exchange_n(&turned, 0, __ATOMIC_SEQ_CST) * (is_wheel_reversed ? -1 : 1);
-    change->is_down = __atomic_load_n(&is_down, __ATOMIC_SEQ_CST);
+    change->buttons = __atomic_load_n(&buttons_now, __ATOMIC_SEQ_CST);
+    change->is_down = change->buttons & MOUSE_BUTTON_LEFT;
     return true;
 }

@@ -17,6 +17,7 @@
 #include "program.h"
 #include "program_call.h"
 #include "screen_size.h"
+#include "pixel_windows.h"
 #include "services.h"
 #include "socket_call.h"
 #include "streams.h"
@@ -107,6 +108,11 @@ enum SystemCall {
     CALL_PATH_DETAILS = 75,
     CALL_LINK = 76,
     CALL_PATH_CHANGE = 77,
+    CALL_PIXELS_OPEN = 78,
+    CALL_PIXELS_CHANGE = 79,
+    CALL_PIXELS_SHOW = 80,
+    CALL_PIXELS_EVENT = 81,
+    CALL_WRITE_NOW = 82,
 };
 
 // Let others run after this much work
@@ -204,6 +210,20 @@ static int64_t call_write(uint64_t file, uint64_t address, uint64_t size) {
     }
 }
 
+// As much as fits now.
+static int64_t call_write_now(uint64_t file, uint64_t address, uint64_t size) {
+    struct Stream* pipe = open_files_get_pipe(file, true);
+
+    if (!user_memory_check(address, size, false)) {
+        return PROBLEM_BAD_ADDRESS;
+    }
+    if (pipe == NULL) {
+        return PROBLEM_BAD_FILE;
+    }
+    int64_t result = stream_write(pipe, (const uint8_t*) address, size, false);
+    return result == STREAM_MUST_WAIT ? 0 : problem_from_stream(result);
+}
+
 // A service has no window, and nobody has to be there to look at it. So it can't do anything
 // to the screen, the keyboard or the clipboard.
 static bool needs_person(uint64_t number) {
@@ -225,6 +245,10 @@ static bool needs_person(uint64_t number) {
         case CALL_CLIPBOARD_PUT:
         case CALL_CLIPBOARD_GET:
         case CALL_MOUSE:
+        case CALL_PIXELS_OPEN:
+        case CALL_PIXELS_CHANGE:
+        case CALL_PIXELS_SHOW:
+        case CALL_PIXELS_EVENT:
             return true;
         default:
             return false;
@@ -402,6 +426,16 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return labels_call_link(a, b, c);
         case CALL_PATH_CHANGE:
             return labels_call_change(a, b, c);
+        case CALL_PIXELS_OPEN:
+            return pixel_call_open(a);
+        case CALL_PIXELS_CHANGE:
+            return pixel_call_change(a, b, c);
+        case CALL_PIXELS_SHOW:
+            return pixel_call_show(a, b);
+        case CALL_PIXELS_EVENT:
+            return pixel_call_next_event(a);
+        case CALL_WRITE_NOW:
+            return call_write_now(a, b, c);
         case CALL_WHO_EXACTLY:
             return socket_call_who_exactly(a, b);
         default:

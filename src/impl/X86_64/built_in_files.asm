@@ -12,6 +12,8 @@ global taskmanager_start
 global taskmanager_end
 global disks_start
 global disks_end
+global x11_start
+global x11_end
 global edit_start
 global edit_end
 global certificates_start
@@ -24,6 +26,11 @@ align 16
 settings_start:
 	incbin "build/programs/settings"
 settings_end:
+
+align 16
+x11_start:
+	incbin "build/programs/x11"
+x11_end:
 
 align 16
 edit_start:

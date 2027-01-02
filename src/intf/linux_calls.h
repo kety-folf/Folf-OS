@@ -438,4 +438,11 @@ int64_t linux_get_times(uint64_t address);
 int64_t linux_get_random(uint64_t address, uint64_t size);
 int64_t linux_set_thread(uint64_t command, uint64_t address);
 int64_t linux_get_user();
+
+// A program can't become someone else, but many make sure that they are who they are. Users
+// and groups are the same here, and UINT32_MAX is no change.
+int64_t linux_set_users(uint32_t real, uint32_t used, uint32_t saved);
+int64_t linux_get_users(uint64_t real_address, uint64_t used_address, uint64_t saved_address);
+int64_t linux_get_groups(int room, uint64_t address);
+int64_t linux_set_groups(uint64_t count, uint64_t address);
 int64_t linux_get_priority(uint64_t address);
