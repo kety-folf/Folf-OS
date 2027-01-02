@@ -2,6 +2,7 @@
 #include "app_screen.h"
 #include "background.h"
 #include "clipboard.h"
+#include "clock.h"
 #include "computer_call.h"
 #include "cpu_state.h"
 #include "desktop.h"
@@ -101,7 +102,7 @@ enum SystemCall {
     CALL_NETWORK_CONNECT = 68,
     CALL_MOUSE = 69,
     CALL_WHO_EXACTLY = 70,
-    // 71 is used by a version that isn't finished
+    CALL_DATE = 71,
     CALL_SERVICE = 72,
     CALL_SERVICE_CHANGE = 73,
     CALL_IS_STOP_WANTED = 74,
@@ -262,6 +263,17 @@ static int64_t is_stop_wanted() {
 
     __atomic_or_fetch(&program->signals_caught, SIGNAL_BIT(SIGNAL_TERMINATE), __ATOMIC_SEQ_CST);
     return ((tasks_current()->signals_waiting | program->signals_waiting | program->signals_for_any) & SIGNAL_BIT(SIGNAL_TERMINATE)) != 0;
+}
+
+static int64_t call_date(uint64_t address) {
+    struct ClockDate date;
+
+    if (!user_memory_check(address, sizeof(date), true)) {
+        return PROBLEM_BAD_ADDRESS;
+    }
+    clock_to_date(clock_ms() / 1000, &date);
+    memcpy((void*) address, &date, sizeof(date));
+    return 0;
 }
 
 // Nothing from a program can be trusted. Every address is checked before use.
@@ -438,6 +450,8 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return call_write_now(a, b, c);
         case CALL_WHO_EXACTLY:
             return socket_call_who_exactly(a, b);
+        case CALL_DATE:
+            return call_date(a);
         default:
             return PROBLEM_BAD_CALL;
     }

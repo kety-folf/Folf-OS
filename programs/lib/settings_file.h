@@ -14,6 +14,9 @@ struct SettingsFile {
 // False if it can't have one. Without a file, it is empty.
 bool settings_open(struct SettingsFile* file);
 
+// The same with another file there, for a program that has a lot to remember.
+bool settings_open_own(struct SettingsFile* file, const char* name);
+
 // False if there is no such line.
 bool settings_get(const struct SettingsFile* file, const char* name, char* value, size_t size);
 

@@ -2,8 +2,12 @@
 #include "folder.h"
 
 bool settings_open(struct SettingsFile* file) {
+    return settings_open_own(file, "settings.txt");
+}
+
+bool settings_open_own(struct SettingsFile* file, const char* name) {
     memset(file, 0, sizeof(*file));
-    if (!full_path(NULL, file->path) || !folder_go(file->path, "settings.txt")) {
+    if (!full_path(NULL, file->path) || !folder_go(file->path, name)) {
         return false;
     }
     int number = file_open(file->path);
