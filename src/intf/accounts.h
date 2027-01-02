@@ -11,11 +11,12 @@
 #define MAX_ACCOUNTS 16
 #define ACCOUNT_NAME_SIZE 9 // 8 letters, so that it can be a FAT folder name
 #define MIN_PASSWORD 4
+#define FIRST_ACCOUNT_NUMBER 1000 // as on Linux
 
 struct Account {
     char name[ACCOUNT_NAME_SIZE];
     uint8_t is_admin;
-    uint8_t unused[2];
+    uint16_t number; // what drives store to say who a file belongs to
     uint32_t rounds;
     uint8_t salt[16];
     uint8_t hash[32];
@@ -41,6 +42,7 @@ const char* accounts_check_name(char* name);
 const struct Account* accounts_login(const char* name, const char* password);
 
 const struct Account* accounts_find(const char* name);
+const struct Account* accounts_find_number(uint32_t number);
 int accounts_count();
 const struct Account* accounts_get(int number);
 

@@ -30,6 +30,23 @@ Nothing is ever written to NTFS. Saving, renaming or deleting says "is read-only
 - **Checks:** Btrfs has checksums for its own lists, and a second copy of them on most disks.
   If one is damaged, the other is used.
 
+### Links
+
+ext4 and Btrfs can have links: small files with the path of something else. Opening one opens that.
+
+| Command | What it does |
+| --- | --- |
+| `ln -s photos/cat.png cat` | Make a link. The path is from the folder that the link is in |
+| `ln a.txt b.txt` | Give a file a second name. It is gone when the last name is deleted |
+
+- **One place** (`location.c`) follows links, so permissions always count for the real file. After
+  40 links in one path it stops, because they may lead to each other.
+- Links stay on their own drive. One that starts with `/` is from the top of that drive, so most
+  links in a Btrfs subvolume of Fedora with such a path lead nowhere.
+- Deleting, moving and renaming is about the link itself. Programs see a link as a file, never as
+  a folder, so deleting a folder can't delete what its links lead to.
+- On NTFS, links are still shown as small files that say where they go.
+
 ### Changing Btrfs
 
 Btrfs never writes over something that is still needed. A change goes to a free place, and then
@@ -82,8 +99,8 @@ power cut, either all of it is done again, or nothing of it counts.
   Saving many together is much faster.
 - **Letting Linux make the list of free space again:** that works, but not on newer drives with a
   "block group tree".
-- **Following links:** they can go around in circles, or to another drive. So they are shown as
-  small files that say where they go.
+- **Following links in the file system itself:** then code that checks permissions or deletes
+  something could get another file than it asked for.
 
 ## Limits
 
@@ -103,12 +120,13 @@ power cut, either all of it is done again, or nothing of it counts.
 - New big folders on ext4 don't get an index, which makes them slower in Linux.
 - Files that Folf-OS writes to Btrfs aren't packed. Packed ones are still read, and only the changed
   part gets unpacked.
-- Subvolumes and snapshots can't be made or deleted, and links can only be deleted or renamed.
-- New files belong to whoever the folder belongs to.
+- Subvolumes and snapshots can't be made or deleted.
+- Programs never run as the owner of their file (setuid), and lists of extra permissions (ACLs) don't
+  count.
 - If NTFS wasn't shut down properly, the last changes can be missing, or a file can seem damaged.
   Windows fixes that the next time it starts. It also leaves it like that with
   "fast startup" or when it hibernates.
-- Permissions are not checked. Everyone who uses Folf-OS can use all files there.
+- On NTFS, permissions are not checked. Everyone who uses Folf-OS can read all files there.
 - Encrypted files can't be read, and disks with BitLocker or LUKS aren't found.
 - On NTFS, files that Windows packed with "Compact OS", and OneDrive files that are only on the
   internet, can't be read.
@@ -136,5 +154,8 @@ wrong on any of them.
 
 The same was done with ext4, ext3 and ext2: different sizes of blocks, full drives, thousands of
 names in one folder, and drives that Linux was still using when they were copied. `e2fsck` found
-nothing wrong either. The power was also turned off in the middle, and then Linux finished the
+nothing wrong either. Links, second names, owners and permissions were part of all this. The power was also turned off in the middle, and then Linux finished the
 journal that Folf-OS left.
+
+`tests/linux_test.c` does the same random things with links, owners and permissions here and on
+Linux itself, and every answer has to be the same.

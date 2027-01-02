@@ -27,7 +27,7 @@ be moved off it.
   at once.
 - **File explorer:** see [files.md](files.md).
 - **Partitions and formatting:** see [disks.md](disks.md).
-- **Commands:** `help ls cat write rm mkdir cd cp mv drives clear reboot`.
+- **Commands:** `help ls cat write rm mkdir cd cp mv ln chmod chown drives clear reboot`.
 - **Installer:** lists disks with sizes, warns that the whole disk is erased,
   and only continues after `ERASE` is typed. Copies Folf-OS, GRUB and
   the [UEFI loader](uefi.md).

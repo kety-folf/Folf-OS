@@ -191,6 +191,8 @@ Other differences:
   such a file either, but those for Linux can, as they do on Linux. Everything
   else in `chmod` is accepted but changes nothing. Who can use a file depends on its
   folder, see [accounts.md](accounts.md).
+- On ext4 and Btrfs drives, links, owners and permissions work as on Linux. An admin is `root` there.
+  The whole path of the current folder is checked each time, and not only what comes after it.
 - `/proc` only has the files in the list below. Folf-OS doesn't count some things, and they
   are 0 there.
 - `fork` copies all memory of the program, so it is slow for a program that uses a
@@ -200,7 +202,7 @@ Other differences:
 - A list of `epoll` can be in another one, but not deeper.
 - Moving a folder into another one isn't possible, but renaming is. `mv` programs
   copy it instead.
-- Files in `/home` and `/tmp` look as if only their owner can use them, because that is how it
+- On FAT, files in `/home` and `/tmp` look as if only their owner can use them, because that is how it
   is here.
 - `/` is the top of the drive you are on. `hd1:/notes.txt` also works.
 - Files only have the date of their last change, in steps of two seconds.

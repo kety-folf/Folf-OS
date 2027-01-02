@@ -15,6 +15,7 @@
 #define MOST_LINKS 65000
 
 #define MODE_GROUP 02000 // what is made in there has the same group
+#define MODE_OTHER_USER 06000 // programs run as whom they belong to
 #define DATE_CHANGED 12 // places in an inode, and where more bits of it are
 #define DATE_WRITTEN 16
 #define DATE_READ 8
@@ -360,7 +361,7 @@ static enum FatResult remove_nameless(struct FatVolume* volume, struct Inode* in
     return FAT_DAMAGED;
 }
 
-// What is the same for all new files. It belongs to whom the folder belongs to.
+// What is the same for all new files.
 static enum FatResult new_inode(struct FatVolume* volume, const struct Inode* above, uint32_t mode, struct Inode* inode) {
     struct Ext4* drive = volume->other_data;
     uint64_t number;
@@ -384,10 +385,47 @@ static enum FatResult new_inode(struct FatVolume* volume, const struct Inode* ab
     return FAT_OK;
 }
 
-static void set_owner(struct Inode* inode, const struct Inode* above) {
-    memcpy(inode->data + 2, above->data + 2, 2);
-    memcpy(inode->data + 24, above->data + 24, 2);
-    memcpy(inode->data + 120, above->data + 120, 4);
+static void set_owner(struct Inode* inode, uint32_t user, uint32_t group) {
+    set16(inode->data + 2, user);
+    set16(inode->data + 120, user >> 16);
+    set16(inode->data + 24, group);
+    set16(inode->data + 122, group >> 16);
+}
+
+// It belongs to whom the folder belongs to, if nobody else is given.
+static void set_first_owner(struct Inode* inode, const struct Inode* above, const struct OtherNew* new) {
+    uint32_t user = get16(above->data + 2) | (uint32_t) get16(above->data + 120) << 16;
+    uint32_t group = get16(above->data + 24) | (uint32_t) get16(above->data + 122) << 16;
+    bool has_same_group = !new->has_owner || (get16(above->data) & MODE_GROUP);
+
+    set_owner(inode, new->has_owner ? new->user : user, has_same_group ? group : new->group);
+}
+
+// A short path is in the inode itself, where other files say which blocks they have.
+static enum FatResult put_target(struct FatVolume* volume, struct Inode* inode, const char* target) {
+    struct Ext4* drive = volume->other_data;
+    uint32_t size = strlen(target);
+    uint64_t block;
+    uint32_t count;
+
+    if (size < BLOCK_LIST_SIZE) {
+        memset(inode->data + BLOCK_LIST, 0, BLOCK_LIST_SIZE);
+        memcpy(inode->data + BLOCK_LIST, target, size);
+        set32(inode->data + 32, ext4_flags(inode) & ~(uint32_t) FLAG_PARTS);
+        ext4_set_size(drive, inode, size);
+        return FAT_OK;
+    }
+    enum FatResult result = ext4_take_blocks(volume, ext4_group_start(drive, (inode->number - 1) / drive->inodes_per_group), 1, &block, &count);
+    if (result == FAT_OK) {
+        memset(drive->spare, 0, drive->block_size);
+        memcpy(drive->spare, target, size);
+        result = other_write_bytes(volume, block * drive->block_size, drive->block_size, drive->spare);
+    }
+    if (result == FAT_OK) {
+        ext4_set_size(drive, inode, size);
+        result = ext4_add_part(volume, inode, 0, block, 1);
+    }
+    return result;
 }
 
 // More details of a file can be in a block of their own, which others can have too.
@@ -541,8 +579,10 @@ static enum FatResult begin_name(struct FatVolume* volume, FatPlace folder, bool
     return result == FAT_OK && is_folder && has_too_many(drive, &drive->above) ? FAT_FULL : result;
 }
 
-static enum FatResult ext4_make(struct FatVolume* volume, FatPlace folder, const char* name, bool is_folder, FatPlace place) {
+static enum FatResult ext4_make(struct FatVolume* volume, FatPlace folder, const char* name, const struct OtherNew* new) {
     struct Ext4* drive = volume->other_data;
+    bool is_folder = new->is_folder;
+    FatPlace place = new->place;
     struct Inode* above = &drive->above;
     struct Inode* inode = &drive->one;
     enum FatResult result = begin_name(volume, folder, is_folder);
@@ -558,9 +598,11 @@ static enum FatResult ext4_make(struct FatVolume* volume, FatPlace folder, const
     }
 
     if (place == 0) {
-        result = new_inode(volume, above, is_folder ? KIND_FOLDER | 0755 | (get16(above->data) & MODE_GROUP) : KIND_FILE | 0644, inode);
+        result = new_inode(volume, above, is_folder ? KIND_FOLDER | 0755 | (get16(above->data) & MODE_GROUP) : new->target != NULL ? KIND_LINK | 0777 : KIND_FILE | 0644, inode);
         if (result == FAT_OK && is_folder) {
             result = ext4_start_folder(volume, inode, above->number);
+        } else if (result == FAT_OK && new->target != NULL) {
+            result = put_target(volume, inode, new->target);
         }
     } else {
         result = ext4_load_inode(volume, place, inode);
@@ -569,7 +611,7 @@ static enum FatResult ext4_make(struct FatVolume* volume, FatPlace folder, const
         }
     }
     if (result == FAT_OK) {
-        set_owner(inode, above);
+        set_first_owner(inode, above, new);
         set16(inode->data + NUM_LINKS, is_folder ? 2 : 1);
         result = ext4_save_inode(volume, inode);
     }
@@ -580,6 +622,36 @@ static enum FatResult ext4_make(struct FatVolume* volume, FatPlace folder, const
         result = ext4_add_name(volume, above, name, inode->number, ext4_inode_kind(inode));
     }
     return end(volume, result == FAT_OK ? save_folder(volume, above, is_folder) : result);
+}
+
+static enum FatResult ext4_add_link(struct FatVolume* volume, const struct FatEntry* entry, FatPlace folder, const char* name) {
+    struct Ext4* drive = volume->other_data;
+    struct Inode* inode = &drive->one;
+    enum FatResult result = begin_name(volume, folder, false);
+
+    if (result == FAT_OK) {
+        result = is_free_name(volume, &drive->above, name);
+    }
+    if (result == FAT_OK) {
+        result = ext4_load_inode(volume, entry->cluster, inode);
+    }
+    if (result == FAT_OK && (ext4_inode_kind(inode) == KIND_FOLDER || (ext4_flags(inode) & FLAGS_FIXED))) {
+        result = FAT_READ_ONLY;
+    }
+    if (result == FAT_OK && (get_links(inode) == 0 || get_links(inode) >= MOST_LINKS)) {
+        result = get_links(inode) == 0 ? FAT_NOT_FOUND : FAT_FULL;
+    }
+    if (result != FAT_OK) {
+        return result;
+    }
+
+    change_links(inode, 1);
+    set_date(drive, inode, DATE_CHANGED, now());
+    result = ext4_save_inode(volume, inode);
+    if (result == FAT_OK) {
+        result = ext4_add_name(volume, &drive->above, name, inode->number, ext4_inode_kind(inode));
+    }
+    return end(volume, result == FAT_OK ? save_folder(volume, &drive->above, 0) : result);
 }
 
 static enum FatResult ext4_remove_entry(struct FatVolume* volume, const struct FatEntry* entry) {
@@ -902,6 +974,20 @@ static enum FatResult ext4_set_details(struct FatVolume* volume, const struct Fa
         set16(inode->data, entry->is_read_only ? mode & ~0222 : mode | 0200);
         set_date(drive, inode, DATE_CHANGED, now());
     }
+    if (changes & CHANGE_MODE) {
+        if (ext4_inode_kind(inode) == KIND_LINK) {
+            return FAT_READ_ONLY;
+        }
+        set16(inode->data, ext4_inode_kind(inode) | (entry->mode & ~KIND_MASK));
+        set_date(drive, inode, DATE_CHANGED, now());
+    }
+    if (changes & CHANGE_OWNER) {
+        set_owner(inode, entry->user, entry->group);
+        if (ext4_inode_kind(inode) == KIND_FILE) { // it would run as somebody else now
+            set16(inode->data, get16(inode->data) & ~MODE_OTHER_USER);
+        }
+        set_date(drive, inode, DATE_CHANGED, now());
+    }
     if (changes & CHANGE_DATE) {
         set_dates(drive, inode, entry->changed);
     }
@@ -910,6 +996,7 @@ static enum FatResult ext4_set_details(struct FatVolume* volume, const struct Fa
 
 const struct OtherChanges ext4_changes = {
     .make = ext4_make,
+    .add_name = ext4_add_link,
     .remove_name = ext4_remove_entry,
     .rename = ext4_rename,
     .free = free_file,

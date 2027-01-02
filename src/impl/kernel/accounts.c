@@ -108,6 +108,17 @@ static const char* save(struct AccountList* changed) {
     return NULL;
 }
 
+// Never one that was used before, or somebody new would get the files of somebody else. That
+// is why the number of a deleted account stays in its place.
+static uint16_t next_number(const struct AccountList* in) {
+    uint16_t highest = FIRST_ACCOUNT_NUMBER - 1;
+
+    for (int i = 0; i < MAX_ACCOUNTS; i++) {
+        highest = in->accounts[i].number > highest ? in->accounts[i].number : highest;
+    }
+    return highest + 1;
+}
+
 const char* accounts_load(struct FatVolume* from) {
     static struct AccountList found;
     bool is_found = false;
@@ -122,6 +133,12 @@ const char* accounts_load(struct FatVolume* from) {
         }
     }
 
+    // before Folf-OS 3.3, they had no numbers
+    for (uint32_t i = 0; i < list.count; i++) {
+        if (list.accounts[i].number == 0) {
+            list.accounts[i].number = next_number(&list);
+        }
+    }
     return is_found ? NULL : "the accounts are missing or damaged";
 }
 
@@ -188,6 +205,7 @@ static const char* add_account(struct AccountList* to, const char* name, const c
 
     memcpy(account.name, checked, ACCOUNT_NAME_SIZE);
     account.is_admin = is_admin;
+    account.number = next_number(to);
     problem = set_password(&account, password);
     if (problem == NULL) {
         problem = accounts_make_home(checked);
@@ -240,7 +258,7 @@ const char* accounts_remove(const char* name) {
     changed = list;
     changed.count--;
     changed.accounts[number] = changed.accounts[changed.count];
-    memset(&changed.accounts[changed.count], 0, sizeof(struct Account));
+    changed.accounts[changed.count] = (struct Account) { .number = list.accounts[number].number };
     return save(&changed);
 }
 
@@ -293,6 +311,15 @@ const struct Account* accounts_find(const char* name) {
     int number = find_number(&list, name);
 
     return number >= 0 ? &list.accounts[number] : NULL;
+}
+
+const struct Account* accounts_find_number(uint32_t number) {
+    for (uint32_t i = 0; i < list.count; i++) {
+        if (list.accounts[i].number == number) {
+            return &list.accounts[i];
+        }
+    }
+    return NULL;
 }
 
 int accounts_count() {

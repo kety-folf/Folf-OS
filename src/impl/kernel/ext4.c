@@ -327,12 +327,26 @@ static enum FatResult describe(struct FatVolume* volume, uint32_t number, FatPla
 
     *is_shown = kind == KIND_FOLDER || kind == KIND_FILE || kind == KIND_LINK;
     entry->is_folder = kind == KIND_FOLDER;
+    entry->is_link = kind == KIND_LINK;
+    entry->has_access = true;
+    entry->mode = get16(drive->item.data) & ~KIND_MASK;
+    entry->user = get16(drive->item.data + 2) | (uint32_t) get16(drive->item.data + 120) << 16;
+    entry->group = get16(drive->item.data + 24) | (uint32_t) get16(drive->item.data + 122) << 16;
+    entry->names = get16(drive->item.data + 26);
     entry->size = entry->is_folder ? 0 : ext4_size(drive, &drive->item);
     entry->written = entry->size;
     entry->changed = get_date(drive, &drive->item);
-    bool is_protected = kind == KIND_FILE && !(get16(drive->item.data) & 0200);
+    bool is_protected = kind == KIND_FILE && !(entry->mode & 0222);
     entry->is_read_only = !volume->can_write || is_protected || (ext4_flags(&drive->item) & FLAGS_FIXED) != 0;
     return FAT_OK;
+}
+
+static void describe_root(struct FatVolume* volume, struct FatEntry* entry) {
+    bool is_shown;
+
+    describe(volume, ROOT_FOLDER, 0, entry, &is_shown);
+    entry->is_folder = true;
+    entry->number = 0; // as on all other drives
 }
 
 // The index is the position in the folder, in steps of 4 bytes.
@@ -619,6 +633,7 @@ const struct OtherKind ext4_kind = {
     .mount = ext4_mount,
     .unmount = ext4_unmount,
     .next_entry = ext4_next_entry,
+    .describe_root = describe_root,
     .find_piece = ext4_find_piece,
     .read = ext4_read,
     .count_free = ext4_count_free,

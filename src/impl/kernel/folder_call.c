@@ -1,6 +1,7 @@
 #include "folder_call.h"
 #include "drives.h"
 #include "fat.h"
+#include "labels.h"
 #include "location.h"
 #include "open_files.h"
 #include "permissions.h"
@@ -23,6 +24,23 @@ static void fill(struct FolderItem* item, const char* name, uint32_t size, bool 
     memcpy(item->name, name, strlen(name)); // names of files are shorter
     item->size = size;
     item->is_folder = is_folder;
+}
+
+// For a link, get the size and date of what it leads to. Returns what to add to is_read_only.
+static uint32_t look_through(const struct Location* folder, struct FatEntry* entry) {
+    struct FatEntry target;
+
+    if (!entry->is_link) {
+        return 0;
+    }
+    entry->size = 0;
+    if (labels_follow(folder, entry, &target) != FAT_OK) {
+        return FOLDER_LINK;
+    }
+    entry->changed = target.changed;
+    entry->is_read_only = target.is_read_only;
+    entry->size = target.size;
+    return target.is_folder ? FOLDER_LINK | FOLDER_LINK_TO_FOLDER : FOLDER_LINK;
 }
 
 int64_t folder_call_next(uint64_t path_address, uint64_t item_address) {
@@ -65,6 +83,7 @@ int64_t folder_call_next(uint64_t path_address, uint64_t item_address) {
         return -(int64_t) result;
     }
     item->next = index;
+    look_through(&location, &entry);
     fill(item, entry.name, limit_size(entry.size), entry.is_folder);
     return 1;
 }
@@ -76,7 +95,8 @@ static int64_t find(uint64_t address, struct Location* location, enum Access acc
     if (!user_memory_copy_text(address, path, sizeof(path))) {
         return PROBLEM_BAD_ADDRESS;
     }
-    if (location_find(path, location) != NULL) {
+    // what changes names is about a link itself
+    if ((access == ACCESS_NAME ? location_find_name(path, location) : location_find(path, location)) != NULL) {
         return PROBLEM_BAD_PATH;
     }
     return -(int64_t) permissions_check(location, access);
@@ -89,7 +109,7 @@ static int64_t find_entry(const struct Location* location, struct FatEntry* entr
 int64_t folder_call_size(uint64_t path_address) {
     struct Location location;
     struct FatEntry entry;
-    int64_t result = find(path_address, &location, ACCESS_READ);
+    int64_t result = find(path_address, &location, ACCESS_SEE);
 
     if (result == 0) {
         result = find_entry(&location, &entry);
@@ -133,13 +153,14 @@ int64_t folder_call_read(uint64_t path_address, uint64_t next_address, uint64_t 
         if (found != FAT_OK) {
             return -(int64_t) found;
         }
+        uint32_t link = look_through(&location, &entry);
         struct FolderDetails* item = &items[count++];
         memset(item, 0, sizeof(*item)); // nothing of the kernel may be left in it
         memcpy(item->name, entry.name, strlen(entry.name));
         item->size = limit_size(entry.size);
         item->date = entry.changed;
         item->is_folder = entry.is_folder;
-        item->is_read_only = entry.is_read_only;
+        item->is_read_only = entry.is_read_only | link;
     }
     *next = index;
     return count;
@@ -189,7 +210,7 @@ int64_t folder_call_free(uint64_t number) {
 
 int64_t folder_call_make(uint64_t path_address) {
     struct Location location;
-    int64_t result = find(path_address, &location, ACCESS_WRITE);
+    int64_t result = find(path_address, &location, ACCESS_NAME);
 
     return result != 0 ? result : -(int64_t) fat_make_folder(&location.drive->volume, location.path);
 }
@@ -197,7 +218,7 @@ int64_t folder_call_make(uint64_t path_address) {
 int64_t folder_call_remove(uint64_t path_address) {
     struct Location location;
     struct FatEntry entry;
-    int64_t result = find(path_address, &location, ACCESS_WRITE);
+    int64_t result = find(path_address, &location, ACCESS_NAME);
 
     if (result == 0) {
         result = find_entry(&location, &entry);
@@ -214,10 +235,10 @@ int64_t folder_call_remove(uint64_t path_address) {
 int64_t folder_call_rename(uint64_t from_address, uint64_t to_address) {
     struct Location from, to, parent;
     struct FatEntry entry, other;
-    int64_t result = find(from_address, &from, ACCESS_WRITE);
+    int64_t result = find(from_address, &from, ACCESS_NAME);
 
     if (result == 0) {
-        result = find(to_address, &to, ACCESS_WRITE);
+        result = find(to_address, &to, ACCESS_NAME);
     }
     if (result == 0) {
         result = find_entry(&from, &entry);
@@ -234,7 +255,7 @@ int64_t folder_call_rename(uint64_t from_address, uint64_t to_address) {
 
     // only other capital letters is fine
     result = find_entry(&to, &other);
-    if (result == 0 && !fat_is_same(&other, &entry)) {
+    if (result == 0 && !fat_is_same_name(&other, &entry)) {
         return -FAT_EXISTS;
     }
     if (result != 0 && result != -FAT_NOT_FOUND) {

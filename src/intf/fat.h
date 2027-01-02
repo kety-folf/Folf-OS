@@ -22,6 +22,8 @@ enum FatResult {
     FAT_NOT_ALLOWED, // only from permissions.c
     FAT_TOO_BIG, // for what someone wants to do with it
     FAT_CANT_READ, // encrypted, or packed in a way that we don't know
+    FAT_NO_LABELS, // the file system has no links, owners and permissions
+    FAT_OTHER_PART, // of the drive, such as another subvolume of Btrfs
 };
 
 // Where a file or folder is. The lower half is its first cluster, or 0 if it has none. On
@@ -83,6 +85,14 @@ struct FatEntry {
     uint32_t changed; // the date, see file_date.h
     uint64_t number; // the one that it has on ext4, NTFS and Btrfs, and 0 on others
 
+    // only on ext4 and Btrfs
+    bool is_link; // it contains the path of something else, which isn't followed here (see location.h)
+    bool has_access; // the next three are known
+    uint16_t mode; // who can do what, as on Linux: 0644
+    uint32_t user;
+    uint32_t group;
+    uint32_t names; // a file can have more than one. 0 if we don't know.
+
     // where the entry itself is stored
     FatPlace folder;
     uint32_t first_index;
@@ -102,6 +112,7 @@ struct FatFile {
 // Are these the same file, and is something in this folder? The places can differ when a
 // folder has grown.
 bool fat_is_same(const struct FatEntry* a, const struct FatEntry* b);
+bool fat_is_same_name(const struct FatEntry* a, const struct FatEntry* b); // not only another name of the same file
 bool fat_is_in(const struct FatEntry* folder, const struct FatEntry* entry);
 
 const char* fat_error(enum FatResult result);
@@ -150,6 +161,10 @@ bool fat_format(struct BlockDevice* device, uint64_t start, uint32_t num_sectors
 // don't matter.
 enum FatResult fat_find(struct FatVolume* volume, const char* path, struct FatEntry* entry);
 
+// The same in steps: start at the root folder, and then go from a folder to something in it.
+void fat_start(struct FatVolume* volume, struct FatEntry* entry);
+enum FatResult fat_enter(struct FatVolume* volume, const char* name, struct FatEntry* entry);
+
 // Count free clusters, which takes long on a big drive. So do it in parts: start is the
 // first cluster (2 to begin), and becomes the next one. It is 0 at the end.
 enum FatResult fat_count_free(struct FatVolume* volume, uint32_t* start, uint32_t count, uint32_t* num_free);
@@ -175,6 +190,19 @@ void fat_cancel(struct FatFile* file);
 enum FatResult fat_write_whole(struct FatVolume* volume, const char* path, const uint8_t* data, uint32_t size);
 
 enum FatResult fat_make_folder(struct FatVolume* volume, const char* path);
+
+// ext4 and Btrfs only, others give FAT_NO_LABELS. Make a link that contains a path, or give a
+// file one more name.
+enum FatResult fat_make_link(struct FatVolume* volume, const char* path, const char* target);
+enum FatResult fat_add_name(struct FatVolume* volume, const struct FatEntry* entry, const char* path);
+enum FatResult fat_read_link(struct FatVolume* volume, const struct FatEntry* entry, char target[FAT_NAME_SIZE]);
+
+enum FatResult fat_set_mode(struct FatVolume* volume, const struct FatEntry* entry, uint16_t mode);
+enum FatResult fat_set_owner(struct FatVolume* volume, const struct FatEntry* entry, uint32_t user, uint32_t group);
+
+// Who new files belong to. If the function returns false, or there is none, that is whoever
+// the folder belongs to.
+void fat_use_owner(bool (*function)(uint32_t* user, uint32_t* group));
 
 // Delete a file or an empty folder.
 enum FatResult fat_remove(struct FatVolume* volume, const struct FatEntry* entry);

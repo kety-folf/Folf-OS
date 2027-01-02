@@ -30,6 +30,8 @@ const char* fat_error(enum FatResult result) {
         case FAT_NOT_ALLOWED: return "you don't have permission";
         case FAT_TOO_BIG: return "the file is too big for this";
         case FAT_CANT_READ: return "encrypted, or packed in an unknown way";
+        case FAT_NO_LABELS: return "only ext4 and Btrfs drives can do that";
+        case FAT_OTHER_PART: return "that is in another subvolume";
     }
 
     return "unknown error";
@@ -651,18 +653,24 @@ static bool next_part(const char** path, char part[FAT_NAME_SIZE]) {
     return length > 0;
 }
 
+void fat_start(struct FatVolume* volume, struct FatEntry* entry) {
+    memset(entry, 0, sizeof(*entry));
+    entry->is_folder = true;
+    if (is_other(volume) && volume->other->describe_root != NULL) {
+        volume->other->describe_root(volume, entry);
+    }
+}
+
+enum FatResult fat_enter(struct FatVolume* volume, const char* name, struct FatEntry* entry) {
+    return entry->is_folder ? find_in_folder(volume, entry->cluster, name, entry) : FAT_NOT_A_FOLDER;
+}
+
 enum FatResult fat_find(struct FatVolume* volume, const char* path, struct FatEntry* entry) {
     char part[FAT_NAME_SIZE];
 
-    memset(entry, 0, sizeof(*entry));
-    entry->is_folder = true; // the root folder
-
+    fat_start(volume, entry);
     while (next_part(&path, part)) {
-        if (!entry->is_folder) {
-            return FAT_NOT_A_FOLDER;
-        }
-
-        enum FatResult result = find_in_folder(volume, entry->cluster, part, entry);
+        enum FatResult result = fat_enter(volume, part, entry);
         if (result != FAT_OK) {
             return result;
         }
@@ -841,6 +849,10 @@ bool fat_is_same(const struct FatEntry* a, const struct FatEntry* b) {
     return first_of(a->folder) == first_of(b->folder) && a->last_index == b->last_index;
 }
 
+bool fat_is_same_name(const struct FatEntry* a, const struct FatEntry* b) {
+    return fat_is_same(a, b) && first_of(a->folder) == first_of(b->folder) && a->last_index == b->last_index;
+}
+
 bool fat_is_in(const struct FatEntry* folder, const struct FatEntry* entry) {
     return entry->number != 0 ? folder->cluster == entry->folder : first_of(folder->cluster) == first_of(entry->folder);
 }
@@ -890,7 +902,7 @@ static enum FatResult prepare_create(struct FatVolume* volume, const char* path,
     }
 
     result = find_in_folder(volume, new_name->folder, name, &entry);
-    if (result == FAT_OK && (renamed == NULL || !fat_is_same(&entry, renamed))) {
+    if (result == FAT_OK && (renamed == NULL || !fat_is_same_name(&entry, renamed))) {
         return FAT_EXISTS;
     }
     if (result != FAT_OK && result != FAT_NOT_FOUND) {
@@ -1161,9 +1173,16 @@ static enum FatResult add_entry(struct FatVolume* volume, struct NewName* name, 
     return FAT_OK;
 }
 
+static bool (*get_owner)(uint32_t* user, uint32_t* group) = NULL;
+
+void fat_use_owner(bool (*function)(uint32_t* user, uint32_t* group)) {
+    get_owner = function;
+}
+
 // Give a name to something new on a drive with another file system.
-static enum FatResult make_in_other(struct FatVolume* volume, const struct NewName* name, bool is_folder, FatPlace place, struct FatEntry* entry) {
-    enum FatResult result = volume->other->changes->make(volume, name->folder, name->long_name, is_folder, place);
+static enum FatResult make_in_other(struct FatVolume* volume, const struct NewName* name, struct OtherNew new, struct FatEntry* entry) {
+    new.has_owner = get_owner != NULL && get_owner(&new.user, &new.group);
+    enum FatResult result = volume->other->changes->make(volume, name->folder, name->long_name, &new);
 
     return result == FAT_OK ? find_in_other(volume, name->folder, name->long_name, entry) : result;
 }
@@ -1181,7 +1200,7 @@ enum FatResult fat_make_folder(struct FatVolume* volume, const char* path) {
     if (is_other(volume)) {
         struct FatEntry made;
 
-        result = make_in_other(volume, &name, true, 0, &made);
+        result = make_in_other(volume, &name, (struct OtherNew) { .is_folder = true }, &made);
         if (result == FAT_OK) {
             fat_tell(volume, &made, FAT_WAS_ADDED);
         }
@@ -1216,6 +1235,105 @@ enum FatResult fat_make_folder(struct FatVolume* volume, const char* path) {
     fat_tell(volume, &entry, FAT_WAS_ADDED);
     return flush(volume);
 }
+
+// ---- Links, owners and permissions ----
+
+static enum FatResult check_labels(const struct FatVolume* volume) {
+    return !is_other(volume) || volume->other->changes == NULL ? FAT_NO_LABELS : is_only_read(volume) ? FAT_READ_ONLY : FAT_OK;
+}
+
+enum FatResult fat_make_link(struct FatVolume* volume, const char* path, const char* target) {
+    struct NewName name;
+    struct FatEntry made;
+    enum FatResult result = check_labels(volume);
+
+    if (target[0] == '\0') {
+        return FAT_NOT_FOUND;
+    }
+    if (strlen(target) >= FAT_NAME_SIZE) {
+        return FAT_BAD_NAME;
+    }
+    if (result == FAT_OK) {
+        result = prepare_create(volume, path, NULL, &name);
+    }
+    if (result == FAT_OK) {
+        result = make_in_other(volume, &name, (struct OtherNew) { .target = target }, &made);
+    }
+    if (result == FAT_OK) {
+        fat_tell(volume, &made, FAT_WAS_ADDED);
+    }
+    return result;
+}
+
+enum FatResult fat_add_name(struct FatVolume* volume, const struct FatEntry* entry, const char* path) {
+    struct NewName name;
+    struct FatEntry made;
+    enum FatResult result = entry->is_folder ? FAT_IS_A_FOLDER : check_labels(volume);
+
+    if (result == FAT_OK) {
+        result = prepare_create(volume, path, NULL, &name);
+    }
+    if (result == FAT_OK) {
+        result = volume->other->changes->add_name(volume, entry, name.folder, name.long_name);
+    }
+    if (result == FAT_OK) {
+        result = find_in_other(volume, name.folder, name.long_name, &made);
+    }
+    if (result == FAT_OK) {
+        fat_tell(volume, &made, FAT_WAS_ADDED);
+    }
+    return result;
+}
+
+enum FatResult fat_read_link(struct FatVolume* volume, const struct FatEntry* entry, char target[FAT_NAME_SIZE]) {
+    uint8_t data[SECTOR_SIZE];
+    struct FatFile file;
+    uint32_t length;
+
+    target[0] = '\0';
+    if (!entry->is_link || entry->size == 0) {
+        return FAT_DAMAGED;
+    }
+    if (entry->size >= FAT_NAME_SIZE) {
+        return FAT_TOO_BIG;
+    }
+    fat_open(volume, entry, &file);
+    enum FatResult result = fat_read(&file, data, &length);
+    if (result == FAT_OK) {
+        memcpy(target, data, length);
+        target[length] = '\0';
+    }
+    return result == FAT_OK && target[0] == '\0' ? FAT_DAMAGED : result;
+}
+
+static enum FatResult set_label(struct FatVolume* volume, const struct FatEntry* changed, int change) {
+    enum FatResult result = check_labels(volume);
+
+    if (result == FAT_OK) {
+        result = volume->other->changes->set_details(volume, changed, change);
+    }
+    if (result == FAT_OK) {
+        fat_tell(volume, changed, FAT_WAS_LABELLED);
+    }
+    return result;
+}
+
+enum FatResult fat_set_mode(struct FatVolume* volume, const struct FatEntry* entry, uint16_t mode) {
+    struct FatEntry changed = *entry;
+
+    changed.mode = mode;
+    return set_label(volume, &changed, CHANGE_MODE);
+}
+
+enum FatResult fat_set_owner(struct FatVolume* volume, const struct FatEntry* entry, uint32_t user, uint32_t group) {
+    struct FatEntry changed = *entry;
+
+    changed.user = user;
+    changed.group = group;
+    return set_label(volume, &changed, CHANGE_OWNER);
+}
+
+// ---- Deleting ----
 
 enum FatResult fat_remove(struct FatVolume* volume, const struct FatEntry* entry) {
     if (is_only_read(volume)) {
@@ -1348,7 +1466,7 @@ enum FatResult fat_set_read_only(struct FatVolume* volume, const struct FatEntry
 enum FatResult fat_set_date(struct FatVolume* volume, const struct FatEntry* entry, uint32_t date) {
     struct FatEntry changed = *entry;
 
-    if (entry->is_folder && entry->cluster == 0) {
+    if (entry->is_folder && entry->cluster == 0 && !entry->has_access) {
         return FAT_OK; // the root folder has none
     }
     changed.changed = date;
@@ -1559,7 +1677,7 @@ enum FatResult fat_finish(struct FatFile* file, const char* path) {
     if (result == FAT_OK) {
         struct FatEntry entry = { .cluster = file->first_cluster, .size = file->size, .written = file->size };
 
-        result = is_in_other ? make_in_other(file->volume, &name, false, file->first_cluster, &entry) : add_entry(file->volume, &name, &entry);
+        result = is_in_other ? make_in_other(file->volume, &name, (struct OtherNew) { .place = file->first_cluster }, &entry) : add_entry(file->volume, &name, &entry);
         if (result == FAT_OK) {
             fat_tell(file->volume, &entry, FAT_WAS_ADDED);
             if (file->size > 0) { // everything was written already

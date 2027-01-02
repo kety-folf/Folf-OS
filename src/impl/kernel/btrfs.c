@@ -584,6 +584,30 @@ static enum FatResult is_really_here(struct FatVolume* volume, FatPlace folder, 
     return result == FAT_NOT_FOUND ? FAT_OK : result;
 }
 
+static void describe(const struct FatVolume* volume, const struct Root* root, const uint8_t* details, struct FatEntry* entry) {
+    int64_t seconds = get64(details + 136);
+
+    entry->has_access = true;
+    entry->mode = get32(details + 52) & 07777;
+    entry->user = get32(details + 44);
+    entry->group = get32(details + 48);
+    entry->names = get32(details + 40);
+    entry->size = entry->is_folder ? 0 : get64(details + 16);
+    entry->written = entry->size;
+    entry->changed = file_date_from_seconds(seconds > 0 ? seconds : 0);
+    bool is_protected = !entry->is_folder && !entry->is_link && !(entry->mode & 0222);
+    entry->is_read_only = !volume->can_write || root->is_fixed || is_protected || (get64(details + 64) & FLAGS_FIXED) != 0;
+}
+
+static void describe_root(struct FatVolume* volume, struct FatEntry* entry) {
+    struct Root* root;
+    struct Item item;
+
+    if (btrfs_find_file(volume, 0, &root, &item) == FAT_OK) {
+        describe(volume, root, item.data, entry);
+    }
+}
+
 // Names have numbers in the order in which they were made, and the index is the next one.
 static enum FatResult btrfs_next_entry(struct FatVolume* volume, FatPlace folder, uint32_t* index, const char* name, struct FatEntry* entry) {
     struct Key key = { file_of(folder), KIND_NAME, *index };
@@ -630,6 +654,7 @@ static enum FatResult btrfs_next_entry(struct FatVolume* volume, FatPlace folder
         }
 
         entry->is_folder = type == TYPE_FOLDER;
+        entry->is_link = type == TYPE_LINK;
         entry->is_read_only = true;
         entry->cluster = make_place(tree, file);
         entry->number = entry->cluster;
@@ -644,13 +669,7 @@ static enum FatResult btrfs_next_entry(struct FatVolume* volume, FatPlace folder
 
         result = btrfs_find_file(volume, entry->cluster, &root, &item);
         if (result == FAT_OK) {
-            int64_t seconds = get64(item.data + 136);
-            bool is_protected = type == TYPE_FILE && !(get32(item.data + 52) & 0200);
-
-            entry->size = entry->is_folder ? 0 : get64(item.data + 16);
-            entry->written = entry->size;
-            entry->changed = file_date_from_seconds(seconds > 0 ? seconds : 0);
-            entry->is_read_only = !volume->can_write || root->is_fixed || is_protected || (get64(item.data + 64) & FLAGS_FIXED) != 0;
+            describe(volume, root, item.data, entry);
         }
         return result == FAT_DAMAGED ? FAT_OK : result; // the others in the folder can be fine
     }
@@ -802,6 +821,7 @@ const struct OtherKind btrfs_kind = {
     .mount = btrfs_mount,
     .unmount = btrfs_unmount,
     .next_entry = btrfs_next_entry,
+    .describe_root = describe_root,
     .find_piece = btrfs_find_piece,
     .read = btrfs_read,
     .count_free = btrfs_count_free,

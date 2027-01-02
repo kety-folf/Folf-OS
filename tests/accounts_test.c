@@ -176,6 +176,25 @@ static void test_accounts() {
 
 // Lose power after every possible write. The accounts must always load, as
 // they were before or after the change.
+static uint32_t number_of(const char* name) { return accounts_find(name) == NULL ? 0 : accounts_find(name)->number; }
+
+// Files on other drives belong to a number, so nobody may ever get one that was used before.
+static void test_numbers() {
+    start();
+    CHECK(number_of("kety") == FIRST_ACCOUNT_NUMBER);
+    CHECK(accounts_add("bob", "bob pass", false) == NULL && accounts_add("cat", "cat pass", false) == NULL);
+    CHECK(number_of("bob") == FIRST_ACCOUNT_NUMBER + 1 && number_of("cat") == FIRST_ACCOUNT_NUMBER + 2);
+    CHECK(strcmp(accounts_find_number(FIRST_ACCOUNT_NUMBER + 1)->name, "bob") == 0);
+    CHECK(accounts_remove("cat") == NULL && accounts_find_number(FIRST_ACCOUNT_NUMBER + 2) == NULL && accounts_find_number(0) == NULL);
+    mount();
+    CHECK(accounts_load(&drive.volume) == NULL && number_of("bob") == FIRST_ACCOUNT_NUMBER + 1);
+    CHECK(accounts_add("dog", "dog pass", false) == NULL && number_of("dog") == FIRST_ACCOUNT_NUMBER + 3);
+    for (int i = 0; i < 20; i++) {
+        uint32_t last = number_of("dog");
+        CHECK(accounts_remove("dog") == NULL && accounts_add("dog", "dog pass", false) == NULL && number_of("dog") == last + 1);
+    }
+}
+
 static void test_power_loss() {
     static uint8_t before[NUM_SECTORS][SECTOR_SIZE];
     int old = 0, new = 0;
@@ -388,6 +407,7 @@ static void test_calls() {
 int main() {
     test_hashes();
     test_accounts();
+    test_numbers();
     test_power_loss();
     test_damage();
     test_permissions();

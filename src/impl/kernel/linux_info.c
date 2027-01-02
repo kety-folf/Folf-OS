@@ -11,8 +11,7 @@
 #include "user_mode.h"
 #include "version.h"
 
-#define USER_ADMIN 0 // what Linux calls root
-#define USER_NORMAL 1000
+#define FIRST_SERVICE 60000
 
 // Copy an answer to the program.
 static int64_t give(uint64_t address, const void* data, uint64_t size) {
@@ -206,10 +205,10 @@ int64_t linux_get_random(uint64_t address, uint64_t size) {
 int64_t linux_get_user() {
     const struct Identity* identity = tasks_current()->identity;
 
-    if (identity != NULL) {
-        return USER_NORMAL + identity->service; // so they can't use each other's shared memory
+    if (identity != NULL && identity->name[0] == '\0') {
+        return FIRST_SERVICE + identity->service; // so they can't use each other's shared memory
     }
-    return !permissions_is_portable() && permissions_is_admin() ? USER_ADMIN : USER_NORMAL;
+    return !permissions_is_portable() && permissions_is_admin() ? USER_ROOT : permissions_user_number();
 }
 
 int64_t linux_get_priority(uint64_t address) {

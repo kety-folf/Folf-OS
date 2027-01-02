@@ -55,7 +55,7 @@ void program_find_built_in(const char* name, struct Location* location) {
 static bool is_file(const struct Location* location) {
     struct FatEntry entry;
 
-    return permissions_check(location, ACCESS_READ) == FAT_OK
+    return permissions_check(location, ACCESS_RUN) == FAT_OK
         && fat_find(&location->drive->volume, location->path, &entry) == FAT_OK && !entry.is_folder;
 }
 

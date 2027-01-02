@@ -16,12 +16,23 @@ struct OtherPiece {
     uint64_t place; // or in bytes from the start of the drive. 0 if all of them are zeros.
 };
 
+// What is being made
+struct OtherNew {
+    bool is_folder;
+    const char* target; // for a link, otherwise NULL
+    FatPlace place; // 0 if nothing was written to it yet
+    bool has_owner; // or it belongs to whom the folder belongs to
+    uint32_t user;
+    uint32_t group;
+};
+
 // For those that can be changed. What is written can stay in memory until commit, but then it is
 // complete: after a power cut, the drive is as it was at the last one. Only ext4 writes over old
 // parts of files before that.
 struct OtherChanges {
-    // Give a name to a new file or folder. Place is 0 if nothing was written to it yet.
-    enum FatResult (*make)(struct FatVolume* volume, FatPlace folder, const char* name, bool is_folder, FatPlace place);
+    // Give a name to something new.
+    enum FatResult (*make)(struct FatVolume* volume, FatPlace folder, const char* name, const struct OtherNew* new);
+    enum FatResult (*add_name)(struct FatVolume* volume, const struct FatEntry* entry, FatPlace folder, const char* name); // one more
 
     // A file without names stays until free, which does nothing if it still has one.
     enum FatResult (*remove_name)(struct FatVolume* volume, const struct FatEntry* entry);
@@ -46,6 +57,7 @@ struct OtherKind {
 
     // Like fat_next_entry. If name isn't NULL, others can be skipped.
     enum FatResult (*next_entry)(struct FatVolume* volume, FatPlace folder, uint32_t* index, const char* name, struct FatEntry* entry);
+    void (*describe_root)(struct FatVolume* volume, struct FatEntry* entry); // can be NULL
     enum FatResult (*find_piece)(struct FatVolume* volume, FatPlace file, uint64_t position, struct OtherPiece* piece);
     enum FatResult (*read)(struct FatVolume* volume, FatPlace file, uint64_t sector, uint32_t count, uint8_t* data); // other_read
     enum FatResult (*count_free)(struct FatVolume* volume, uint32_t* start, uint32_t count, uint32_t* num_free);

@@ -9,7 +9,7 @@
 #include "other_files.h"
 #include "fat_parts.h"
 #include "file_date.h"
-#include "unpack.h"
+#include "drive_image.h"
 #include "../src/impl/kernel/btrfs_parts.h"
 
 #include <fcntl.h>
@@ -109,7 +109,11 @@ struct Thing {
     char path[1200];
     bool is_folder;
     bool is_fixed; // we can't change it
-    bool has_names; // more than one, so it can change when another does
+    int file; // others with this number are more names of the same file. 0 for folders
+    bool is_ours; // so we know all its names
+    bool is_link;
+    uint16_t mode;
+    uint32_t user, group;
     FatPlace place; // only at the start
     uint64_t size;
     uint8_t* data;
@@ -124,6 +128,16 @@ static struct FatVolume volume;
 
 static void drop(struct Thing* thing) { free(thing->data); free(thing); }
 
+static int last_file;
+
+static void learn_labels(struct Thing* thing, const struct FatEntry* entry) {
+    CHECK(entry->has_access || entry->is_folder); // a subvolume that isn't really there
+    thing->is_link = entry->is_link;
+    thing->mode = entry->mode;
+    thing->user = entry->user;
+    thing->group = entry->group;
+}
+
 static struct Thing* add_thing(const char* path, bool is_folder) {
     struct Thing* thing = calloc(1, sizeof(*thing));
 
@@ -131,6 +145,7 @@ static struct Thing* add_thing(const char* path, bool is_folder) {
     strcpy(thing->path, path);
     thing->is_folder = is_folder;
     thing->date = date;
+    thing->file = is_folder ? 0 : ++last_file;
     things[num_things++] = thing;
     return thing;
 }
@@ -168,8 +183,9 @@ static void learn(FatPlace folder, const char* path) {
         thing->is_fixed = entry.is_read_only || entry.number == 0;
         thing->size = entry.size;
         thing->place = entry.cluster;
+        learn_labels(thing, &entry);
         for (int i = 0; i < num_things - 1 && !entry.is_folder; i++) {
-            if (things[i]->place == entry.cluster) { things[i]->has_names = thing->has_names = true; }
+            if (things[i]->place == entry.cluster) { thing->file = things[i]->file; }
         }
         if (entry.is_folder) {
             learn(entry.cluster, inside);
@@ -185,6 +201,17 @@ static bool is_touched(FatPlace place) {
     return false;
 }
 
+static uint32_t count_names(const struct Thing* thing) {
+    uint32_t count = 0;
+    for (int i = 0; i < num_things; i++) { count += things[i]->file == thing->file; }
+    return count;
+}
+
+static bool has_same_labels(const struct Thing* thing, const struct FatEntry* entry) {
+    return (entry->has_access || (thing->is_fixed && thing->is_folder)) && entry->is_link == thing->is_link && entry->mode == thing->mode && entry->user == thing->user && entry->group == thing->group
+        && (!thing->is_ours || entry->names == count_names(thing));
+}
+
 static int compare_all(bool can_differ) { // returns how many are different
     int wrong = 0;
 
@@ -192,7 +219,7 @@ static int compare_all(bool can_differ) { // returns how many are different
         const struct Thing* thing = things[i];
         struct FatEntry entry;
         enum FatResult result = fat_find(&volume, thing->path, &entry);
-        bool is_same = result == FAT_OK && entry.is_folder == thing->is_folder && entry.size == thing->size && (thing->is_folder || entry.changed == thing->date);
+        bool is_same = result == FAT_OK && entry.is_folder == thing->is_folder && entry.size == thing->size && (thing->is_folder || entry.changed == thing->date) && has_same_labels(thing, &entry);
 
         if (is_same && !thing->is_folder) {
             uint8_t* data = make_room(thing->size);
@@ -204,8 +231,8 @@ static int compare_all(bool can_differ) { // returns how many are different
         if (!is_same) {
             wrong++;
             if (!can_differ) {
-                printf("FAILED: %s is different: %s, size %llu and not %llu, date %x and not %x (seed %u, step %d)\n", thing->path, fat_error(result),
-                    (unsigned long long) entry.size, (unsigned long long) thing->size, entry.changed, thing->date, seed, step);
+                printf("FAILED: %s is different: %s, size %llu and not %llu, date %x and not %x, mode %o and not %o, user %u and not %u, %u and not %u names (seed %u, step %d)\n", thing->path, fat_error(result),
+                    (unsigned long long) entry.size, (unsigned long long) thing->size, entry.changed, thing->date, entry.mode, thing->mode, entry.user, thing->user, entry.names, count_names(thing), seed, step);
                 abort();
             }
         }
@@ -277,6 +304,103 @@ static void any_path(char* path) {
 static int find_thing(const char* path) { for (int i = 0; i < num_things; i++) { if (strcmp(things[i]->path, path) == 0) return i; } return -1; }
 static bool is_in(const struct Thing* thing, const char* folder) { size_t length = strlen(folder); return strncmp(thing->path, folder, length) == 0 && thing->path[length] == '/'; }
 
+// Something new is there
+static struct Thing* add_ours(const char* path, bool is_folder) {
+    struct FatEntry entry;
+    struct Thing* thing = add_thing(path, is_folder);
+
+    CHECK((last_result = fat_find(&volume, path, &entry)) == FAT_OK && entry.is_folder == is_folder);
+    learn_labels(thing, &entry);
+    CHECK((thing->mode & 0777) == (thing->is_link ? 0777 : is_folder ? 0755 : 0644) && (is_folder || entry.names == 1));
+    thing->is_ours = !is_folder;
+    return thing;
+}
+
+// After a change, a file doesn't run as another user any more.
+static void check_mode(struct Thing* thing) {
+    struct FatEntry entry;
+
+    CHECK(fat_find(&volume, thing->path, &entry) == FAT_OK);
+    CHECK(entry.mode == thing->mode || (!thing->is_folder && entry.mode == (thing->mode & ~06000)));
+    thing->mode = entry.mode;
+}
+
+// A file changed, so its other names have to change too.
+static void tell_names(const struct Thing* from) {
+    for (int i = 0; i < num_things; i++) {
+        struct Thing* thing = things[i];
+        if (thing == from || thing->file == 0 || thing->file != from->file) { continue; }
+        thing->size = from->size;
+        thing->date = from->date;
+        thing->mode = from->mode;
+        thing->user = from->user;
+        thing->group = from->group;
+        free(thing->data);
+        thing->data = make_room(from->size);
+        memcpy(thing->data, from->data, from->size);
+    }
+}
+
+static void make_link() {
+    char path[1200], target[FAT_NAME_SIZE] = "";
+    int length = rand() % 2 ? 1 + rand() % 70 : 1 + rand() % (FAT_NAME_SIZE - 1);
+
+    any_path(path);
+    for (int i = 0; i < length; i++) { target[i] = "abcd/."[rand() % 6]; }
+    enum FatResult result = fat_make_link(&volume, path, target);
+    CHECK(result == FAT_OK || result == FAT_READ_ONLY || was_full(result));
+    if (result != FAT_OK) { return; }
+    struct Thing* thing = add_ours(path, false);
+    CHECK(thing->is_link);
+    thing->size = length;
+    thing->data = make_room(length);
+    memcpy(thing->data, target, length);
+
+    struct FatEntry entry;
+    char again[FAT_NAME_SIZE];
+    CHECK(fat_find(&volume, path, &entry) == FAT_OK && fat_read_link(&volume, &entry, again) == FAT_OK && strcmp(target, again) == 0);
+    CHECK(fat_make_link(&volume, path, target) == FAT_EXISTS);
+}
+
+static void add_name() {
+    struct Thing* thing = any_thing();
+    struct FatEntry entry;
+    char path[1200];
+
+    if (thing == NULL || thing->is_fixed) { return; }
+    any_path(path);
+    CHECK(fat_find(&volume, thing->path, &entry) == FAT_OK);
+    enum FatResult result = last_result = fat_add_name(&volume, &entry, path);
+    if (thing->is_folder) { CHECK(result == FAT_IS_A_FOLDER); return; }
+    if (result != FAT_OK) { CHECK(result == FAT_OTHER_PART || result == FAT_READ_ONLY || was_full(result)); return; }
+    struct Thing* name = add_thing(path, false);
+    name->file = thing->file;
+    name->is_ours = thing->is_ours;
+    name->is_link = thing->is_link;
+    tell_names(thing);
+}
+
+static void change_labels() {
+    struct Thing* thing = any_thing();
+    struct FatEntry entry;
+    enum FatResult result;
+
+    if (thing == NULL || thing->is_fixed) { return; }
+    CHECK(fat_find(&volume, thing->path, &entry) == FAT_OK);
+    if (rand() % 2 && !thing->is_link) {
+        uint16_t mode = (rand() % 010000) | 0200; // so that we can still change it
+        result = fat_set_mode(&volume, &entry, mode);
+        if (result == FAT_OK) { thing->mode = mode; }
+    } else {
+        uint32_t user = rand() % 2 ? 1000u + rand() % 5 : rand() * 2u, group = rand() % 2 ? 0 : rand() * 2u;
+        result = fat_set_owner(&volume, &entry, user, group);
+        if (result == FAT_OK) { thing->user = user; thing->group = group; }
+    }
+    CHECK(result == FAT_OK || result == FAT_READ_ONLY || was_full(result));
+    check_mode(thing);
+    if (!thing->is_folder) { tell_names(thing); }
+}
+
 static void create() {
     char path[1200];
     struct FatFile file;
@@ -296,7 +420,7 @@ static void create() {
     if (result == FAT_OK && rand() % 20 != 0) {
         result = fat_finish(&file, path);
         if (result == FAT_OK) {
-            struct Thing* thing = add_thing(path, false);
+            struct Thing* thing = add_ours(path, false);
             thing->size = size;
             thing->data = data;
             return;
@@ -312,7 +436,7 @@ static void make_folder() {
     char path[1200];
     any_path(path);
     enum FatResult result = fat_make_folder(&volume, path);
-    if (result == FAT_OK) { add_thing(path, true); }
+    if (result == FAT_OK) { add_ours(path, true); }
     CHECK(result == FAT_OK || result == FAT_READ_ONLY || was_full(result));
     CHECK(result != FAT_OK || fat_make_folder(&volume, path) == FAT_EXISTS);
 }
@@ -347,12 +471,13 @@ static void rename_thing() {
     char path[1200];
 
     if (thing == NULL || thing->is_fixed || (thing->is_folder && strlen(thing->path) > 500)) { return; }
-    if (other != NULL && (other->is_folder || other->is_fixed || thing->is_folder || other == thing)) { return; }
+    if (other != NULL && (other->is_folder || other->is_fixed || thing->is_folder || other->file == thing->file)) { return; }
     any_path(path);
     if (other != NULL) { strcpy(path, other->path); }
     if (thing->is_folder && (strlen(path) > 240 || strlen(thing->path) > 240)) { return; }
     if (strrchr(path, '/') - path > 250) { return; } // longer ones aren't allowed
     CHECK(fat_find(&volume, thing->path, &entry) == FAT_OK && (other == NULL || fat_find(&volume, other->path, &replaced) == FAT_OK));
+    FatPlace old_place = entry.cluster;
     enum FatResult result = fat_rename(&volume, &entry, path, other != NULL ? &replaced : NULL);
     if (result != FAT_OK) {
         CHECK(result == FAT_READ_ONLY || (thing->is_folder && result == FAT_NOT_ALLOWED) || was_full(result));
@@ -364,6 +489,10 @@ static void rename_thing() {
         int number = find_thing(path);
         drop(other);
         things[number] = things[--num_things];
+    }
+    if (entry.cluster != old_place && !thing->is_folder) { // in another subvolume it is another file
+        thing->file = ++last_file;
+        thing->is_ours = true;
     }
     size_t length = strlen(thing->path);
     char old[1200];
@@ -386,7 +515,7 @@ static void change_file() {
     struct Thing* thing = any_thing();
     struct FatEntry entry;
 
-    if (thing == NULL || thing->is_folder || thing->is_fixed || thing->has_names) { return; }
+    if (thing == NULL || thing->is_folder || thing->is_fixed) { return; }
     CHECK(fat_find(&volume, thing->path, &entry) == FAT_OK);
     struct FatChain chain = fat_chain_start(&volume, &entry);
     uint64_t size = thing->size;
@@ -398,7 +527,7 @@ static void change_file() {
         if (rand() % 5 == 0 && size > 0) {
             size = rand() % 3 == 0 ? 0 : rand() % size;
             enum FatResult result = fat_save_file(&volume, &entry, chain.first_cluster, size);
-            if (result == FAT_READ_ONLY) { return; } // a link
+            if (result == FAT_READ_ONLY) { tell_names(thing); return; } // a link
             if (was_full(result)) { size = thing->size; continue; }
             CHECK(result == FAT_OK && fat_chain_cut(&chain, (size + SECTOR_SIZE - 1) / SECTOR_SIZE) == FAT_OK);
             thing->date = entry.changed;
@@ -444,13 +573,15 @@ static void change_file() {
     enum FatResult result = fat_save_file(&volume, &entry, chain.first_cluster, size);
     CHECK(result == FAT_OK || result == FAT_READ_ONLY);
     if (result == FAT_OK) { thing->date = date; }
+    check_mode(thing);
+    tell_names(thing);
 }
 
 static void change_details() {
     struct Thing* thing = any_thing();
     struct FatEntry entry;
 
-    if (thing == NULL || thing->is_folder || thing->is_fixed || thing->has_names) { return; }
+    if (thing == NULL || thing->is_folder || thing->is_fixed) { return; }
     CHECK(fat_find(&volume, thing->path, &entry) == FAT_OK);
     enum FatResult result = fat_set_read_only(&volume, &entry, true);
     if (was_full(result) || result == FAT_READ_ONLY) { return; } // a link
@@ -459,19 +590,25 @@ static void change_details() {
     CHECK(fat_set_read_only(&volume, &entry, false) == FAT_OK);
     uint32_t older = file_date_from_seconds(seconds - 1000);
     if (fat_set_date(&volume, &entry, older) == FAT_OK) { thing->date = older; }
+    CHECK(fat_find(&volume, thing->path, &entry) == FAT_OK);
+    learn_labels(thing, &entry);
+    tell_names(thing);
 }
 
 static void change_something() {
     seconds += rand() % 10;
     date = file_date_from_seconds(seconds);
-    int what = rand() % 20;
-    what = is_only_names && what > 11 && what != 12 ? 0 : what > 15 && !is_writing_over ? 0 : what;
+    int what = rand() % 26;
+    what = is_only_names && what > 11 && what != 12 ? 0 : what > 15 && what < 20 && !is_writing_over ? 0 : what;
     switch (what) {
         case 0: case 1: case 2: case 3: case 4: case 5: create(); break;
         case 6: case 7: make_folder(); break;
         case 8: case 9: case 10: case 11: remove_thing(); break;
         case 12: case 13: case 14: rename_thing(); break;
         case 15: change_details(); break;
+        case 20: case 21: make_link(); break;
+        case 22: case 23: add_name(); break;
+        case 24: case 25: change_labels(); break;
         default: change_file(); break;
     }
     CHECK(volume.can_write);
@@ -663,7 +800,11 @@ static void use_damaged(FatPlace folder, int depth, int* left) {
 
         if (entry.is_folder) { use_damaged(entry.cluster, depth + 1, left); }
         sprintf(path, "/new%d", rand() % 30);
-        switch (rand() % 7) {
+        switch (rand() % 11) {
+            case 7: fat_make_link(&volume, path, rand() % 2 ? "somewhere" : "/a/long/path/that/does/not/fit/in/the/inode/of/ext4/because/it/has/more/than/60"); break;
+            case 8: fat_add_name(&volume, &entry, path); break;
+            case 9: fat_set_mode(&volume, &entry, rand() % 010000); break;
+            case 10: fat_set_owner(&volume, &entry, rand(), rand()); fat_read_link(&volume, &entry, (char[FAT_NAME_SIZE]) { 0 }); break;
             case 0: fat_remove(&volume, &entry); break;
             case 1: fat_rename(&volume, &entry, path, NULL); break;
             case 2: fat_chain_cut(&chain, rand() % 100); break;
@@ -704,22 +845,16 @@ static void test_damaged(const uint8_t* good, int from, int count) {
 }
 
 static void test_small(const char* name) {
-    static uint8_t packed[1 << 20];
     char path[200];
-    size_t done;
+    uint64_t num_sectors;
 
     snprintf(path, sizeof(path), "tests/drives/%s.drive", name);
-    FILE* file = fopen(path, "rb");
-    CHECK(file != NULL);
-    size_t size = fread(packed, 1, sizeof(packed), file);
-    fclose(file);
-    size_t room = get32(packed + 4);
-    uint8_t* sectors = malloc(room);
-    CHECK(unpack_zlib(packed + 8, size - 8, sectors, room, &done) && done == room);
-    disk_size = (uint64_t) get32(packed) * SECTOR_SIZE;
+    uint8_t* image = load_drive_image(path, &num_sectors);
+    CHECK(image != NULL);
+    disk_size = num_sectors * SECTOR_SIZE;
     for (seed = num_damaged > 60 ? 3 : 1; seed <= 3; seed++) {
-        disk = calloc(1, disk_size);
-        for (size_t i = 0; i < room; i += 4 + SECTOR_SIZE) { memcpy(disk + (uint64_t) get32(sectors + i) * SECTOR_SIZE, sectors + i + 4, SECTOR_SIZE); }
+        disk = malloc(disk_size);
+        memcpy(disk, image, disk_size);
         device.num_sectors = disk_size / SECTOR_SIZE;
         srand(seed);
         test(400, 15);
@@ -735,15 +870,15 @@ static void test_small(const char* name) {
         }
         free(disk);
     }
-    free(sectors);
+    free(image);
     printf("%s: fine\n", name);
 }
 
 static void write_list(const char* path) {
     FILE* list = fopen(path, "w");
     for (int i = 0; i < num_things; i++) {
-        fprintf(list, "%c %llu %lld %08x %s\n", things[i]->is_folder ? 'd' : 'f', (unsigned long long) things[i]->size,
-            (long long) file_date_to_seconds(things[i]->date), crc32(things[i]->data, things[i]->size), things[i]->path);
+        fprintf(list, "%c %llu %lld %08x %o %u %u %d %s\n", things[i]->is_folder ? 'd' : things[i]->is_link ? 'l' : 'f', (unsigned long long) things[i]->size,
+            (long long) file_date_to_seconds(things[i]->date), crc32(things[i]->data, things[i]->size), things[i]->mode, things[i]->user, things[i]->group, things[i]->file, things[i]->path);
     }
     fclose(list);
 }
