@@ -32,10 +32,7 @@ static enum FatResult commit(struct FatVolume* volume);
 
 void btrfs_end_changes(struct Btrfs* drive) {
     btrfs_end_space(drive);
-    for (int i = 0; i < NUM_BUFFERS; i++) {
-        memory_free(drive->buffers[i].data);
-        drive->buffers[i] = (struct Buffer) { 0 };
-    }
+    buffers_forget(&drive->buffers);
     drive->is_started = false;
 }
 
@@ -279,13 +276,10 @@ static enum FatResult move_out(struct FatVolume* volume, struct Root* root, FatP
 
 // ---- Data that isn't on the drive yet ----
 
-static struct Buffer* find_buffer(struct Btrfs* drive, FatPlace file) {
-    for (int i = 0; i < NUM_BUFFERS; i++) {
-        if (file != 0 && drive->buffers[i].file == file) {
-            return &drive->buffers[i];
-        }
-    }
-    return NULL;
+static struct Buffer* find_buffer(struct FatVolume* volume, FatPlace file) {
+    struct Btrfs* drive = volume->other_data;
+
+    return buffers_find(&drive->buffers, file);
 }
 
 static enum FatResult write_buffer(struct FatVolume* volume, struct Buffer* buffer) {
@@ -316,32 +310,12 @@ static enum FatResult write_buffer(struct FatVolume* volume, struct Buffer* buff
     return problem != FAT_OK ? end(volume, problem) : result;
 }
 
-static enum FatResult write_buffers(struct FatVolume* volume) {
-    struct Btrfs* drive = volume->other_data;
-    enum FatResult result = FAT_OK;
-
-    for (int i = 0; i < NUM_BUFFERS && volume->can_write; i++) {
-        if (drive->buffers[i].file != 0) {
-            enum FatResult problem = write_buffer(volume, &drive->buffers[i]);
-            result = result == FAT_OK ? problem : result;
-        }
-    }
-    return result;
-}
-
 enum FatResult btrfs_read(struct FatVolume* volume, FatPlace file, uint64_t sector, uint32_t count, uint8_t* data) {
-    const struct Buffer* buffer = find_buffer(volume->other_data, file);
+    struct Btrfs* drive = volume->other_data;
     enum FatResult result = other_read(volume, file, sector, count, data);
 
-    if (result == FAT_OK && buffer != NULL) {
-        uint64_t start = sector * SECTOR_SIZE;
-        uint64_t last = start + (uint64_t) count * SECTOR_SIZE;
-        uint64_t from = start > buffer->start ? start : buffer->start;
-        uint64_t to = last < buffer->start + buffer->size ? last : buffer->start + buffer->size;
-
-        if (from < to) {
-            memcpy(data + (from - start), buffer->data + (from - buffer->start), to - from);
-        }
+    if (result == FAT_OK) {
+        buffers_show(&drive->buffers, file, sector, count, data);
     }
     return result;
 }
@@ -409,7 +383,7 @@ static enum FatResult write_header(struct FatVolume* volume) {
     header[199] = drive->chunk_tree.level;
     for (int i = 0; i < 3 && result == FAT_OK && places[i] + HEADER_SIZE <= drive->size; i++) {
         set64(header + 48, places[i]);
-        set32(header, ~btrfs_crc(UINT32_MAX, header + 32, HEADER_SIZE - 32));
+        set32(header, ~crc32c(UINT32_MAX, header + 32, HEADER_SIZE - 32));
         result = other_write_bytes(volume, places[i], HEADER_SIZE, header);
         if (result == FAT_OK && i == 0 && !volume->device->flush(volume->device)) {
             result = FAT_DEVICE_ERROR;
@@ -451,7 +425,7 @@ static enum FatResult commit(struct FatVolume* volume) {
     if (!drive->is_started || !volume->is_dirty) {
         return FAT_OK;
     }
-    enum FatResult problem = write_buffers(volume); // if only this didn't fit, the rest is fine
+    enum FatResult problem = buffers_write(volume, &drive->buffers, write_buffer); // if only this didn't fit, the rest is fine
     if (!volume->can_write) {
         return problem;
     }
@@ -462,7 +436,7 @@ static enum FatResult commit(struct FatVolume* volume) {
     }
     for (struct Node* node = drive->changed.first; node != NULL && result == FAT_OK; node = node->after) {
         set64(node->data + 56, get64(node->data + 56) | 1); // it is written
-        set32(node->data, ~btrfs_crc(UINT32_MAX, node->data + 32, drive->node_size - 32));
+        set32(node->data, ~crc32c(UINT32_MAX, node->data + 32, drive->node_size - 32));
         result = write_address(volume, node->address, node->data, drive->node_size);
     }
     if (result == FAT_OK && !volume->device->flush(volume->device)) {
@@ -484,10 +458,7 @@ static enum FatResult commit(struct FatVolume* volume) {
         btrfs_node_is_saved(drive, drive->changed.first);
     }
     btrfs_free_freed(drive);
-    for (int i = 0; i < NUM_BUFFERS; i++) {
-        memory_free(drive->buffers[i].data);
-        drive->buffers[i].data = NULL;
-    }
+    buffers_forget(&drive->buffers);
     volume->is_dirty = false;
     return problem;
 }
@@ -580,9 +551,7 @@ static enum FatResult begin(struct FatVolume* volume, uint64_t tree, bool is_fre
 static enum FatResult keep_blocks(struct FatVolume* volume, uint64_t bytes) {
     struct Btrfs* drive = volume->other_data;
 
-    for (int i = 0; i < NUM_BUFFERS; i++) {
-        bytes += drive->buffers[i].file != 0 ? drive->buffers[i].size : 0;
-    }
+    bytes += buffers_count(&drive->buffers);
     while (btrfs_room(drive, SPACE_FILES) < bytes) {
         enum FatResult result = btrfs_add_group(volume, SPACE_FILES);
 
@@ -656,7 +625,7 @@ static void fill_details(uint8_t details[FILE_SIZE], uint32_t mode) {
 static enum FatResult free_file(struct FatVolume* volume, FatPlace place) {
     struct Btrfs* drive = volume->other_data;
     uint64_t file = file_of(place);
-    struct Buffer* buffer = find_buffer(drive, place);
+    struct Buffer* buffer = find_buffer(volume, place);
     uint64_t last = MOST_SIZE;
     uint8_t details[FILE_SIZE];
     struct Root* root;
@@ -764,7 +733,7 @@ struct Name {
 };
 
 static uint64_t hash_name(const struct Name* name) {
-    return btrfs_crc(~(uint32_t) 1, name->text, name->length);
+    return crc32c(~(uint32_t) 1, name->text, name->length);
 }
 
 static enum FatResult read_name(const uint8_t* data, uint32_t size, struct Name* name) {
@@ -891,7 +860,7 @@ static enum FatResult add_name(struct FatVolume* volume, struct Root* root, uint
         set64(part + 8, index);
         set16(part + 16, name->length);
         memcpy(part + 18, name->text, name->length);
-        result = add_part(volume, root, (struct Key) { file, KIND_FAR_PARENT, btrfs_crc(folder, name->text, name->length) }, part, 18 + name->length);
+        result = add_part(volume, root, (struct Key) { file, KIND_FAR_PARENT, crc32c(folder, name->text, name->length) }, part, 18 + name->length);
     }
     return result == FAT_OK ? change_folder(volume, root, folder, name, true) : result;
 }
@@ -906,7 +875,7 @@ static enum FatResult remove_from_folder(struct FatVolume* volume, struct Root* 
     if (result == FAT_OK) {
         result = remove_part(volume, root, (struct Key) { file, KIND_PARENT, folder }, 10, 8, name);
         if (result == FAT_NOT_FOUND) {
-            result = remove_part(volume, root, (struct Key) { file, KIND_FAR_PARENT, btrfs_crc(folder, name->text, name->length) }, 18, 16, name);
+            result = remove_part(volume, root, (struct Key) { file, KIND_FAR_PARENT, crc32c(folder, name->text, name->length) }, 18, 16, name);
         }
     }
     if (result == FAT_OK) {
@@ -990,8 +959,8 @@ static enum FatResult btrfs_make(struct FatVolume* volume, FatPlace folder, cons
     if (result == FAT_OK) {
         result = is_free_name(volume, root, file_of(folder), &name);
     }
-    if (result == FAT_OK && place != 0 && find_buffer(volume->other_data, place) != NULL) {
-        result = write_buffer(volume, find_buffer(volume->other_data, place));
+    if (result == FAT_OK && place != 0 && find_buffer(volume, place) != NULL) {
+        result = write_buffer(volume, find_buffer(volume, place));
     }
     if (result == FAT_OK && place != 0 && tree_of(place) != tree) {
         result = copy_to_tree(volume, place, tree, &file);
@@ -1099,7 +1068,7 @@ static enum FatResult btrfs_rename(struct FatVolume* volume, const struct FatEnt
         result = is_free_name(volume, root, file_of(folder), &name);
     }
     if (result == FAT_OK && is_far) {
-        result = find_buffer(volume->other_data, entry->cluster) != NULL ? write_buffer(volume, find_buffer(volume->other_data, entry->cluster)) : FAT_OK;
+        result = find_buffer(volume, entry->cluster) != NULL ? write_buffer(volume, find_buffer(volume, entry->cluster)) : FAT_OK;
         if (result == FAT_OK) {
             result = copy_to_tree(volume, entry->cluster, tree, &file);
         }
@@ -1148,66 +1117,8 @@ static enum FatResult begin_file(struct FatVolume* volume, FatPlace place, bool 
     return result == FAT_OK && !can_change(details) ? FAT_READ_ONLY : result;
 }
 
-// Put the old block into a buffer that gets bigger, because only a part of it is written.
-static enum FatResult load_block(struct FatVolume* volume, struct Buffer* buffer, uint64_t position) {
-    return other_read(volume, buffer->file, position / SECTOR_SIZE, BLOCK_SIZE / SECTOR_SIZE, buffer->data + (position - buffer->start));
-}
-
-static enum FatResult write_some(struct FatVolume* volume, FatPlace place, uint64_t position, uint32_t size, const uint8_t* data) {
-    struct Btrfs* drive = volume->other_data;
-    struct Buffer* buffer = find_buffer(drive, place);
-    enum FatResult result = FAT_OK;
-
-    if (buffer != NULL && (position < buffer->start || position > buffer->start + buffer->size || position + size > buffer->start + BUFFER_SIZE)) {
-        result = write_buffer(volume, buffer);
-        buffer = NULL;
-    }
-    if (buffer == NULL && result == FAT_OK) {
-        buffer = &drive->buffers[0];
-        for (int i = 1; i < NUM_BUFFERS && buffer->file != 0; i++) {
-            struct Buffer* other = &drive->buffers[i];
-            buffer = other->file == 0 || other->last_used < buffer->last_used ? other : buffer;
-        }
-        if (buffer->file != 0) {
-            result = write_buffer(volume, buffer);
-        }
-        if (result == FAT_OK && buffer->data == NULL) {
-            buffer->data = memory_alloc(BUFFER_SIZE);
-            result = buffer->data == NULL ? FAT_DEVICE_ERROR : FAT_OK;
-        }
-        if (result == FAT_OK) {
-            buffer->file = place;
-            buffer->start = position / BLOCK_SIZE * BLOCK_SIZE;
-            buffer->size = 0;
-            buffer->end = 0;
-        }
-    }
-    if (result != FAT_OK) {
-        return result;
-    }
-
-    uint64_t old_end = buffer->start + buffer->size;
-    uint64_t new_end = round_up(position + size);
-    if (new_end > old_end) {
-        if (position % BLOCK_SIZE != 0 && position >= old_end) {
-            result = load_block(volume, buffer, old_end);
-        }
-        if (result == FAT_OK && (position + size) % BLOCK_SIZE != 0) {
-            result = load_block(volume, buffer, new_end - BLOCK_SIZE);
-        }
-        if (result != FAT_OK) {
-            buffer->file = buffer->size == 0 ? 0 : buffer->file;
-            return result;
-        }
-        buffer->size = new_end - buffer->start;
-    }
-    memcpy(buffer->data + (position - buffer->start), data, size);
-    buffer->end = position + size > buffer->end ? position + size : buffer->end;
-    buffer->last_used = ++drive->clock;
-    return FAT_OK;
-}
-
 static enum FatResult btrfs_write(struct FatVolume* volume, FatPlace* place, uint64_t sector, uint32_t count, const uint8_t* data) {
+    struct Btrfs* drive = volume->other_data;
     uint64_t position = sector * SECTOR_SIZE;
     uint64_t left = (uint64_t) count * SECTOR_SIZE;
     uint8_t details[FILE_SIZE];
@@ -1230,7 +1141,7 @@ static enum FatResult btrfs_write(struct FatVolume* volume, FatPlace* place, uin
         *place = make_place(TREE_MAIN, file);
     }
     while (left > 0) {
-        uint32_t size = BUFFER_SIZE / 2 - position % BLOCK_SIZE;
+        uint32_t size = BUFFER_STEP - position % BLOCK_SIZE;
 
         size = left < size ? left : size;
         result = begin_file(volume, *place, false, &root, details);
@@ -1238,7 +1149,7 @@ static enum FatResult btrfs_write(struct FatVolume* volume, FatPlace* place, uin
             result = keep_blocks(volume, size + 2 * BLOCK_SIZE);
         }
         if (result == FAT_OK) {
-            result = write_some(volume, *place, position, size, data);
+            result = buffers_add(volume, &drive->buffers, BLOCK_SIZE, write_buffer, *place, position, size, data);
         }
         if (result != FAT_OK) {
             return result;
@@ -1260,17 +1171,17 @@ static enum FatResult btrfs_reserve(struct FatVolume* volume, FatPlace place, ui
     if (result != FAT_OK) {
         return result;
     }
-    const struct Buffer* buffer = find_buffer(drive, place);
+    const struct Buffer* buffer = find_buffer(volume, place);
     uint64_t has = get64(details + 16);
     has = buffer != NULL && buffer->end > has ? buffer->end : has;
     uint64_t needed = (size > has ? size - has : 0) + NUM_BUFFERS * BUFFER_SIZE;
     if (btrfs_all_room(drive, SPACE_FILES) >= needed) {
         return FAT_OK;
     }
-    if (size > has && size - has > BUFFER_SIZE / 2) {
+    if (size > has && size - has > BUFFER_STEP) {
         return FAT_FULL; // maybe less fits
     }
-    return keep_blocks(volume, BUFFER_SIZE / 2 + 2 * BLOCK_SIZE); // as much as is written at once
+    return keep_blocks(volume, BUFFER_STEP + 2 * BLOCK_SIZE); // as much as is written at once
 }
 
 // Cut a file that is in the tree.
@@ -1344,7 +1255,7 @@ static enum FatResult set_size(struct FatVolume* volume, FatPlace place, uint64_
 }
 
 static enum FatResult btrfs_cut(struct FatVolume* volume, FatPlace place, uint64_t num_sectors) {
-    struct Buffer* buffer = find_buffer(volume->other_data, place);
+    struct Buffer* buffer = find_buffer(volume, place);
     uint8_t details[FILE_SIZE];
     struct Root* root;
     enum FatResult result = begin_file(volume, place, true, &root, details);
@@ -1392,7 +1303,7 @@ static enum FatResult btrfs_save(struct FatVolume* volume, FatPlace place, uint6
     if (result == FAT_FULL) { // making it smaller is still fine
         result = begin_file(volume, place, true, &root, details);
     }
-    struct Buffer* buffer = find_buffer(volume->other_data, place);
+    struct Buffer* buffer = find_buffer(volume, place);
     if (result != FAT_OK) {
         return result;
     }

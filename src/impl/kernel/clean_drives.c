@@ -11,7 +11,7 @@ static void clean_drive(struct Drive* drive, bool is_now) {
     static uint32_t times = 0;
     bool is_other = drive->volume.other != NULL;
 
-    // Btrfs is complete whenever it is saved, also if files are open
+    // Btrfs and ext4 are complete whenever they are saved, also if files are open
     if (!drive->volume.is_dirty || (!is_other && shared_files_is_unsaved(drive))) {
         return;
     }

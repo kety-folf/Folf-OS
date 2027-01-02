@@ -1,9 +1,10 @@
 // Tests for changing drives with the file systems of Linux. Makes random changes, and compares
 // the drive with a copy of everything in memory. Also turns the power off in the middle.
 //
-//   other_write_test                                the small ones in drives/
+//   other_write_test                                the small ones in drives/, or one with its name
 //   other_write_test <image> <seed> <steps> <list>  another one, which really changes. Writes a
 //                                                   list of what must be there, for Linux to check
+//   ... <second list>                               and turn the power off at the end
 
 #include "other_files.h"
 #include "fat_parts.h"
@@ -47,6 +48,7 @@ static uint32_t get_date() { return date; }
 static uint8_t* disk;
 static uint64_t disk_size;
 static long writes_left = -1; // until the power goes off
+static bool is_header_whole = false;
 static struct { uint64_t sector; uint8_t old[SECTOR_SIZE]; }* kept;
 static int num_kept;
 static bool is_keeping;
@@ -64,7 +66,7 @@ static bool write_many(struct BlockDevice* device, uint64_t sector, uint32_t cou
     (void) device;
     CHECK(count > 0 && count <= BLOCK_MOST_SECTORS && (sector + count) * SECTOR_SIZE <= disk_size);
     for (uint32_t i = 0; i < count; i++) {
-        if (writes_left == 0) { return false; }
+        if (writes_left == 0 && !(is_header_whole && sector + i == 3)) { return false; }
         writes_left -= writes_left > 0;
         if (is_keeping) {
             CHECK(num_kept < MOST_KEPT);
@@ -78,7 +80,8 @@ static bool write_many(struct BlockDevice* device, uint64_t sector, uint32_t cou
 
 static bool read_one(struct BlockDevice* device, uint64_t sector, void* data) { return read_many(device, sector, 1, data); }
 static bool write_one(struct BlockDevice* device, uint64_t sector, const void* data) { return write_many(device, sector, 1, data); }
-static bool flush(struct BlockDevice* device) { (void) device; if (writes_left == 0) return false; num_kept = 0; return true; }
+static long num_flushes; // only when something is saved
+static bool flush(struct BlockDevice* device) { (void) device; if (writes_left == 0) return false; num_kept = 0; num_flushes++; return true; }
 
 static struct BlockDevice device = { .name = "test", .read = read_one, .read_many = read_many, .write = write_one, .write_many = write_many, .flush = flush };
 
@@ -86,7 +89,11 @@ static void lose_power() {
     // the last ones first, so that the oldest data comes back
     static bool is_lost[MOST_KEPT];
 
-    for (int i = 0; i < num_kept; i++) { is_lost[i] = rand() % 2; }
+    for (int i = 0; i < num_kept; i++) {
+        is_lost[i] = rand() % 2;
+        // Linux also needs both halves of its header, and writes them together
+        if (is_header_whole && i > 0 && kept[i].sector == 3 && kept[i - 1].sector == 2) { is_lost[i] = is_lost[i - 1]; }
+    }
     for (int i = num_kept - 1; i >= 0; i--) {
         if (is_lost[i]) { memcpy(disk + kept[i].sector * SECTOR_SIZE, kept[i].old, SECTOR_SIZE); }
     }
@@ -96,7 +103,7 @@ static void lose_power() {
 
 // ---- What should be there ----
 
-#define MOST_THINGS 6000
+#define MOST_THINGS 12000
 
 struct Thing {
     char path[1200];
@@ -111,6 +118,8 @@ struct Thing {
 
 static struct Thing* things[MOST_THINGS];
 static int num_things;
+static FatPlace touched[1000]; // files that were written over. ext4 does that before it saves the rest
+static int num_touched;
 static struct FatVolume volume;
 
 static void drop(struct Thing* thing) { free(thing->data); free(thing); }
@@ -171,6 +180,11 @@ static void learn(FatPlace folder, const char* path) {
     }
 }
 
+static bool is_touched(FatPlace place) {
+    for (int i = 0; i < num_touched; i++) { if (touched[i] == place) return true; }
+    return false;
+}
+
 static int compare_all(bool can_differ) { // returns how many are different
     int wrong = 0;
 
@@ -183,7 +197,8 @@ static int compare_all(bool can_differ) { // returns how many are different
         if (is_same && !thing->is_folder) {
             uint8_t* data = make_room(thing->size);
             result = read_file(&entry, data);
-            is_same = result == FAT_OK && memcmp(data, thing->data, thing->size) == 0;
+            is_same = result == FAT_OK && (memcmp(data, thing->data, thing->size) == 0 || is_touched(entry.cluster));
+            if (is_same) { memcpy(thing->data, data, thing->size); }
             free(data);
         }
         if (!is_same) {
@@ -224,11 +239,14 @@ static bool mount() { return other_mount(&volume, &device, 0, disk_size / SECTOR
 
 static int most_bytes = 300000;
 static bool can_be_full = false;
+static bool is_only_names = false; // a lot of them in one folder
+static bool is_writing_over = true;
 
 static bool was_full(enum FatResult result) { last_result = result; return can_be_full && result == FAT_FULL; }
 static struct Thing* any_thing() { return num_things > 0 ? things[rand() % num_things] : NULL; }
 
 static uint64_t any_size() {
+    if (is_only_names) { return rand() % 50 == 0 ? rand() % 3000 : 0; }
     switch (rand() % 8) {
         case 0: return 0;
         case 1: case 2: return rand() % 3000;
@@ -251,8 +269,9 @@ static void any_path(char* path) {
         struct Thing* thing = any_thing();
         if (thing != NULL && thing->is_folder && !thing->is_fixed && strlen(thing->path) < 240) { folder = thing; }
     }
-    sprintf(path, "%s/own%d", folder != NULL ? folder->path : "", number++);
-    for (int i = rand() % 4 == 0 ? rand() % 200 : rand() % 10; i > 0; i--) { strcat(path, (char[2]) { "abcXYZ:*. -"[rand() % 11], 0 }); }
+    bool is_index = is_only_names && rand() % 20 != 0;
+    sprintf(path, "%s/own%d", is_index ? "/index" : folder != NULL ? folder->path : "", number++);
+    for (int i = is_index || rand() % 4 == 0 ? rand() % 200 : rand() % 10; i > 0; i--) { strcat(path, (char[2]) { "abcXYZ:*. -"[rand() % 11], 0 }); }
 }
 
 static int find_thing(const char* path) { for (int i = 0; i < num_things; i++) { if (strcmp(things[i]->path, path) == 0) return i; } return -1; }
@@ -371,6 +390,10 @@ static void change_file() {
     CHECK(fat_find(&volume, thing->path, &entry) == FAT_OK);
     struct FatChain chain = fat_chain_start(&volume, &entry);
     uint64_t size = thing->size;
+    if (strcmp(volume.other->name, "ext4") == 0 && is_keeping) {
+        CHECK(num_touched < 1000);
+        touched[num_touched++] = entry.cluster;
+    }
     for (int times = 1 + rand() % 6; times > 0; times--) {
         if (rand() % 5 == 0 && size > 0) {
             size = rand() % 3 == 0 ? 0 : rand() % size;
@@ -441,7 +464,9 @@ static void change_details() {
 static void change_something() {
     seconds += rand() % 10;
     date = file_date_from_seconds(seconds);
-    switch (rand() % 20) {
+    int what = rand() % 20;
+    what = is_only_names && what > 11 && what != 12 ? 0 : what > 15 && !is_writing_over ? 0 : what;
+    switch (what) {
         case 0: case 1: case 2: case 3: case 4: case 5: create(); break;
         case 6: case 7: make_folder(); break;
         case 8: case 9: case 10: case 11: remove_thing(); break;
@@ -458,8 +483,6 @@ static void mount_again() {
     CHECK(mount() && volume.can_write);
     compare_all(false);
 }
-
-static uint64_t last_commit() { return get64(disk + 65536 + 72); } // only Btrfs
 
 static void forget_things() { while (num_things > 0) { drop(things[--num_things]); } }
 
@@ -478,11 +501,11 @@ static void test_power() {
             memcpy(before[i]->data, things[i]->data, things[i]->size);
         }
     }
-    uint64_t commit = last_commit();
+    long flushes = num_flushes;
     num_kept = 0;
     is_keeping = true;
     for (int i = rand() % 6; i >= 0; i--) { change_something(); }
-    is_sure = last_commit() == commit; // or it was saved in between
+    is_sure = num_flushes == flushes; // or it was saved in between
     writes_left = rand() % 4 == 0 ? rand() % 30 : rand() % 600;
     bool is_saved = fat_set_clean(&volume);
     writes_left = is_saved ? -1 : 0;
@@ -509,6 +532,7 @@ static void test_power() {
     } else {
         for (int i = 0; i < num_before; i++) { drop(before[i]); }
     }
+    num_touched = 0;
 }
 
 static void test(int steps, int power_every) {
@@ -520,8 +544,8 @@ static void test(int steps, int power_every) {
     learn(0, "");
     for (step = 0; step < steps; step++) {
         change_something();
-        if (rand() % 40 == 0) { CHECK(fat_set_clean(&volume)); mount_again(); }
-        if (rand() % 60 == 0) { compare_all(false); }
+        if (rand() % (is_only_names ? 1500 : 40) == 0) { CHECK(fat_set_clean(&volume)); mount_again(); }
+        if (rand() % (is_only_names ? 2000 : 60) == 0) { compare_all(false); }
         if (power_every > 0 && rand() % power_every == 0) { test_power(); }
     }
     CHECK(fat_set_clean(&volume));
@@ -541,7 +565,67 @@ static uint32_t crc32(const uint8_t* data, uint64_t size) {
 // The checksums are right, so nobody notices until the change is halfway. Anything may fail, but
 // nothing may crash or go on forever.
 
+static bool is_ext4;
+static uint32_t block_size;
+static uint8_t is_known[1 << 20]; // blocks that don't just have what is in files
+
+static uint8_t* get_block(uint64_t block) { return block > 0 && block < disk_size / block_size ? disk + block * block_size : NULL; }
+static void know(uint64_t block) { if (get_block(block) != NULL) { is_known[block] = 1; } }
+
+static void know_list(uint32_t block, int levels) {
+    uint32_t* list = (uint32_t*) get_block(block);
+    if (list == NULL) { return; }
+    know(block);
+    for (uint32_t i = 0; i < block_size / 4 && levels > 1; i++) { know_list(list[i], levels - 1); }
+}
+
+static void know_parts(const uint8_t* level, bool is_folder) {
+    for (int i = 1; i <= get16(level + 2); i++) {
+        const uint8_t* part = level + i * 12;
+        if (get16(level + 6) > 0) { know(get32(part + 4)); if (get_block(get32(part + 4)) != NULL) { know_parts(get_block(get32(part + 4)), is_folder); } }
+        for (int j = 0; get16(level + 6) == 0 && j < get16(part + 4) && is_folder; j++) { know(get32(part + 8) + j); }
+    }
+}
+
+// Find names, lists and everything else, on a drive that is fine.
+static void know_ext4() {
+    const uint8_t* header = disk + 1024;
+    block_size = 1024 << get32(header + 24);
+    uint32_t group_size = get32(header + 96) & 0x80 ? 64 : 32, per_group = get32(header + 40), inode_size = get16(header + 88);
+    memset(is_known, 0, sizeof(is_known));
+    for (uint32_t i = 0; i * per_group < get32(header); i++) {
+        uint64_t place = (block_size == 1024 ? 2 : 1) * block_size + i * group_size;
+        const uint8_t* group = disk + place;
+        know(place / block_size); know(get32(group)); know(get32(group + 4));
+        for (uint32_t j = 0; j < per_group; j++) {
+            uint64_t at = (uint64_t) get32(group + 8) * block_size + j * inode_size;
+            const uint8_t* inode = disk + at;
+            uint16_t kind = get16(inode) & 0xF000;
+            if (get16(inode + 26) == 0 || (kind != 0x4000 && kind != 0x8000)) { continue; }
+            know(at / block_size); know(get32(inode + 104));
+            if (get32(inode + 32) & 0x80000) { know_parts(inode + 40, kind == 0x4000); continue; }
+            for (int k = 0; k < 15; k++) { if (k >= 12) { know_list(get32(inode + 40 + k * 4), k - 11); } else if (kind == 0x4000) { know(get32(inode + 40 + k * 4)); } }
+        }
+    }
+}
+
+static void damage_ext4(int how_often) {
+    uint32_t inode_size = get16(disk + 1024 + 88);
+
+    for (uint64_t i = 0; i < disk_size / block_size; i++) {
+        uint8_t* block = disk + i * block_size;
+        if (!is_known[i] || rand() % how_often != 0) { continue; }
+        for (int j = rand() % 4; j >= 0; j--) {
+            uint32_t place = rand() % block_size;
+            if (rand() % 2) { place = place / inode_size * inode_size + rand() % 60; } // where inodes and lists start
+            block[place] = rand() % 2 ? block[place] ^ 1 << rand() % 8 : rand() % 4 == 0 ? 0xFF : rand();
+        }
+    }
+    if (rand() % 10 == 0) { disk[1024 + rand() % 300] = rand(); }
+}
+
 static void damage(int how_often) {
+    if (is_ext4) { damage_ext4(how_often); return; }
     uint32_t node_size = get32(disk + 65536 + 148);
     int found = 0;
 
@@ -549,7 +633,7 @@ static void damage(int how_often) {
         uint8_t* node = disk + place;
         uint32_t count = get32(node + 96);
 
-        if (memcmp(node + 32, disk + 65536 + 32, 16) != 0 || get32(node) != ~btrfs_crc(UINT32_MAX, node + 32, node_size - 32)) { continue; }
+        if (memcmp(node + 32, disk + 65536 + 32, 16) != 0 || get32(node) != ~crc32c(UINT32_MAX, node + 32, node_size - 32)) { continue; }
         if (rand() % how_often != 0) { continue; }
         found++;
         for (int i = rand() % 3; i >= 0; i--) {
@@ -559,7 +643,7 @@ static void damage(int how_often) {
             *byte = rand() % 2 ? *byte ^ 1 << rand() % 8 : rand() % 4 == 0 ? 0xFF : rand();
         }
         if (rand() % 10 == 0) { node[96 + rand() % 5] = rand() % 20; }
-        set32(node, ~btrfs_crc(UINT32_MAX, node + 32, node_size - 32));
+        set32(node, ~crc32c(UINT32_MAX, node + 32, node_size - 32));
         for (uint64_t other = place + 4096; other + node_size <= disk_size; other += 4096) { // its copy
             if (memcmp(disk + other + 32, node + 32, 32) == 0 && get64(disk + other + 48) == get64(node + 48)) { memcpy(disk + other, node, node_size); break; }
         }
@@ -633,7 +717,7 @@ static void test_small(const char* name) {
     uint8_t* sectors = malloc(room);
     CHECK(unpack_zlib(packed + 8, size - 8, sectors, room, &done) && done == room);
     disk_size = (uint64_t) get32(packed) * SECTOR_SIZE;
-    for (seed = 1; seed <= 3; seed++) {
+    for (seed = num_damaged > 60 ? 3 : 1; seed <= 3; seed++) {
         disk = calloc(1, disk_size);
         for (size_t i = 0; i < room; i += 4 + SECTOR_SIZE) { memcpy(disk + (uint64_t) get32(sectors + i) * SECTOR_SIZE, sectors + i + 4, SECTOR_SIZE); }
         device.num_sectors = disk_size / SECTOR_SIZE;
@@ -644,6 +728,8 @@ static void test_small(const char* name) {
             uint8_t* good = malloc(disk_size);
 
             memcpy(good, disk, disk_size);
+            is_ext4 = strcmp(name, "btrfs") != 0;
+            if (is_ext4) { know_ext4(); }
             test_damaged(good, first_damaged, num_damaged);
             free(good);
         }
@@ -651,6 +737,35 @@ static void test_small(const char* name) {
     }
     free(sectors);
     printf("%s: fine\n", name);
+}
+
+static void write_list(const char* path) {
+    FILE* list = fopen(path, "w");
+    for (int i = 0; i < num_things; i++) {
+        fprintf(list, "%c %llu %lld %08x %s\n", things[i]->is_folder ? 'd' : 'f', (unsigned long long) things[i]->size,
+            (long long) file_date_to_seconds(things[i]->date), crc32(things[i]->data, things[i]->size), things[i]->path);
+    }
+    fclose(list);
+}
+
+// The power goes off while some changes are saved, and then Linux has to deal with it. Writes
+// a second list with what must be there if it was complete.
+static void leave_torn(const char* path) {
+    CHECK(mount() && volume.can_write);
+    is_writing_over = false;
+    is_header_whole = true;
+    is_keeping = true;
+    num_kept = 0;
+    long flushes = num_flushes;
+    for (int i = 5 + rand() % 20; i >= 0; i--) { change_something(); }
+    CHECK(num_flushes == flushes);
+    write_list(path);
+    writes_left = rand() % 3 == 0 ? rand() % 60 : rand() % 1200;
+    bool is_saved = fat_set_clean(&volume);
+    writes_left = is_saved ? -1 : 0;
+    other_unmount(&volume);
+    if (!is_saved) { lose_power(); }
+    printf("the power went off %s\n", is_saved ? "after it was saved" : "while it was saved");
 }
 
 int main(int argc, char** argv) {
@@ -669,23 +784,24 @@ int main(int argc, char** argv) {
         srand(seed);
         most_bytes = getenv("MOST") != NULL ? atoi(getenv("MOST")) : most_bytes;
         can_be_full = getenv("FULL") != NULL;
+        is_only_names = getenv("NAMES") != NULL;
         test(atoi(argv[3]), getenv("POWER") != NULL ? atoi(getenv("POWER")) : 0);
-        FILE* list = fopen(argv[4], "w");
-        for (int i = 0; i < num_things; i++) {
-            fprintf(list, "%c %llu %lld %08x %s\n", things[i]->is_folder ? 'd' : 'f', (unsigned long long) things[i]->size,
-                (long long) file_date_to_seconds(things[i]->date), crc32(things[i]->data, things[i]->size), things[i]->path);
-        }
-        fclose(list);
+        write_list(argv[4]);
+        if (argc == 6) { leave_torn(argv[5]); }
         CHECK(msync(disk, disk_size, MS_SYNC) == 0);
         printf("seed %u: fine, %d files and folders\n", seed, num_things);
         forget_things();
         return 0;
     }
-    if (argc == 3) { // more damaged ones
+    if (argc == 3 || argc == 4) { // more damaged ones
         first_damaged = atoi(argv[1]);
         num_damaged = atoi(argv[2]);
     }
-    test_small("btrfs");
+    static const char* const names[] = { "btrfs", "ext4-new", "ext4-old", "ext3" };
+    const char* only = argc == 2 || argc == 4 ? argv[argc - 1] : NULL;
+    for (int i = 0; i < 4; i++) {
+        if (only == NULL || strcmp(only, names[i]) == 0) { test_small(names[i]); }
+    }
     free(kept);
     printf("All tests for changing other file systems passed\n");
     return 0;

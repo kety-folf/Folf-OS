@@ -7,7 +7,7 @@ files from them.
 
 | File system | Used by | |
 | --- | --- | --- |
-| ext4, ext3, ext2 | most kinds of Linux | read |
+| ext4, ext3, ext2 | most kinds of Linux | read and write |
 | NTFS | Windows | read |
 | Btrfs | some kinds of Linux, such as Fedora and openSUSE | read and write |
 
@@ -16,12 +16,13 @@ files from them.
 They are drives like all others: `hd1:`, `usb0:` and so on. Type `drives` to see which is which.
 Everything that reads files works, also programs on them and the file explorer.
 
-Nothing is ever written to ext4 and NTFS. Saving, renaming or deleting says "is read-only".
+Nothing is ever written to NTFS. Saving, renaming or deleting says "is read-only".
 
 - **Table of functions** (`other_files.h`): each file system has functions for the next name in a
   folder, and for where a part of a file is. `fat.c` passes all reading on to them, and also
   changes if the file system has functions for that. So the rest of Folf-OS didn't have to change.
-- **One file for each:** `ext4.c`, `ntfs.c` and `btrfs.c`. Changing Btrfs has three more.
+- **One file for each:** `ext4.c`, `ntfs.c` and `btrfs.c`. Changing ext4 has six more, and
+  Btrfs three.
 - **Packed files:** NTFS and Btrfs can make files smaller. `unpack.c` and `unpack_zstd.c` unpack
   those. For zlib, it is the same code as for PNG pictures.
 - **Btrfs subvolumes** and snapshots are shown as folders, all from the top of the drive.
@@ -50,7 +51,30 @@ before the last changes, and nothing has to be repaired.
 - **Snapshots:** a file in a normal one can be changed, and the others keep the old one. Read-only
   ones can't be changed.
 
+### Changing ext4
+
+ext4 has a fixed place for most things, so a change writes over the old one. To keep that safe, it
+has a journal: everything that changes is written there first, and then to its real place. After a
+power cut, either all of it is done again, or nothing of it counts.
+
+- **Journal** (`ext4_journal.c`): also finishes what Linux couldn't, if the power went off there.
+  It is empty again after each save, so Linux has nothing to finish.
+- **Blocks** (`ext4_blocks.c`): what was read or changed stays in memory until it is saved.
+- **Space** (`ext4_space.c`): which blocks and inodes are free. What gets free can only be used
+  again after the next save.
+- **Where files are** (`ext4_map.c`): the "extents" of ext4, and the lists of ext2 and ext3.
+- **Names** (`ext4_names.c`): big folders have an index, which is sorted by a hash of the names. New
+  names go to the right place in it, because Linux only looks there.
+- **Files** (`ext4_write.c`): names, sizes and data. A file without a name is in a list on the
+  drive, so its space gets free after a power cut.
+- **When it is saved**, and what happens if something is wrong, is the same as with Btrfs.
+
 ## Other ways considered
+
+- **Writing to ext4 without the journal:** simpler, but then each power cut can leave a drive that
+  has to be repaired.
+- **Also putting the data of files in the journal:** then everything is written twice. Linux doesn't
+  do that either, unless you ask for it.
 
 - **Writing to NTFS:** a small mistake could damage a whole Windows disk, and Microsoft never said
   how everything in it works.
@@ -63,18 +87,26 @@ before the last changes, and nothing has to be repaired.
 
 ## Limits
 
-- ext4 and NTFS can only be read. To change a file, copy it to another drive first.
-- Changes to Btrfs of the last seconds are lost if the power goes off. So shut down before you
+- NTFS can only be read. To change a file, copy it to another drive first.
+- Changes to Btrfs and ext4 of the last seconds are lost if the power goes off. So shut down before you
   unplug a drive.
 - Some Btrfs drives can only be read: with quotas, on more than one disk, with files and lists
   mixed (only very small drives), with other checksums than CRC-32C, or if Linux has
   something to finish there first.
+- Some ext4 drives can only be read: with quotas, encryption, very small files in the inode, names
+  where capital letters don't matter, or if Linux found errors. Also if the power went off while
+  Linux used "fast commits".
+- If the power goes off while a part of a file is written over on ext4, that part can be old or new.
+  Names, sizes and new files are always complete.
+- ext2 has no journal. After a power cut, `e2fsck` of Linux has to check it, and Folf-OS only reads it
+  until then.
+- New big folders on ext4 don't get an index, which makes them slower in Linux.
 - Files that Folf-OS writes to Btrfs aren't packed. Packed ones are still read, and only the changed
   part gets unpacked.
 - Subvolumes and snapshots can't be made or deleted, and links can only be deleted or renamed.
 - New files belong to whoever the folder belongs to.
-- If ext4 or NTFS wasn't shut down properly, the last changes can be missing, or a file can seem damaged.
-  Linux and Windows fix that the next time they start. Windows also leaves it like that with
+- If NTFS wasn't shut down properly, the last changes can be missing, or a file can seem damaged.
+  Windows fixes that the next time it starts. It also leaves it like that with
   "fast startup" or when it hibernates.
 - Permissions are not checked. Everyone who uses Folf-OS can use all files there.
 - Encrypted files can't be read, and disks with BitLocker or LUKS aren't found.
@@ -96,8 +128,13 @@ before the last changes, and nothing has to be repaired.
 from Linux. It also damages them in many places, which must never crash anything.
 `tests/drives/make.py` made them.
 
-`tests/other_write_test.c` makes random changes to Btrfs, and compares everything with a copy in
+`tests/other_write_test.c` makes random changes to Btrfs, ext4 and ext3, and compares everything with a copy in
 memory. It turns the power off in the middle, and also changes damaged drives. With a drive as
 argument, it leaves a list, so Linux can compare the files too. This was done with more than 100
 drives: full ones, with snapshots, packed, and made with older options. `btrfs check` found nothing
 wrong on any of them.
+
+The same was done with ext4, ext3 and ext2: different sizes of blocks, full drives, thousands of
+names in one folder, and drives that Linux was still using when they were copied. `e2fsck` found
+nothing wrong either. The power was also turned off in the middle, and then Linux finished the
+journal that Folf-OS left.

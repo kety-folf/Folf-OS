@@ -13,7 +13,7 @@ be moved off it.
   disks. One FAT implementation (`fat.c`) is used for every drive.
 - **exFAT** (`exfat.c`), which most flash drives above 32 GB have. Reading and writing both
   work. Only what is different from FAT is in that file, so programs notice nothing.
-- **Btrfs** can be read and changed, **ext4 and NTFS** only read. See [other-drives.md](other-drives.md).
+- **Btrfs and ext4** can be read and changed, **NTFS** only read. See [other-drives.md](other-drives.md).
 - **Portable mode:** files live on `ram:`, an 8 MB FAT16 drive in memory.
 - **Other drives:** every partition found at boot that Folf-OS can read becomes `hd0:`, `hd1:`...
   Copy a file off with `cp notes.txt hd0:` or `mv notes.txt hd0:`.

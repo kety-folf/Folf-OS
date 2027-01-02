@@ -553,9 +553,9 @@ static uint32_t user_size(uint8_t kind) {
 }
 
 static uint64_t hash_file(const uint8_t* user) {
-    uint64_t high = btrfs_crc(UINT32_MAX, user, 8);
+    uint64_t high = crc32c(UINT32_MAX, user, 8);
 
-    return high << 31 ^ btrfs_crc(UINT32_MAX, user + 8, 16);
+    return high << 31 ^ crc32c(UINT32_MAX, user + 8, 16);
 }
 
 // What users of the same kind are sorted by
@@ -1012,7 +1012,7 @@ enum FatResult btrfs_add_sums(struct FatVolume* volume, uint64_t address, const 
         }
         now = now - before < count ? now - before : count;
         for (uint32_t i = 0; i < now; i++) {
-            set32(drive->sums_item + (before + i) * 4, ~btrfs_crc(UINT32_MAX, data + i * BLOCK_SIZE, BLOCK_SIZE));
+            set32(drive->sums_item + (before + i) * 4, ~crc32c(UINT32_MAX, data + i * BLOCK_SIZE, BLOCK_SIZE));
         }
         result = btrfs_put(volume, root, key, drive->sums_item, (before + now) * 4);
         address += (uint64_t) now * BLOCK_SIZE;

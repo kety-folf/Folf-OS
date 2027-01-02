@@ -158,3 +158,22 @@ void other_copy_name(char name[FAT_NAME_SIZE], const uint8_t* text, uint32_t len
     }
     name[used] = '\0';
 }
+
+uint32_t crc32c(uint32_t crc, const void* data, size_t size) {
+    static uint32_t table[256];
+    const uint8_t* bytes = data;
+
+    if (table[1] == 0) {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t value = i;
+            for (int bit = 0; bit < 8; bit++) {
+                value = value >> 1 ^ (value & 1 ? 0x82F63B78 : 0);
+            }
+            table[i] = value;
+        }
+    }
+    for (size_t i = 0; i < size; i++) {
+        crc = crc >> 8 ^ table[(crc ^ bytes[i]) & 0xFF];
+    }
+    return crc;
+}
