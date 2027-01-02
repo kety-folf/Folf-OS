@@ -34,6 +34,8 @@ extern int64_t folder_call_free(uint64_t number);
 extern int64_t folder_call_make(uint64_t path);
 extern int64_t folder_call_remove(uint64_t path);
 extern int64_t folder_call_rename(uint64_t from, uint64_t to);
+extern int64_t clipboard_call_put(uint64_t kind, uint64_t address, uint64_t size);
+extern int64_t clipboard_call_get(uint64_t kind, uint64_t address, uint64_t room);
 extern int64_t open_files_open(const char* path);
 extern int64_t open_files_create(const char* path);
 extern int64_t open_files_read(uint64_t number, uint8_t* data, uint64_t size);
@@ -125,7 +127,9 @@ int64_t system_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             strcpy(opened_program, (const char*) a);
             strcpy(opened_file, (const char*) b);
             return 0;
-        case 54: CHECK(a == 3); return 0;
+        case 54: CHECK(a == 31); return 0;
+        case 64: return clipboard_call_put(a, b, c);
+        case 65: return clipboard_call_get(a, b, c);
         case 59: return folder_call_free(a);
     }
     CHECK(!"a system call");
@@ -353,14 +357,11 @@ static void test_looking() {
     click_button(KEY_BACK);
     CHECK(strcmp(folder, "hd0:/home/kety") == 0);
 
-    // the text viewer
+    // text goes to the editor
     click_thing("notes.txt", 0); press('\n');
-    save("2-text");
-    press(KEY_DOWN); press(KEY_END); press(KEY_HOME);
-    columns_now = 50; press(KEY_CHANGED); columns_now = 80; press(KEY_CHANGED);
-    click_at(2, 0, 0); // Close
-    CHECK(strcmp(folder, "hd0:/home/kety") == 0 && count_marked() == 1);
-    click_thing("Empty", 0); press('\n'); press(KEY_ESCAPE);
+    CHECK(strcmp(opened_program, "edit") == 0 && strcmp(opened_file, "hd0:/home/kety/notes.txt") == 0);
+    click_thing("Empty", 0); press('\n');
+    CHECK(strcmp(opened_file, "hd0:/home/kety/Empty") == 0);
     click_thing("big file with a long name.bin", 0); press('\n');
     save("3-unknown");
     press('\n');
@@ -394,7 +395,7 @@ static void test_looking() {
     click_thing("hd1", 0);
     save("5-drives");
     press(KEY_REMOVE); press(CONTROL('c')); press(CONTROL('v')); press(CONTROL('n')); press(CONTROL('r')); press('\b');
-    CHECK(folder[0] == '\0' && taken_size == 0);
+    CHECK(folder[0] == '\0' && clipboard_get(CLIPBOARD_FILES, NULL, 0) == 0);
     click_thing("hd1", 0); click_thing("hd1", DOUBLE);
     CHECK(strcmp(folder, "hd1:/") == 0 && num_things == 0);
     press('\n'); press(KEY_DOWN); press(KEY_END); press('x');
@@ -425,6 +426,11 @@ static void test_looking() {
     CHECK(strcmp(opened_file, "hd0:/home/kety/cat.png") == 0);
     click_at(5, TOP_ROWS + 1, 0);
     CHECK(strcmp(folder, "hd0:/home/kety") == 0);
+}
+
+static bool is_taken(bool is_moved, const char* from, const char* name) {
+    struct Files found;
+    return get_files(CLIPBOARD_FILES, &found) && found.is_moved == is_moved && strcmp(found.folder, from) == 0 && strcmp(found.names, name) == 0;
 }
 
 static void test_changing() {
@@ -472,12 +478,12 @@ static void test_changing() {
     save("11-menu");
     CHECK(count_marked() == 1);
     press(KEY_DOWN); press(KEY_DOWN); press('\n'); // Cut
-    CHECK(is_cut && strcmp(taken_names, "Work/") == 0);
+    CHECK(is_taken(true, "hd1:/", "Work/"));
     press(KEY_ESCAPE); click_thing("Pictures", 0); press('\n');
     click_at(70, 20, RIGHT); click_at(1, 1, 0); // away from the menu: closes it
     int count = num_things;
     click_at(40, 12, RIGHT); click_at(42, 12 + 3, 0); // Paste
-    CHECK(num_things == count + 1 && exists("hd1:/Pictures/Work") && !exists("hd1:/Work") && taken_size == 0);
+    CHECK(num_things == count + 1 && exists("hd1:/Pictures/Work") && !exists("hd1:/Work") && clipboard_get(CLIPBOARD_FILES, NULL, 0) == 0);
 
     // a file moves on its own drive at once, and is copied to another
     press('\b'); click_thing("big file with a long name.bin", 0); press(CONTROL('x')); click_at(5, TOP_ROWS + 1, 0); press(CONTROL('v'));
@@ -519,6 +525,80 @@ static void test_changing() {
     for (int i = 0; i < num_things; i++) {
         CHECK(strstr(things[i].name, ".bin") == NULL || things[i].size == sizeof(big));
     }
+}
+
+// Where something is in the window now
+static int column_of(const char* name) { return first_column() + things_find(name) % across() * ICON_COLUMNS + 5; }
+static int row_of(const char* name) { return first_row() + (things_find(name) / across() - top) * rows_of_one() + rows_of_one() / 2; }
+#define DROP (1ull << 35)
+#define ON_DESKTOP (1ull << 36)
+static void drop_at(int column, int row, uint64_t kind) { clicks[num_keys] = column | row << 16 | kind | DROP; keys[num_keys++] = KEY_DROP; run(); }
+
+static void test_dragging() {
+    make("hd0:/home/kety/drag"); make("hd0:/home/kety/drag/in"); make("hd0:/home/kety/drag/in/deep");
+    for (int i = 0; i < 4; i++) { char path[60]; snprintf(path, sizeof(path), "hd0:/home/kety/drag/%d.txt", i); make_file(path, "abcd", i + 1); }
+    go_to("hd0:/home/kety/drag", ""); press(KEY_REFRESH);
+    CHECK(num_things == 5);
+
+    // one file on a folder
+    click_thing("0.txt", 0); drop_at(column_of("in"), row_of("in"), 0);
+    CHECK(!exists("hd0:/home/kety/drag/0.txt") && has_file("hd0:/home/kety/drag/in/0.txt", "a", 1) && strcmp(message, "1 thing moved to in.") == 0 && num_things == 4);
+    // where it is already, or nowhere
+    click_thing("1.txt", 0); drop_at(70, 20, 0); CHECK(num_things == 4 && exists("hd0:/home/kety/drag/1.txt"));
+    click_thing("in", 0); drop_at(column_of("in") + 1, row_of("in"), 0); CHECK(num_things == 4 && exists("hd0:/home/kety/drag/in"));
+    drop_at(0, 20, 0); drop_at(3, TOP_ROWS + 6, 0); CHECK(num_things == 4);
+
+    // several: a click on one of them only chooses it when nothing was dragged
+    is_control_down = true; click_thing("1.txt", 0); click_thing("2.txt", 0); click_thing("in", 0); is_control_down = false;
+    CHECK(count_marked() == 2);
+    click_thing("2.txt", 0); CHECK(count_marked() == 2); press(KEY_LET_GO); CHECK(count_marked() == 1 && things[things_find("2.txt")].is_marked);
+    is_control_down = true; click_thing("1.txt", 0); is_control_down = false;
+    click_thing("1.txt", 0);
+    is_control_down = true; drop_at(column_of("in"), row_of("in"), 0); is_control_down = false; // a copy
+    CHECK(has_file("hd0:/home/kety/drag/in/1.txt", "ab", 2) && has_file("hd0:/home/kety/drag/in/2.txt", "abc", 3) && num_things == 4 && strcmp(message, "2 things copied to in.") == 0);
+
+    // another drive gets a copy, except with Shift
+    click_thing("1.txt", 0); drop_at(3, TOP_ROWS + 10, 0);
+    CHECK(has_file("hd1:/1.txt", "ab", 2) && exists("hd0:/home/kety/drag/1.txt"));
+    click_thing("3.txt", 0); is_shift_down = true; drop_at(3, TOP_ROWS + 10, 0); is_shift_down = false;
+    CHECK(has_file("hd1:/3.txt", "abcd", 4) && !exists("hd0:/home/kety/drag/3.txt"));
+    CHECK(file_remove("hd1:/1.txt") == 0 && file_remove("hd1:/3.txt") == 0);
+    // the home folder, and the desktop
+    click_thing("1.txt", 0); drop_at(3, TOP_ROWS + 1, 0); CHECK(exists("hd0:/home/kety/1.txt"));
+    click_thing("2.txt", 0); drop_at(0, 0, ON_DESKTOP); CHECK(exists("hd0:/home/kety/Desktop/2.txt") && strcmp(message, "1 thing moved to Desktop.") == 0);
+    CHECK(num_things == 1);
+
+    // from another window, and its folder changed meanwhile
+    static const char other[] = "\0hd0:/home/kety\0" "1.txt";
+    clipboard_put(CLIPBOARD_DRAGGED, other, sizeof(other));
+    click_at(70, 20, 0); drop_at(70, 20, 0);
+    CHECK(exists("hd0:/home/kety/drag/1.txt") && num_things == 2);
+    click_thing("1.txt", 0);
+    make_file("hd0:/home/kety/drag/0 new.txt", "x", 1);
+    press(KEY_LET_GO); press(KEY_LET_GO);
+    CHECK(num_things == 3 && count_marked() == 1 && things[things_find("1.txt")].is_marked && current == things_find("1.txt"));
+
+    // a folder into what is inside it, and what other programs may put there
+    click_thing("in", 0); press('\n');
+    static const char itself[] = "\0hd0:/home/kety/drag\0" "in/";
+    clipboard_put(CLIPBOARD_DRAGGED, itself, sizeof(itself));
+    drop_at(column_of("deep"), row_of("deep"), 0); save("20-itself"); press('\n');
+    CHECK(exists("hd0:/home/kety/drag/in/deep"));
+    srand(7);
+    for (int i = 0; i < 3000; i++) {
+        static char data[700];
+        size_t size = rand() % sizeof(data);
+        for (size_t j = 0; j < size; j++) data[j] = rand() % 4 ? "/ab:\0."[rand() % 6] : rand();
+        struct Files found;
+        clipboard_put(CLIPBOARD_FILES, data, size);
+        if (get_files(CLIPBOARD_FILES, &found)) CHECK(found.size > 0 && found.size < size);
+    }
+    clipboard_put(CLIPBOARD_FILES, NULL, 0);
+    press(KEY_WHEEL_DOWN); press(KEY_WHEEL_UP); CHECK(top == 0);
+    go_to("hd0:/home/kety", ""); mark_only(things_find("drag")); press(KEY_DELETE); press('\n');
+    CHECK(!exists("hd0:/home/kety/drag") && file_remove("hd0:/home/kety/Desktop/2.txt") == 0 && remove_path("hd0:/home/kety/Desktop") == 0);
+    press(KEY_REFRESH);
+    press(KEY_ESCAPE);
 }
 
 extern void test_desktop();
@@ -695,7 +775,7 @@ static void test_on_desktop() {
     test_desktop_expect(0, "files", "hd0:/home/kety/Desktop/Work");
     test_desktop_expect(1, "files", "hd0:/home/kety/Desktop/data.bin");
     test_desktop_expect(2, "hd0:/home/kety/Desktop/dice", "");
-    test_desktop_expect(3, "files", "hd0:/home/kety/Desktop/Letter");
+    test_desktop_expect(3, "edit", "hd0:/home/kety/Desktop/Letter");
     test_desktop_expect(4, "pictures", "hd0:/home/kety/Desktop/my holiday photo.JPG");
     test_desktop_expect(5, "hd0:/home/kety/Desktop/script with a very long name that ends.sh", "");
     press(KEY_REFRESH); press('\b');
@@ -763,6 +843,7 @@ int main(int argc, char** argv) {
     run();
     test_looking();
     test_properties();
+    test_dragging();
     test_changing();
     test_pulled_out();
     test_on_desktop();

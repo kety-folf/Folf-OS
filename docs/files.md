@@ -18,6 +18,7 @@ when you plug them in.
 | Go to the folder above | **Up** | Backspace |
 | Go to where you were | **Back** | |
 | Go to any folder | Click the white line with the path | Ctrl+L |
+| Move to another folder, or copy to another drive | Drag it there | |
 | Copy, cut and paste | **Copy**, **Cut** and **Paste** | Ctrl+C, Ctrl+X and Ctrl+V |
 | Rename | **Rename** | Ctrl+R |
 | Delete | **Delete** | Del |
@@ -34,7 +35,16 @@ What opens depends on what is in the file, and not on its name:
 |---|---|
 | Program, also for Linux, or a script | Starts in a new window |
 | Picture | Opens in [Pictures](settings.md#pictures) |
-| Text | Shown here. Esc goes back. |
+| Text | Opens in the [text editor](editor.md) |
+
+## Dragging
+
+Drop things on a folder, on a place at the left, in another Files window or on the background of the
+desktop. On the same drive they move, and to another drive they are copied. Hold Ctrl to copy or
+Shift to move. Icons on the background can be dragged into a Files window too.
+
+Copy and paste also work between windows. What other programs change in the folder shows up after
+about a second.
 
 ## Properties
 
@@ -58,12 +68,13 @@ name doesn't matter. It also knows ZIP, gzip, PDF, MP3 and a few more, but only 
 
 Everything in the folder `Desktop` in your home folder is also on the background of the
 desktop, such as `hd0:/home/kety/Desktop`. Folf-OS makes that folder. To put something
-there, click it with the right button and choose **Copy to desktop**, or copy it to the
+there, drag it to the background, click it with the right button and choose **Copy to desktop**, or copy it to the
 folder in any other way. The desktop shows changes after about a second.
 
 | To do this | With the mouse |
 |---|---|
 | Open something, or start a program | Double-click it |
+| Move it to a folder | Drag it into a Files window |
 | Show the folder in Files, to rename or delete things | The right button |
 
 Programs start like this too, also those for Linux, and scripts that begin with `#!`. They
@@ -89,19 +100,17 @@ which checks what this person may do.
 | `programs/built_in/files/work.c` | Copies, moves and deletes whole folders |
 | `programs/built_in/files/dialog.c` | Details, the menu and progress |
 | `programs/lib/dialog.c` | Questions |
-| `programs/built_in/files/text.c` | Shows text |
 | `programs/built_in/files/inspect.c` | Finds out what is in a file, for Properties |
 | `programs/lib/files.h`, `paint.h`, `dialog.h` | What other programs can use too |
 | `kernel/folder_call.c` | Does what it asks for |
+| `kernel/clipboard.c` | Remembers what was copied, or what the mouse holds |
 | `kernel/desktop_icons.c` | The files on the desktop |
 | `kernel/file_icons.c` | The icons for both |
 
 ## Limits
 
-- Copy and paste only work in the same window, and nothing can be dragged.
 - The icons on the desktop are always sorted by name, and there are at most 96. They need
   a mouse: with the keyboard, use the folder in Files.
-- It can't change what is in a file, and the wheel of the mouse does nothing.
 - It shows up to 4000 things in a folder. Copying and deleting a folder takes all of them.
 - A folder that moves to another folder is copied, also on the same drive, so that takes
   longer than with a file.

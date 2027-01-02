@@ -3,6 +3,8 @@
 #include "port.h"
 #include "timer.h"
 
+#include <stddef.h>
+
 #define DATA 0x60
 #define STATUS 0x64
 #define COMMAND 0x64
@@ -24,6 +26,8 @@
 
 // For the mouse
 #define MOUSE_NORMAL 0xF6
+#define MOUSE_RATE 0xF3 // and then how often it sends something each second
+#define MOUSE_KIND 0xF2
 #define MOUSE_ON 0xF4
 #define MOUSE_OFF 0xF5
 #define MOUSE_OK 0xFA
@@ -36,19 +40,23 @@
 #define Y_IS_NEGATIVE (1 << 5)
 #define TOO_FAR (3 << 6)
 #define PACKET_SIZE 3
+#define WHEEL_PACKET_SIZE 4
+#define KIND_WHEEL 3
 #define PACKET_TIME 50 // ms. Bytes further apart don't belong together.
 
 static volatile bool is_on = false; // the PS/2 one
 static volatile bool is_wanted = false;
 static volatile int num_others = 0;
 static volatile bool is_answering = false;
-static uint8_t packet[PACKET_SIZE];
+static uint8_t packet[WHEEL_PACKET_SIZE];
+static int packet_size = PACKET_SIZE;
 static int packet_length = 0;
 static uint64_t last_byte_time = 0;
 
 // Changed by the interrupt handler, maybe on another processor
 static int moved_x = 0;
 static int moved_y = 0;
+static int turned = 0;
 static bool is_changed = false;
 static bool was_clicked = false;
 static bool was_right_clicked = false;
@@ -86,7 +94,7 @@ static bool tell_mouse(uint8_t command) {
     }
 
     // it may have been sending a movement
-    for (int i = 0; i < 2 * PACKET_SIZE; i++) {
+    for (int i = 0; i < 2 * WHEEL_PACKET_SIZE; i++) {
         int answer = receive(true);
         if (answer == MOUSE_OK || answer < 0) {
             return answer == MOUSE_OK;
@@ -112,12 +120,29 @@ static bool change_settings() {
     return send(COMMAND, WRITE_SETTINGS) && send(DATA, settings);
 }
 
+// A mouse with a wheel only says so, and sends it, after these three rates in a row.
+static bool find_wheel() {
+    static const uint8_t rates[] = { 200, 100, 80 };
+
+    for (size_t i = 0; i < sizeof(rates); i++) {
+        if (!tell_mouse(MOUSE_RATE) || !tell_mouse(rates[i])) {
+            return false;
+        }
+    }
+    bool has_wheel = tell_mouse(MOUSE_KIND) && receive(true) == KIND_WHEEL;
+    return tell_mouse(MOUSE_RATE) && tell_mouse(100) && has_wheel; // the normal one
+}
+
 static bool set_up() {
     // no keys meanwhile, because they arrive in the same place as the settings
     bool is_ready = send(COMMAND, CONNECT_MOUSE) && send(COMMAND, STOP_KEYBOARD) && change_settings();
 
     send(COMMAND, START_KEYBOARD);
-    return is_ready && tell_mouse(MOUSE_NORMAL) && tell_mouse(MOUSE_ON);
+    if (!is_ready || !tell_mouse(MOUSE_NORMAL)) {
+        return false;
+    }
+    packet_size = find_wheel() ? WHEEL_PACKET_SIZE : PACKET_SIZE;
+    return tell_mouse(MOUSE_ON);
 }
 
 bool mouse_is_answering() {
@@ -141,6 +166,7 @@ bool mouse_start() {
     packet_length = 0;
     moved_x = 0;
     moved_y = 0;
+    turned = 0;
     is_changed = false;
     was_clicked = false;
     was_right_clicked = false;
@@ -197,6 +223,13 @@ void mouse_move(int kind, int x, int y, uint8_t buttons) {
     __atomic_store_n(&is_changed, true, __ATOMIC_SEQ_CST);
 }
 
+void mouse_turn(int steps) {
+    if (is_wanted && steps != 0) {
+        __atomic_fetch_add(&turned, steps, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&is_changed, true, __ATOMIC_SEQ_CST);
+    }
+}
+
 void mouse_handle_byte(uint8_t byte) {
     if (!is_on) {
         return;
@@ -213,7 +246,7 @@ void mouse_handle_byte(uint8_t byte) {
     }
 
     packet[packet_length++] = byte;
-    if (packet_length < PACKET_SIZE) {
+    if (packet_length < packet_size) {
         return;
     }
     packet_length = 0;
@@ -223,6 +256,9 @@ void mouse_handle_byte(uint8_t byte) {
     int y = packet[2] - (packet[0] & Y_IS_NEGATIVE ? 256 : 0);
 
     mouse_move(MOUSE_PS2, is_too_far ? 0 : x, is_too_far ? 0 : -y, packet[0] & (MOUSE_BUTTON_LEFT | MOUSE_BUTTON_RIGHT));
+    if (packet_size == WHEEL_PACKET_SIZE) {
+        mouse_turn((int8_t) packet[3]);
+    }
 }
 
 bool mouse_take_change(struct MouseChange* change) {
@@ -234,6 +270,7 @@ bool mouse_take_change(struct MouseChange* change) {
     change->y = __atomic_exchange_n(&moved_y, 0, __ATOMIC_SEQ_CST);
     change->was_clicked = __atomic_exchange_n(&was_clicked, false, __ATOMIC_SEQ_CST);
     change->was_right_clicked = __atomic_exchange_n(&was_right_clicked, false, __ATOMIC_SEQ_CST);
+    change->wheel = __atomic_exchange_n(&turned, 0, __ATOMIC_SEQ_CST);
     change->is_down = __atomic_load_n(&is_down, __ATOMIC_SEQ_CST);
     return true;
 }

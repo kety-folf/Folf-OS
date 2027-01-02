@@ -23,6 +23,9 @@ without any change.
 | Full screen, and back | **Full screen** in the menu | Alt+Enter |
 | Minimize a window | **_**, or its button on the bar | Alt+F9 |
 | Close a window | **X** | Alt+F4, or type `exit` |
+| Scroll | The wheel | Page Up and Page Down |
+| Copy text from a command line | Drag over it | |
+| Paste it there | The right button | |
 | Open a file on the background | Double-click it, see [files.md](files.md#on-the-desktop) | |
 
 A bigger window shows more lines and longer ones. The smallest is 40 x 12
@@ -31,13 +34,17 @@ made for Folf-OS use at most 160 x 64 of them. Games always
 have 80 x 25, so they get bigger characters instead, and the window can't be
 smaller than that.
 
+What you copy works in every window: from a command line into the [text editor](editor.md), or files
+from one [Files](files.md) window to another. It is forgotten when you sign out. Pasting several lines
+into a command line also runs them, so look at them first.
+
 The date and time are in the bottom right corner. They come from the clock in the PC, so
 set that one to your time zone. The version of Folf-OS is at the top of the background.
 
 There can be 8 windows. Closing one also stops the programs in it, and those in
 its background. Only one window can use the network at a time.
 
-The menu has a command line, [Files](files.md), [Pictures and Settings](settings.md),
+The menu has a command line, [Files](files.md), the [text editor](editor.md), [Pictures and Settings](settings.md),
 [PC info and the task manager](computer.md), [Disks](disks.md), every program in
 `/programs`, and:
 
@@ -48,7 +55,8 @@ The menu has a command line, [Files](files.md), [Pictures and Settings](settings
 | Restart | Stop everything and restart. Also: `reboot` |
 | Shut down | Stop everything and switch the computer off. Also: `shutdown` |
 
-These close all windows, so you have to choose them twice if there are any.
+These close all windows, so you have to choose them twice if there are any. If a
+text isn't saved, its window asks about that first.
 
 ## What it needs
 
@@ -88,6 +96,7 @@ If there is no such graphics mode, it says so and the text screen stays.
 | File | Job |
 |---|---|
 | `kernel/desktop.c` | Windows, the bar and the menu |
+| `kernel/clipboard.c` | What was copied |
 | `kernel/gui.c` | What it shares with the login screen: the graphics mode, the mouse and boxes |
 | `kernel/console.c` | The text, keys and game of each window |
 | `kernel/canvas.c` | Draws boxes, letters, pictures and the pointer |
@@ -102,6 +111,10 @@ If there is no such graphics mode, it says so and the text screen stays.
 ## Limits
 
 - Programs can show text, one picture and a game made of characters in their window,
-  see clicks, and open a window with another program. They can't see the mouse move.
+  see clicks, the wheel, and where the mouse goes while its button is down, and open a window with
+  another program. They can't see the mouse move otherwise.
+- Programs that don't know the wheel get three arrow keys for each step, if they use the whole window.
+  The command line doesn't scroll back. `less` only knows the wheel after another key, such as an arrow.
+- From a command line, only what is in the window can be copied. Letters outside ASCII become `?`.
 - The pointer stands still while Folf-OS is busy with a disk.
 - Mice with USB need a PC from about 2012 or newer (see [usb.md](usb.md)).

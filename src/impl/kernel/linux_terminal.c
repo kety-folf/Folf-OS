@@ -183,6 +183,9 @@ int64_t linux_terminal_settings(uint64_t command, uint64_t address) {
                 return LINUX_BAD_ADDRESS;
             }
             memcpy(terminal, (const void*) address, sizeof(*terminal));
+            if (terminal->local_flags & LOCAL_LINES) {
+                get_input()->screen.is_placed = false;
+            }
             choose_keys();
             return 0;
         case GET_SIZE: {
@@ -214,4 +217,10 @@ int64_t linux_terminal_settings(uint64_t command, uint64_t address) {
         default:
             return LINUX_BAD_VALUE;
     }
+}
+
+bool linux_terminal_uses_window(const struct Task* task) {
+    const struct LinuxInput* input = task->linux_program->input;
+
+    return input->screen.old_cells != NULL || (input->screen.is_placed && !(input->terminal.local_flags & LOCAL_LINES));
 }

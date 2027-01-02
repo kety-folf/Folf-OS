@@ -95,6 +95,27 @@ static const struct Shape shapes[] = {
         "XOOOOX       ",
         "XXXXXXX      ",
     } },
+    [POINTER_FILES] = { 23, 19, 0, 0, {
+        "X                      ",
+        "XX                     ",
+        "XOX                    ",
+        "XOOX                   ",
+        "XOOOX                  ",
+        "XOOOOX                 ",
+        "XOOOOOX                ",
+        "XOOOOOOX               ",
+        "XOOOOOOOX              ",
+        "XOOOOOOOOX   XXXXXXX   ",
+        "XOOOOOOOOOX  XOOOOXX   ",
+        "XOOOOOOXXXXX XOOOOXOX  ",
+        "XOOOXOOX     XOOOOXXXX ",
+        "XOOXXOOX     XOOOOOOOX ",
+        "XOX  XOOX    XOXXXXXOX ",
+        "XX   XOOX    XOOOOOOOX ",
+        "X     XOOX   XOXXXXXOX ",
+        "      XOOX   XOOOOOOOX ",
+        "       XX    XXXXXXXXX ",
+    } },
 };
 
 static struct Graphics screen;

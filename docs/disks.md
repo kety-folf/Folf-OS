@@ -1,6 +1,6 @@
 # Disks
 
-Makes and deletes partitions, and formats them. A part of Folf-OS 2.7 and newer, in the menu of
+Makes and deletes partitions, formats them, and checks drives. A part of Folf-OS 2.7 and newer, in the menu of
 the [desktop](desktop.md). Type `disks` to open it. On the text screen that only prints the list.
 
 ## How to use it
@@ -11,6 +11,7 @@ the [desktop](desktop.md). Type `disks` to open it. On the text screen that only
 | Choose a partition or free space | Click it | Arrow keys |
 | Make a partition in free space | **New** | N |
 | Format a partition | **Format** | F |
+| Check a drive | **Check** | C |
 | Delete a partition | **Delete** | D or Del |
 | Erase the whole disk | **Erase disk** | E |
 | Close | The X | Esc |
@@ -23,6 +24,26 @@ To use a new disk: **Erase disk**, then **New**. The drive works at once, withou
 | GPT | For newer computers: up to 128 partitions, and any size |
 | exFAT | No limit for the size of files. For newer systems |
 | FAT32 | Works everywhere, with files up to 4 GB. Up to 512 MB it is FAT16. |
+
+## Checking a drive
+
+**Check** looks for mistakes on FAT and exFAT drives. They come from a power cut, or from pulling out
+a drive too early. Drives where that may have happened say "Needs a check". Nothing is changed until
+you choose **Repair**.
+
+| It finds | Repair |
+|---|---|
+| Space that is used by nothing | Frees it |
+| A file that has lost its end, or shares it with another one | Cuts it off where it is still right |
+| A name that leads nowhere | Removes it |
+| A folder that can't be read | Leaves it alone |
+| Wrong sizes, and copies of tables that differ | Corrects them |
+
+If a file has lost something, the space that is used by nothing isn't freed, because it may be just
+that. A check can't bring anything back, so copy what is important first if files are damaged.
+
+The drive that Folf-OS runs from can only be checked while it starts. That happens by itself after a
+power cut, and after **Check**. It repairs without asking, and Esc skips it.
 
 ## What keeps your files safe
 
@@ -46,6 +67,8 @@ The kernel checks the rules, so they are the same for every program.
 | `programs/lib/disks.h` | What other programs can use too |
 | `programs/lib/dialog.h` | The questions, also for the file explorer |
 | `kernel/disk_call.c` | Checks the rules and does the work |
+| `kernel/drive_check.c` | Checks and repairs FAT and exFAT |
+| `kernel/startup_check.c` | Does that while Folf-OS starts |
 | `kernel/partition_table.c` | Reads and changes both kinds of table |
 | `kernel/drives.c` | Adds and removes one drive while the others stay |
 | `kernel/fat.c`, `exfat.c` | Make empty file systems |
@@ -61,7 +84,7 @@ to the new one.
 ## Limits
 
 - Partitions can't be moved or made bigger or smaller.
-- ext4, NTFS and Btrfs can't be made, only deleted.
+- ext4, NTFS and Btrfs can't be made or checked, only deleted.
 - Logical partitions show as one that is called "Extended". Deleting that one deletes all of them.
 - A deleted partition can't be brought back here. Its files stay on the disk until something else
   is written there.
@@ -74,3 +97,4 @@ to the new one.
 `tests/disks_test.c` changes pretend disks, also broken ones, with the power going off after each
 write. With a folder, it saves disks there, to check them with other systems.
 `tests/disks_window_test.c` uses the window.
+`tests/drive_check_test.c` damages drives in many ways, and repairs them.

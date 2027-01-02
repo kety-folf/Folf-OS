@@ -1,5 +1,6 @@
 #include "desktop_icons.h"
 #include "canvas.h"
+#include "clipboard.h"
 #include "drives.h"
 #include "file_icons.h"
 #include "folder_call.h"
@@ -274,26 +275,49 @@ void desktop_icons_draw(const struct Area* area) {
     }
 }
 
-// ---- Opening ----
+// ---- Opening and dragging ----
+
+// Write a path with its drive, or as much as fits. Returns its length.
+static size_t write_path(char path[PATH_SIZE], const struct Location* place) {
+    size_t length = strlen(place->drive->name);
+    size_t rest = strlen(place->path);
+
+    memcpy(path, place->drive->name, length);
+    path[length] = ':';
+    rest = rest < PATH_SIZE - length - 2 ? rest : PATH_SIZE - length - 2;
+    memcpy(path + length + 1, place->path, rest);
+    path[length + 1 + rest] = '\0';
+    return length + 1 + rest;
+}
+
+void desktop_icons_take(int number) {
+    static char files[1 + PATH_SIZE + FAT_NAME_SIZE + 1];
+    size_t used = 1;
+
+    files[0] = 0;
+    used += write_path(files + used, &folder) + 1;
+    memcpy(files + used, icons[number].name, strlen(icons[number].name));
+    used += strlen(icons[number].name);
+    if (icons[number].kind == KIND_FOLDER) {
+        files[used++] = '/';
+    }
+    files[used++] = '\0';
+    clipboard_keep(CLIPBOARD_DRAGGED, files, used);
+}
 
 void desktop_icons_open(int number, char program[PATH_SIZE], char file[PATH_SIZE]) {
     char path[PATH_SIZE];
     struct Location place = folder;
     bool is_program = number >= 0 && icons[number].kind == KIND_PROGRAM;
-    const char* name = number >= 0 && icons[number].kind == KIND_PICTURE ? "pictures" : "files";
+    enum Kind kind = number >= 0 ? icons[number].kind : KIND_FOLDER;
+    const char* name = kind == KIND_PICTURE ? "pictures" : kind == KIND_TEXT ? "edit" : "files";
 
     if (number >= 0 && !location_add(place.path, icons[number].name, strlen(icons[number].name))) {
         place = folder; // the path is too long, so show where it is
         is_program = false;
         name = "files";
     }
-    size_t length = strlen(place.drive->name);
-    memcpy(path, place.drive->name, length);
-    path[length] = ':';
-    size_t rest = strlen(place.path);
-    rest = rest < PATH_SIZE - length - 2 ? rest : PATH_SIZE - length - 2;
-    memcpy(path + length + 1, place.path, rest);
-    path[length + 1 + rest] = '\0';
+    write_path(path, &place);
 
     memcpy(program, is_program ? path : name, strlen(is_program ? path : name) + 1);
     memcpy(file, is_program ? "" : path, is_program ? 1 : strlen(path) + 1);

@@ -16,6 +16,8 @@ extern const uint8_t taskmanager_start[];
 extern const uint8_t taskmanager_end[];
 extern const uint8_t disks_start[];
 extern const uint8_t disks_end[];
+extern const uint8_t edit_start[];
+extern const uint8_t edit_end[];
 extern const uint8_t certificates_start[];
 extern const uint8_t certificates_end[];
 
@@ -30,6 +32,7 @@ static const struct {
     { "files", "Files", files_start, files_end },
     { "pcinfo", "PC info", pcinfo_start, pcinfo_end },
     { "taskmanager", "Task manager", taskmanager_start, taskmanager_end },
+    { "edit", "Text editor", edit_start, edit_end },
     { "disks", "Disks", disks_start, disks_end },
 };
 

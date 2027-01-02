@@ -21,6 +21,9 @@ void desktop_icons_draw(const struct Area* area);
 // Mark one, or none with -1. Returns which one was marked.
 int desktop_icons_mark(int number);
 
+// Let the mouse hold one (see clipboard.h).
+void desktop_icons_take(int number);
+
 // What to start when one is opened, and the file that it gets, which can be empty. With -1,
 // it is the folder itself.
 void desktop_icons_open(int number, char program[PATH_SIZE], char file[PATH_SIZE]);

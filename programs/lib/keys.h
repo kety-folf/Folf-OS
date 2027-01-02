@@ -17,4 +17,10 @@ enum Key {
     KEY_BACK_TAB = 145, // Shift+Tab
     KEY_CLICK = 147, // the mouse. window.h turns these into other keys.
     KEY_CHANGED = 146, // not a key: show everything again, maybe in another size
+    KEY_WHEEL_UP = 149, // these only for programs that ask for them (see clipboard.h)
+    KEY_WHEEL_DOWN = 150,
+    KEY_HELD = 151, // the mouse moved with its button down
+    KEY_DROP = 152, // files were dropped here
+    KEY_LET_GO = 154, // the button, and nothing was dragged
+    KEY_ASK_CLOSE = 153, // someone wants to close the window
 };

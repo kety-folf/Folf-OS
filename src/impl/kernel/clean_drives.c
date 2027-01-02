@@ -6,17 +6,22 @@
 
 #define TIME_BETWEEN 1000 // ms
 
+static void clean_drive(struct Drive* drive, bool is_now) {
+    if (!drive->volume.is_dirty || shared_files_is_unsaved(drive)) {
+        return;
+    }
+    if (is_now || drive->volume.is_quiet) {
+        fat_set_clean(&drive->volume);
+    }
+    drive->volume.is_quiet = true;
+}
+
 static void clean(bool is_now) {
     for (int i = 0; i < drives_count(); i++) {
-        struct Drive* drive = drives_get(i);
-
-        if (!drive->volume.is_dirty || shared_files_is_unsaved(drive)) {
-            continue;
-        }
-        if (is_now || drive->volume.is_quiet) {
-            fat_set_clean(&drive->volume);
-        }
-        drive->volume.is_quiet = true;
+        clean_drive(drives_get(i), is_now);
+    }
+    if (drives_get_hidden() != NULL) {
+        clean_drive(drives_get_hidden(), is_now);
     }
 }
 

@@ -39,6 +39,7 @@ struct LinuxScreen {
 
     // The screen from before, while a program uses another one, or NULL
     uint16_t* old_cells;
+    bool is_placed; // the program chose places for its text since it started to read single keys
     int old_rows;
     struct LinuxCursor old_cursor;
 };

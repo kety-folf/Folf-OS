@@ -78,7 +78,15 @@ static volatile uint8_t desktop_keys[DESKTOP_KEYS];
 static volatile size_t desktop_start = 0;
 static volatile size_t desktop_end = 0;
 
-static void add_typed(char character) {
+// Keys come from interrupts of the first processor, and the desktop types on any of them.
+static volatile bool is_adding = false;
+
+static bool add_typed(char character) {
+    bool is_added = false;
+
+    while (__atomic_exchange_n(&is_adding, true, __ATOMIC_ACQUIRE)) {
+        __asm__ volatile ("pause");
+    }
     struct Console* console = console_focused();
     size_t next = console != NULL ? (console->typed_end + 1) % CONSOLE_KEYS : 0;
 
@@ -86,7 +94,20 @@ static void add_typed(char character) {
     if (console != NULL && next != console->typed_start) {
         console->typed[console->typed_end] = character;
         console->typed_end = next;
+        is_added = true;
     }
+    __atomic_store_n(&is_adding, false, __ATOMIC_RELEASE);
+    return is_added;
+}
+
+bool keyboard_type(char character) {
+    bool were_enabled = interrupts_disable();
+    bool is_added = add_typed(character);
+
+    if (were_enabled) {
+        interrupts_enable();
+    }
+    return is_added;
 }
 
 static int get_game_key(uint8_t key, bool was_extended) {

@@ -123,5 +123,4 @@ Four copies of `primes 2000000` at once, in VMware:
 - Programs that mostly use files or the screen gain little, because they wait for
   the kernel lock.
 - Ctrl+Z doesn't pause a program: it goes on in the background.
-- Built-in commands, such as `cp` and `ping`, can't run in the background. While
-  `cp` copies a big file, programs wait.
+- Built-in commands, such as `cp` and `ping`, can't run in the background.

@@ -10,10 +10,6 @@ bool exfat_mount(struct FatVolume* volume, struct BlockDevice* device, uint64_t 
 // is how other systems tell drives apart.
 bool exfat_format(struct BlockDevice* device, uint64_t start, uint64_t num_sectors, uint32_t serial);
 
-// Say on the drive that it is being changed, before the first change to a table or folder.
-bool exfat_set_dirty(struct FatVolume* volume);
-bool exfat_set_clean(struct FatVolume* volume);
-
 // Clusters. A bitmap says which are used.
 enum FatResult exfat_find_free(struct FatVolume* volume, uint32_t* cluster);
 bool exfat_is_used(struct FatVolume* volume, uint32_t cluster, bool* is_used);

@@ -51,6 +51,8 @@ are for Folf-OS 2.0 or newer, and the [file explorer](files.md) shows how. So is
 
 For Folf-OS 2.7 or newer, [disks.h](../programs/lib/disks.h) changes partitions and formats them
 (see [disks.md](disks.md)). [dialog.h](../programs/lib/dialog.h) asks questions in a window of paint.h.
+For Folf-OS 2.8 or newer, [clipboard.h](../programs/lib/clipboard.h) has copy and paste, dragged files,
+the wheel of the mouse, and a question before the window closes. The [text editor](editor.md) shows how.
 `file_size` in files.h also works for files over 4 GB, which folders can't show.
 
 To start other programs, or to read what `|` and `<` give, there is

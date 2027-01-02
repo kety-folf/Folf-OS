@@ -59,12 +59,21 @@ void keyboard_forget_typed();
 #define KEY_BACK_TAB 145 // Shift+Tab
 #define KEY_CLICK 147 // of the mouse, for programs that want them
 #define KEY_CHANGED 146 // not a key: the window has another size, or was hidden
+#define KEY_WHEEL_UP 149 // of the mouse, one for each step
+#define KEY_WHEEL_DOWN 150
+#define KEY_HELD 151 // the mouse moved with its button down
+#define KEY_DROP 152 // files were dropped here (see clipboard.h)
+#define KEY_LET_GO 154 // the button, and nothing was dragged
+#define KEY_ASK_CLOSE 153 // someone wants to close the window
 
 // Keep these keys for the desktop, or all keys while its menu is open.
 void keyboard_set_desktop(bool is_running, bool wants_all);
 int keyboard_next_desktop_key(); // or 0
 
 // ---- For typing ----
+
+// Type something in the focused window, like a key does. False if there is no room now.
+bool keyboard_type(char character);
 
 bool keyboard_is_caps_lock_on();
 

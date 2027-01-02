@@ -4,12 +4,15 @@
 #include "background.h"
 #include "built_in.h"
 #include "canvas.h"
+#include "clipboard.h"
 #include "console.h"
 #include "fat.h"
 #include "graphics.h"
 #include "gui.h"
 #include "keyboard.h"
+#include "linux_calls.h"
 #include "location.h"
+#include "memory.h"
 #include "net.h"
 #include "permissions.h"
 #include "print.h"
@@ -98,6 +101,7 @@ struct Window {
 };
 
 #define CELL_CURSOR (1 << 16)
+#define CELL_MARKED (1 << 17) // with the mouse
 
 #define WINDOW_PAGES ((MAX_WINDOWS * sizeof(struct Window) + PAGE_SIZE - 1) / PAGE_SIZE)
 
@@ -132,6 +136,23 @@ static bool was_hint_shown; // how to leave the full screen
 static struct Window* pressed_window; // whose button is held down, or NULL
 static enum WindowPart pressed_part;
 
+// The program that was clicked, until the button is released
+static struct Window* held_window; // or NULL, also for an icon
+static int press_x;
+static int press_y;
+static bool is_dragging_files; // see clipboard.h for which ones
+
+// Text that is being marked, in a window whose program doesn't use the mouse
+static struct Window* marked_window; // or NULL
+static int mark_start; // numbers of cells, as in the window
+static int mark_end;
+
+// Text that is being typed, because it was pasted
+static struct Window* typed_window; // or NULL
+static char* typed_text;
+static size_t typed_size;
+static size_t typed_done;
+
 // The size of the screen. Programs ask for another one, and run() changes it.
 static uint32_t wanted_size; // 0 for no change
 static uint32_t size_before; // what to go back to, or 0 if nothing is being tried
@@ -150,8 +171,8 @@ static uint64_t notice_end;
 
 #define MENU_WIDTH 232
 #define ITEM_HEIGHT 22
-#define MAX_ITEMS 27
-#define NUM_FIXED_ITEMS 12 // besides the programs
+#define MAX_ITEMS 28
+#define NUM_FIXED_ITEMS 13 // besides the programs
 
 enum Action {
     ACTION_OPEN,
@@ -346,6 +367,13 @@ static void draw_cell(struct Area place, uint32_t cell, Font font) {
     } else {
         canvas_big_char(place.x, place.y, place.width, place.height, font[cell & 0xFF], color, background);
     }
+    if (cell & CELL_MARKED) {
+        uint32_t other = color;
+
+        color = background;
+        background = other;
+        canvas_char(place.x, place.y, font[cell & 0xFF], color, background);
+    }
     if (cell & CELL_CURSOR) {
         canvas_fill(place.x, place.y + FONT_HEIGHT - 3, FONT_WIDTH, 2, color);
     }
@@ -534,6 +562,13 @@ static void update_title(struct Window* window) {
     }
 }
 
+static bool is_marked(const struct Window* window, int cell) {
+    int first = mark_start < mark_end ? mark_start : mark_end;
+    int last = mark_start < mark_end ? mark_end : mark_start;
+
+    return window == marked_window && first != last && cell >= first && cell <= last;
+}
+
 // Find the cells that changed since the last time.
 static void update_text(struct Window* window, bool is_cursor_visible) {
     struct ConsolePicture picture;
@@ -542,6 +577,9 @@ static void update_text(struct Window* window, bool is_cursor_visible) {
     bool is_all_new = window->is_resized || picture.columns != window->columns || picture.rows != window->rows
         || picture.is_game != window->is_game || picture.font_version != window->font_version
         || picture.pixels_version != window->pixels_version;
+    if (is_all_new && marked_window == window) {
+        marked_window = NULL; // the cells have other numbers now
+    }
     window->is_resized = false;
     window->columns = picture.columns;
     window->rows = picture.rows;
@@ -559,7 +597,8 @@ static void update_text(struct Window* window, bool is_cursor_visible) {
 
         for (int column = 0; column < window->columns; column++) {
             int place = row * picture.stride + column;
-            uint32_t cell = picture.cells[place] | (is_cursor_visible && place == picture.cursor ? CELL_CURSOR : 0);
+            uint32_t cell = picture.cells[place] | (is_cursor_visible && place == picture.cursor ? CELL_CURSOR : 0)
+                | (is_marked(window, row * window->columns + column) ? CELL_MARKED : 0);
 
             if (is_all_new || cell != window->cells[row][column]) {
                 window->cells[row][column] = cell;
@@ -657,7 +696,15 @@ static void minimize(struct Window* window) {
     update_focus();
 }
 
+static void stop_typing() {
+    memory_free(typed_text);
+    typed_text = NULL;
+    typed_window = NULL;
+}
+
 static void forget(const struct Window* window) {
+    held_window = held_window == window ? NULL : held_window;
+    marked_window = marked_window == window ? NULL : marked_window;
     dragged = dragged == window ? NULL : dragged;
     resized = resized == window ? NULL : resized;
     clicked_title = clicked_title == window ? NULL : clicked_title;
@@ -745,6 +792,9 @@ static void hide(struct Window* window) {
     move_in_order(window, num_open - 1);
     num_open--;
     window->state = WINDOW_CLOSING;
+    if (typed_window == window) {
+        stop_typing();
+    }
     add_damage(bar_area());
     if (top_window() != NULL) {
         add_damage(title_area(top_window()));
@@ -755,6 +805,32 @@ static void hide(struct Window* window) {
 static void close_window(struct Window* window) {
     window->console->is_closing = true;
     hide(window);
+}
+
+// A program with something that isn't saved asks about it, and then ends itself. If it doesn't
+// even notice, the window closes the next time. Returns false if it was closed.
+static bool ask_to_close(struct Window* window) {
+    struct Console* console = window->console;
+
+    if (!console->foreground->wants_to_close || console->is_close_waiting) {
+        close_window(window);
+        return false;
+    }
+    console->is_close_waiting = true;
+    raise(window);
+    return true;
+}
+
+// Before all windows close: does a program have something to ask?
+static bool ask_all_to_close() {
+    for (int i = num_open - 1; i >= 0; i--) {
+        const struct Console* console = order[i]->console;
+
+        if (console->foreground->wants_to_close && !console->is_close_waiting) {
+            return ask_to_close(order[i]);
+        }
+    }
+    return false;
 }
 
 // Clean up after windows whose command line has ended. Returns how many are left.
@@ -890,6 +966,7 @@ static void open_menu() {
     num_items = 0;
     add_item(ACTION_OPEN, "Command line", "");
     add_item(ACTION_OPEN, NULL, "Files");
+    add_item(ACTION_OPEN, "Text editor", "edit");
     add_item(ACTION_OPEN, NULL, "Pictures");
     add_item(ACTION_OPEN, NULL, "Settings");
     add_item(ACTION_OPEN, "PC info", "pcinfo");
@@ -951,6 +1028,10 @@ static void choose_item() {
         return;
     }
     close_menu();
+    if (ask_all_to_close()) {
+        show_notice("Something isn't saved yet. Answer that first.");
+        return;
+    }
     desktop_end(item->action == ACTION_SIGN_OUT ? DESKTOP_SIGN_OUT : item->action == ACTION_RESTART ? DESKTOP_RESTART
         : item->action == ACTION_SHUT_DOWN ? DESKTOP_SHUT_DOWN : DESKTOP_EXIT);
 }
@@ -984,7 +1065,7 @@ static void handle_key(int key) {
     } else if (key == KEY_NEXT_WINDOW && !is_menu_open && num_open > 0) {
         raise(order[0]); // so that pressing it again and again shows each one
     } else if (key == KEY_CLOSE_WINDOW && !is_menu_open && top_window() != NULL) {
-        close_window(top_window());
+        ask_to_close(top_window());
     } else if (key == KEY_FULL_SCREEN && !is_menu_open && top_window() != NULL) {
         toggle_full_screen(top_window());
     } else if (key == KEY_MAXIMIZE && !is_menu_open && top_window() != NULL) {
@@ -1076,6 +1157,102 @@ static int distance(int a, int b) {
     return a > b ? a - b : b - a;
 }
 
+// ---- Text with the mouse ----
+
+// The cell at the mouse, or the nearest one.
+static int find_cell(const struct Window* window) {
+    struct Area text = text_area(window);
+    int column = limit((mouse_x - text.x) / FONT_WIDTH, 0, window->columns - 1);
+    int row = limit((mouse_y - text.y) / FONT_HEIGHT, 0, window->rows - 1);
+
+    return row * window->columns + column;
+}
+
+static void copy_marked() {
+    const struct Window* window = marked_window;
+    int start = mark_start < mark_end ? mark_start : mark_end;
+    int end = (mark_start < mark_end ? mark_end : mark_start) + 1;
+    char* text = memory_alloc((size_t) (end - start) * 2 + 1);
+    size_t length = 0;
+
+    if (text == NULL) {
+        show_notice("There isn't enough memory to copy that.");
+        return;
+    }
+    while (start < end) {
+        int row = start / window->columns;
+        int row_end = (row + 1) * window->columns;
+        size_t used = length; // without the spaces at the end
+
+        for (; start < end && start < row_end; start++) {
+            uint8_t letter = window->cells[row][start % window->columns] & 0xFF;
+
+            text[length++] = letter == '\0' ? ' ' : letter < ' ' || letter > '~' ? '?' : letter;
+            used = text[length - 1] != ' ' ? length : used;
+        }
+        // a full row goes on in the next one
+        if (used < length || start < row_end) {
+            length = used;
+            if (start < end) {
+                text[length++] = '\n';
+            }
+        }
+    }
+    if (length > 0) {
+        show_notice(clipboard_keep(CLIPBOARD_TEXT, text, length) ? "Copied. The right button pastes." : "There isn't enough memory to copy that.");
+    }
+    memory_free(text);
+}
+
+static void paste_text(struct Window* window) {
+    size_t size;
+    const uint8_t* text = clipboard_find(CLIPBOARD_TEXT, &size);
+
+    stop_typing();
+    if (text == NULL) {
+        return;
+    }
+    typed_text = memory_alloc(size);
+    if (typed_text == NULL) {
+        show_notice("There isn't enough memory to paste that.");
+        return;
+    }
+    memcpy(typed_text, text, size);
+    typed_window = window;
+    typed_size = size;
+    typed_done = 0;
+}
+
+// Programs read what is typed in small pieces.
+static void type_pasted() {
+    while (typed_window != NULL && typed_window == top_window() && !is_menu_open) {
+        uint8_t letter = typed_done < typed_size ? typed_text[typed_done] : 0;
+        bool is_ignored = (letter < ' ' && letter != '\n' && letter != '\t') || (letter & 0xC0) == 0x80;
+
+        if (typed_done == typed_size) {
+            stop_typing();
+        } else if (is_ignored || keyboard_type(letter > '~' ? '?' : letter)) {
+            typed_done++;
+        } else {
+            return;
+        }
+    }
+}
+
+// The command line and most programs leave the mouse to us.
+static void press_plain_text(struct Window* window, bool is_right) {
+    if (window->is_game || window->console->foreground->screen_size != 0) {
+        return;
+    }
+    if (is_right) {
+        paste_text(window);
+        return;
+    }
+    marked_window = window;
+    mark_start = find_cell(window);
+    mark_end = mark_start;
+}
+
 // Tell the program in a window where it was clicked.
 static void press_text(struct Window* window, bool is_right) {
     struct Console* console = window->console;
@@ -1083,17 +1260,115 @@ static void press_text(struct Window* window, bool is_right) {
     int column = (mouse_x - text.x) / FONT_WIDTH;
     int row = (mouse_y - text.y) / FONT_HEIGHT;
 
-    if (!console->foreground->wants_clicks || (is_right && !console->foreground->wants_right_clicks)
+    if (!console->foreground->wants_clicks) {
+        press_plain_text(window, is_right);
+        return;
+    }
+    if ((is_right && !console->foreground->wants_right_clicks)
         || !is_inside(&text, mouse_x, mouse_y) || column >= console->columns || row >= console->rows) {
         return;
     }
 
     uint64_t now = timer_ms();
-    bool is_double = !is_right && !(console->click & (CLICK_RIGHT | CLICK_DOUBLE)) && now - console->click_time < DOUBLE_CLICK_TIME
+    bool is_double = !is_right && !(console->click & (CLICK_RIGHT | CLICK_DOUBLE | CLICK_HELD | CLICK_DROP)) && now - console->click_time < DOUBLE_CLICK_TIME
         && distance(console->click & 0xFFFF, column) <= 1 && (int) (console->click >> 16 & 0xFFFF) == row;
     console->click = column | row << 16 | (is_right ? CLICK_RIGHT : 0) | (is_double ? CLICK_DOUBLE : 0);
     console->click_time = now;
+    console->is_release_waiting = false;
     console->is_click_waiting = true;
+    held_window = is_right ? NULL : window;
+}
+
+// The mouse moved with its button down.
+static void move_held() {
+    struct Console* console = held_window->console;
+    struct Area text = text_area(held_window);
+    bool is_outside = mouse_y < text.y || mouse_y >= text.y + text.height;
+    int cell = find_cell(held_window);
+    uint64_t place = cell % held_window->columns | (uint64_t) (cell / held_window->columns) << 16;
+
+    // outside, each movement counts, so that programs can scroll
+    if (console->foreground->wants_held && !console->is_click_waiting && (is_outside || (console->click & UINT32_MAX) != place)) {
+        console->click = place | CLICK_HELD;
+        console->is_click_waiting = true;
+    }
+}
+
+// The window at the mouse, if that is over its text
+static struct Window* find_text_window() {
+    struct Area bar = bar_area();
+
+    if (is_menu_open || (is_bar_visible() && is_inside(&bar, mouse_x, mouse_y))) {
+        return NULL;
+    }
+    for (int i = num_open - 1; i >= 0; i--) {
+        enum WindowPart part = order[i]->is_minimized ? PART_NONE : find_part(order[i], mouse_x, mouse_y);
+
+        if (part != PART_NONE) {
+            return part == PART_TEXT ? order[i] : NULL;
+        }
+    }
+    return NULL;
+}
+
+static bool is_background_at_mouse() {
+    struct Area bar = bar_area();
+
+    for (int i = 0; i < num_open; i++) {
+        if (!order[i]->is_minimized && find_part(order[i], mouse_x, mouse_y) != PART_NONE) {
+            return false;
+        }
+    }
+    return !is_menu_open && !is_inside(&bar, mouse_x, mouse_y);
+}
+
+#define WHEEL_ARROWS 3 // for each step
+#define MOST_TURNED 30
+
+static void turn(int steps) {
+    struct Window* window = find_text_window();
+    struct Console* console = window != NULL ? window->console : NULL;
+    const struct Task* task = window != NULL ? console->foreground : NULL;
+
+    if (window == NULL || window->is_game) {
+        return;
+    }
+    if (task->wants_wheel) {
+        console->turned = limit(console->turned + steps, -MOST_TURNED, MOST_TURNED);
+        return;
+    }
+    // other programs that use the whole window know the arrows
+    bool has_screen = task->linux_program != NULL ? linux_terminal_uses_window(task) : task->screen_size != 0;
+    if (window == top_window() && task->wants_all_keys && has_screen) {
+        for (int i = 0; i < WHEEL_ARROWS * (steps < 0 ? -steps : steps); i++) {
+            keyboard_type(steps < 0 ? KEY_UP : KEY_DOWN);
+        }
+    }
+}
+
+// ---- Dragging files ----
+
+static void start_dragging_files() {
+    size_t size;
+
+    if (!is_dragging_files && (distance(mouse_x, press_x) >= DRAG_START || distance(mouse_y, press_y) >= DRAG_START)) {
+        is_dragging_files = clipboard_find(CLIPBOARD_DRAGGED, &size) != NULL;
+    }
+}
+
+static void drop_files() {
+    struct Window* window = find_text_window();
+    bool is_on_desktop = is_background_at_mouse();
+
+    // what is dropped on the desktop is the work of the program that it comes from
+    window = is_on_desktop ? held_window : window;
+    if (window == NULL || !window->console->foreground->wants_drops) {
+        return;
+    }
+    int cell = find_cell(window);
+    window->console->click = cell % window->columns | (uint64_t) (cell / window->columns) << 16 | CLICK_DROP | (is_on_desktop ? CLICK_ON_DESKTOP : 0);
+    window->console->is_click_waiting = true;
+    raise(window);
 }
 
 // With the right button, a click only matters to programs. False if there is no window.
@@ -1149,6 +1424,9 @@ static void press_background(bool is_right) {
     mark_icon(number);
     clicked_icon = is_double || is_right ? -1 : number;
     icon_time = now;
+    if (number >= 0 && !is_double && !is_right) {
+        desktop_icons_take(number);
+    }
     if (is_double || is_right) {
         char program[PATH_SIZE];
         char file[PATH_SIZE];
@@ -1160,6 +1438,12 @@ static void press_background(bool is_right) {
 
 static void press(bool is_right) {
     struct Area bar = bar_area();
+
+    // the program decides if the mouse holds something
+    clipboard_keep(CLIPBOARD_DRAGGED, NULL, 0);
+    held_window = NULL;
+    press_x = mouse_x;
+    press_y = mouse_y;
 
     if (is_menu_open) {
         select_item(find_item(mouse_x, mouse_y));
@@ -1185,6 +1469,19 @@ static void release() {
 
     dragged = NULL;
     resized = NULL;
+    if (is_dragging_files) {
+        is_dragging_files = false;
+        drop_files();
+    } else if (held_window != NULL) {
+        held_window->console->is_release_waiting = true;
+    }
+    held_window = NULL;
+    if (marked_window != NULL) {
+        if (mark_start != mark_end) {
+            copy_marked();
+        }
+        marked_window = NULL;
+    }
     if (window == NULL) {
         return;
     }
@@ -1194,7 +1491,7 @@ static void release() {
     add_damage(button_area(window, pressed_part));
     if (find_part(window, mouse_x, mouse_y) == pressed_part) {
         if (pressed_part == PART_CLOSE) {
-            close_window(window);
+            ask_to_close(window);
         } else if (pressed_part == PART_MAXIMIZE) {
             toggle_maximized(window);
         } else {
@@ -1293,6 +1590,9 @@ static enum PointerShape find_shape() {
     if (resized != NULL) {
         return get_shape(resized_edges);
     }
+    if (is_dragging_files) {
+        return POINTER_FILES;
+    }
     if (dragged != NULL || is_menu_open || (is_bar_visible() && is_inside(&bar, mouse_x, mouse_y))) {
         return POINTER_ARROW;
     }
@@ -1327,8 +1627,19 @@ static bool handle_mouse() {
     } else if (change.was_right_clicked && dragged == NULL && resized == NULL && pressed_window == NULL) {
         press(true);
     }
+    if (change.wheel != 0) {
+        turn(change.wheel);
+    }
     if (!change.is_down) {
         release();
+    } else if (!change.was_clicked) {
+        start_dragging_files();
+        if (held_window != NULL && !is_dragging_files) {
+            move_held();
+        }
+        if (marked_window != NULL) {
+            mark_end = find_cell(marked_window);
+        }
     }
     return true;
 }
@@ -1456,6 +1767,7 @@ static void run() {
             handle_key(key);
         }
         bool is_moved = handle_mouse();
+        type_pasted();
         if (now - text_time >= TEXT_TIME) {
             text_time = now;
             update_windows(now);
@@ -1477,6 +1789,7 @@ static void close_all() {
     if (background_task != NULL) {
         background_task->is_stop_wanted = true;
     }
+    clipboard_forget(); // the next person may not see it
     while (collect_ended() > 0 || background_task != NULL) {
         collect_background();
         timer_rest();
@@ -1496,6 +1809,11 @@ static void start() {
     num_started = 0;
     num_damage = 0;
     num_items = 0;
+    held_window = NULL;
+    marked_window = NULL;
+    is_dragging_files = false;
+    stop_typing();
+    clipboard_forget();
     notice = NULL;
     dragged = NULL;
     resized = NULL;

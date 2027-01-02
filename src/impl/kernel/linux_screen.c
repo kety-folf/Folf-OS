@@ -481,9 +481,15 @@ static void run_command(struct LinuxInput* input, const struct Command* command)
         case 'F': move_to(screen, 0, limit(row - count, highest, row)); break;
         case 'G':
         case '`': move_to(screen, count - 1, row); break;
-        case 'd': move_to(screen, column, count - 1); break;
+        case 'd':
+            screen->is_placed = true;
+            move_to(screen, column, count - 1);
+            break;
         case 'H':
-        case 'f': move_to(screen, command->numbers[1] - 1, count - 1); break;
+        case 'f':
+            screen->is_placed = true;
+            move_to(screen, command->numbers[1] - 1, count - 1);
+            break;
         case 'J': erase(screen, number); break;
         case 'K': erase_in_row(screen, number); break;
         case 'X': clear(screen, column, row, limit(count, 0, console->columns - column)); break;

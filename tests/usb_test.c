@@ -13,6 +13,7 @@
 #include "nvme.h"
 #include "pages.h"
 #include "usb_keys.h"
+#include "usb_mouse.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,6 +53,9 @@ struct Fake {
     bool is_refused;
     int sense;
     uint8_t lights;
+    uint8_t protocol;
+    const uint8_t* messages; // what a mouse says about them, or NULL
+    uint8_t messages_size;
 
     // only with USB_2
     uint8_t address;
@@ -146,7 +150,7 @@ bool controller_add(struct UsbDevice* device) {
 }
 void controller_remove(struct UsbDevice* device) { free(device->buffer); num_open--; }
 bool controller_set_control_size(struct UsbDevice* device, uint16_t size) { CHECK(size == (device->speed >= USB_SUPER_SPEED ? 512 : 64)); return true; }
-bool controller_set_hub(struct UsbDevice* device, uint8_t num_ports, uint8_t think_time) { (void) device; (void) think_time; CHECK(num_ports == 4); return true; }
+bool controller_set_hub(struct UsbDevice* device, uint8_t num_ports, uint8_t think_time) { (void) think_time; CHECK(num_ports == 4 || find_fake(device) == NULL || find_fake(device)->kind == FAKE_RANDOM); return true; }
 struct UsbPipe* controller_open(struct UsbDevice* device, const struct UsbEndpoint* endpoint) {
     for (int i = 1; i < USB_PIPES; i++) {
         if (device->pipes[i].number == 0) {
@@ -177,7 +181,7 @@ static int describe(const struct Fake* fake, uint8_t* to) {
     } else if (fake->kind == FAKE_HUB) {
         memcpy(at, hub, sizeof(hub)); at += sizeof(hub);
     } else {
-        memcpy(at, input, sizeof(input)); at[7] = fake->kind == FAKE_MOUSE ? 2 : 1; at += sizeof(input);
+        memcpy(at, input, sizeof(input)); at[7] = fake->kind == FAKE_MOUSE ? 2 : 1; if (fake->messages != NULL) at[16] = fake->messages_size; at += sizeof(input);
         if (fake->kind == FAKE_BOTH) { memcpy(at, input, sizeof(input)); at[2] = 1; at[7] = 2; at[20] = 0x82; at += sizeof(input); }
     }
     for (uint8_t* part = to; part < at; part += part[0]) {
@@ -204,7 +208,9 @@ static int fake_control(struct Fake* fake, struct UsbRequest request, uint8_t* b
             if (request.value >> 8 == 3) return give(buffer, (uint8_t[]) { 10, 3, 'F', 0, 'o', 0, 'x', 0, 0xE9, 2 }, 10, request.length);
             return give(buffer, text, describe(fake, text), request.length);
         case 0x0009: CHECK(request.value == 1); return 0;
-        case 0x210B: case 0x210A: return fake->kind == FAKE_MOUSE && request.request == 10 ? USB_STALLED : 0; // not every device knows this
+        case 0x8106: return fake->messages == NULL ? USB_STALLED : give(buffer, fake->messages, fake->messages_size, request.length);
+        case 0x210B: fake->protocol = request.value; return 0;
+        case 0x210A: return fake->kind == FAKE_MOUSE && request.request == 10 ? USB_STALLED : 0; // not every device knows this
         case 0x2109: fake->lights = buffer[0]; return 1;
         case 0x0201: return 0;
         case 0xA1FE: return rand() % 2 ? USB_STALLED : give(buffer, "", 1, 1);
@@ -331,7 +337,7 @@ int ahci_find_disks(struct BlockDevice* disks, int most) { (void) disks; CHECK(m
 int nvme_find_disks(struct BlockDevice* disks, int most) { (void) disks; CHECK(most == 7); return 0; }
 
 static char typed[1000];
-static int keyboards = 0, mice = 0, mouse_x = 0, mouse_y = 0, mouse_buttons = 0;
+static int mouse_wheel = 0, keyboards = 0, mice = 0, mouse_x = 0, mouse_y = 0, mouse_buttons = 0;
 static bool caps_lock = false;
 static bool down[512];
 void keyboard_handle_key(uint8_t key, bool is_extended, bool is_pressed) {
@@ -343,7 +349,48 @@ bool keyboard_is_caps_lock_on() { return caps_lock; }
 void mouse_count_others(int change) { mice += change; }
 void mouse_move(int kind, int x, int y, uint8_t buttons) { CHECK(kind == MOUSE_USB); mouse_x += x; mouse_y += y; mouse_buttons = buttons; }
 
+void mouse_turn(int steps) { mouse_wheel += steps; }
+
 // ---- Tests ----
+
+// How real mice describe what they send
+static const uint8_t normal_mouse[] = { 5, 1, 9, 2, 0xA1, 1, 9, 1, 0xA1, 0, 5, 9, 0x19, 1, 0x29, 3, 0x15, 0, 0x25, 1, 0x95, 3, 0x75, 1, 0x81, 2, 0x95, 1, 0x75, 5, 0x81, 1,
+    5, 1, 9, 0x30, 9, 0x31, 9, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x75, 8, 0x95, 3, 0x81, 6, 0xC0, 0xC0 };
+static const uint8_t big_mouse[] = { 5, 1, 9, 6, 0xA1, 1, 0x85, 1, 5, 7, 0x19, 0xE0, 0x29, 0xE7, 0x75, 1, 0x95, 8, 0x81, 2, 0xC0, // also some keys
+    5, 1, 9, 2, 0xA1, 1, 0x85, 2, 9, 1, 0xA1, 0, 5, 9, 0x19, 1, 0x29, 0x10, 0x75, 1, 0x95, 0x10, 0x81, 2,
+    5, 1, 0xA4, 0x16, 1, 0xF8, 0x26, 0xFF, 7, 0x75, 12, 0x95, 2, 9, 0x30, 9, 0x31, 0x81, 6, 0xB4, 0x15, 0x81, 0x25, 0x7F, 0x75, 8, 0x95, 1, 9, 0x38, 0x81, 6,
+    5, 12, 0x0A, 0x38, 2, 0x95, 1, 0x81, 6, 0xC0, 0xC0 };
+static const uint8_t tablet[] = { 5, 1, 9, 2, 0xA1, 1, 5, 9, 0x19, 1, 0x29, 8, 0x75, 1, 0x95, 8, 0x81, 2, 5, 1, 9, 0x30, 9, 0x31, 0x75, 16, 0x95, 2, 0x81, 2, 0xC0 };
+
+static void test_messages() {
+    struct MouseReport report;
+    struct MouseMessage message;
+
+    CHECK(usb_mouse_understand(normal_mouse, sizeof(normal_mouse), &report) && report.number == 0 && report.size == 4);
+    CHECK(usb_mouse_read(&report, (uint8_t[]) { 5, 0xFF, 0x80, 1 }, 4, &message) && message.x == -1 && message.y == -128 && message.wheel == -1 && message.buttons == 1);
+    CHECK(!usb_mouse_read(&report, (uint8_t[]) { 5, 0xFF, 0x80 }, 3, &message));
+    CHECK(usb_mouse_understand(big_mouse, sizeof(big_mouse), &report) && report.number == 2 && report.size == 8);
+    CHECK(usb_mouse_read(&report, (uint8_t[]) { 2, 2, 0, 0xFE, 0x5F, 0x12, 0xFE, 0 }, 8, &message) && message.x == -2 && message.y == 0x125 && message.wheel == 2 && message.buttons == 2);
+    CHECK(!usb_mouse_read(&report, (uint8_t[]) { 1, 2, 0, 0, 0, 0, 0, 0 }, 8, &message));
+    CHECK(!usb_mouse_understand(tablet, sizeof(tablet), &report) && !usb_mouse_understand(tablet, 0, &report));
+
+    for (int i = 0; i < 200000; i++) { // damaged ones
+        uint8_t data[120], text[64];
+        const uint8_t* from = i % 2 ? normal_mouse : big_mouse;
+        size_t size = i % 2 ? sizeof(normal_mouse) : sizeof(big_mouse);
+        memcpy(data, from, size);
+        for (int j = rand() % 5; j >= 0; j--) data[rand() % size] = rand();
+        uint8_t* exact = malloc(size);
+        memcpy(exact, data, size);
+        if (usb_mouse_understand(exact, rand() % 4 ? size : rand() % size, &report) && report.size <= sizeof(text)) {
+            uint8_t* input = malloc(report.size);
+            for (uint32_t j = 0; j < report.size; j++) input[j] = rand();
+            usb_mouse_read(&report, input, report.size, &message);
+            free(input);
+        }
+        free(exact);
+    }
+}
 
 static void look_around() { while (look(1)) {} usb_input_update(); }
 
@@ -443,7 +490,8 @@ static void test_input() {
     CHECK(keyboards == 2 && mice == 2 && num_open == 4);
     send(&mouse, (uint8_t[]) { 1, 5, 0xFD }, 3);
     CHECK(mouse_x == 5 && mouse_y == -3 && mouse_buttons == 1);
-    send(&mouse, (uint8_t[]) { 1, 1, 1, 9 }, 4); // with a wheel
+    CHECK(mouse.protocol == 0);
+    send(&mouse, (uint8_t[]) { 1, 1, 1, 9 }, 4); // what comes after that can be anything
     CHECK(mouse_x == 6 && mouse_y == -2);
     send(&both, KEYS(0, 0, 0x28), 8);
     CHECK(was_typed("1C "));
@@ -452,9 +500,16 @@ static void test_input() {
     pull_out(&mouse);
     look_around();
     CHECK(mice == 1 && mouse_buttons == 0 && num_open == 3);
+    mouse.messages = big_mouse; mouse.messages_size = sizeof(big_mouse);
     hub.ports[3] = &mouse; hub.changes[3] = true; mouse.is_ready = false;
     look_around();
     CHECK(mice == 2);
+    CHECK(mouse.protocol == 1);
+    mouse_x = 0; mouse_wheel = 0;
+    send(&mouse, (uint8_t[]) { 2, 1, 0, 9, 0, 0, 0xFF, 0 }, 8);
+    CHECK(mouse_x == 9 && mouse_wheel == 1 && mouse_buttons == 1);
+    send(&mouse, (uint8_t[]) { 1, 1, 0, 9, 0, 0, 0xFF, 0 }, 8);
+    CHECK(mouse_x == 9 && mouse_wheel == 1);
     pull_out(&hub);
     pull_out(&both);
     look_around();
@@ -591,6 +646,7 @@ static void test_dead() {
 
 int main() {
     srand(1);
+    test_messages();
     drives_init();
     usb_start();
 #ifdef USB_2

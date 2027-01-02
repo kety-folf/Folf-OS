@@ -1,9 +1,9 @@
 #include "files/dialog.h"
 #include "files/inspect.h"
 #include "files/icons.h"
-#include "files/text.h"
 #include "files/things.h"
 #include "files/work.h"
+#include "../lib/clipboard.h"
 #include "../lib/folder.h"
 #include "../lib/paint.h"
 #include "../lib/picture.h"
@@ -67,14 +67,12 @@ static bool is_reversed;
 static char message[MESSAGE_SIZE];
 static struct DriveDetails drives[MOST_DRIVES];
 static int num_drives;
-#define LOOK_TIME 1000 // ms until we look for new drives
+#define LOOK_TIME 1000 // ms until we look for changes
+static uint64_t known_state; // of the folder that is shown
+static int clicked = -1; // the only one that stays marked if nothing is dragged
 
-// What was cut or copied: names after each other, each with a '/' at the end if it is a
-// folder, which no name can have.
-static char taken_folder[PATH_SIZE];
-static char taken_names[NAMES_SIZE];
-static size_t taken_size; // 0 if there is nothing
-static bool is_cut;
+// What goes to the clipboard, or comes from there (see clipboard.h).
+static char files[1 + PATH_SIZE + NAMES_SIZE];
 
 // ---- Text ----
 
@@ -186,7 +184,7 @@ static void draw_top() {
         { "New folder", KEY_NEW, is_folder },
         { "Cut", KEY_CUT, is_folder && marked > 0 },
         { "Copy", KEY_COPY, is_folder && marked > 0 },
-        { "Paste", KEY_PASTE, is_folder && taken_size > 0 },
+        { "Paste", KEY_PASTE, is_folder && clipboard_get(CLIPBOARD_FILES, NULL, 0) > 0 },
         { "Rename", KEY_RENAME, is_folder && marked == 1 },
         { "Delete", KEY_REMOVE, is_folder && marked > 0 },
         { is_list ? "Icons" : "List", KEY_VIEW, true },
@@ -440,9 +438,30 @@ static void read_drives() {
     }
 }
 
+// A number that changes with anything in the folder
+static uint64_t get_state() {
+    static struct FolderDetails items[FOLDER_AT_ONCE];
+    uint64_t state = 1;
+    uint32_t next = 0;
+    int64_t count;
+
+    while (folder[0] != '\0' && (count = folder_details(folder, &next, items)) > 0) {
+        for (int i = 0; i < count; i++) {
+            state = (state ^ items[i].size ^ (uint64_t) items[i].date << 32) * 0x100000001B3;
+            for (const char* letter = items[i].name; *letter != '\0'; letter++) {
+                state = (state ^ (uint8_t) *letter) * 0x100000001B3;
+            }
+        }
+    }
+    return state;
+}
+
 // Read the folder again, and mark a thing, or nothing if the name is empty.
 static void refresh(const char* name) {
     int64_t result = things_read(folder);
+
+    known_state = get_state();
+    clicked = -1;
 
     folder_problem = result < 0 ? problem_name(result) : NULL;
     if (folder[0] != '\0') {
@@ -502,6 +521,35 @@ static void look_for_drives() {
     } else if (folder[0] == '\0') {
         refresh("");
     }
+}
+
+// Did another window or program change something here? What is marked stays marked.
+static void look_for_changes() {
+    static char names[NAMES_SIZE];
+    size_t size = 0;
+    int number = current;
+
+    if (folder[0] == '\0' || get_state() == known_state) {
+        return;
+    }
+    for (int i = 0; i < num_things; i++) {
+        size_t length = strlen(things[i].name) + 1;
+
+        if (things[i].is_marked && size + length <= sizeof(names)) {
+            memcpy(names + size, things[i].name, length);
+            size += length;
+        }
+    }
+    refresh("");
+    for (size_t place = 0; place < size; place += strlen(names + place) + 1) {
+        int found = things_find(names + place);
+
+        if (found >= 0) {
+            things[found].is_marked = true;
+            number = found;
+        }
+    }
+    current = number < num_things ? number : current;
 }
 
 static void go_to(const char* path, const char* name) {
@@ -627,13 +675,6 @@ static int64_t read_start(const char* path) {
     return size;
 }
 
-static void show_text(const char* path) {
-    text_show(path);
-    if (!paint_start()) {
-        exit(1);
-    }
-}
-
 // What is in a file decides what it is, and not its name.
 static void open_file(const char* path, const char* name) {
     int64_t size = read_start(path);
@@ -645,7 +686,7 @@ static void open_file(const char* path, const char* name) {
     } else if (picture_is_name(name)) {
         open_window("pictures", path, name);
     } else if (kind_of_start(start, size) == KIND_TEXT) {
-        show_text(path);
+        open_window("edit", path, name);
     } else {
         dialog_tell(name, "Folf-OS doesn't know how to show this kind of file.");
     }
@@ -697,14 +738,25 @@ static bool take_names(char* names, size_t* used) {
     return *used > 0;
 }
 
+// Give what is marked to the clipboard. False if that didn't work.
+static bool give(int kind, bool is_moved) {
+    size_t length = strlen(folder) + 1;
+    size_t size;
+
+    if (!take_names(files + 1 + length, &size)) {
+        return false;
+    }
+    files[0] = is_moved;
+    memcpy(files + 1, folder, length);
+    return clipboard_put(kind, files, 1 + length + size) == 0;
+}
+
 static void take(bool is_cutting) {
     int count = count_marked();
 
-    if (!is_changeable() || count == 0 || !take_names(taken_names, &taken_size)) {
+    if (!is_changeable() || count == 0 || !give(CLIPBOARD_FILES, is_cutting)) {
         return;
     }
-    memcpy(taken_folder, folder, PATH_SIZE);
-    is_cut = is_cutting;
     message[0] = '\0';
     add_count(message, sizeof(message), count);
     add_text(message, sizeof(message), is_cutting ? " cut. Go to another folder, and paste." : " copied. Go to a folder, and paste.");
@@ -769,13 +821,46 @@ static int bring(bool is_moving, const char* from, const char* names, size_t siz
     return work(is_moving ? JOB_MOVE : JOB_COPY, title, from, names, size, to);
 }
 
+struct Files {
+    bool is_moved;
+    const char* folder;
+    const char* names;
+    size_t size;
+};
+
+// Get files from the clipboard. Any program can put something there, so make sure that it is
+// right. False if there is nothing.
+static bool get_files(int kind, struct Files* found) {
+    int64_t size = clipboard_get(kind, files, sizeof(files));
+
+    if (size < 4 || size > (int64_t) sizeof(files) || files[size - 1] != '\0') {
+        return false;
+    }
+    found->is_moved = files[0] == 1;
+    found->folder = files + 1;
+    found->names = files + 1 + strlen(files + 1) + 1;
+    found->size = files + size - found->names;
+    if (strlen(found->folder) >= PATH_SIZE || found->size == 0) {
+        return false;
+    }
+    for (const char* name = found->names; name < files + size; name += strlen(name) + 1) {
+        if (name[0] == '\0' || name[0] == '/' || strlen(name) > PATH_SIZE) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static void paste() {
-    if (!is_changeable() || taken_size == 0) {
+    struct Files found;
+
+    if (!is_changeable() || !get_files(CLIPBOARD_FILES, &found)) {
         return;
     }
-    int count = bring(is_cut, taken_folder, taken_names, taken_size, folder);
+    bool is_cut = found.is_moved;
+    int count = bring(is_cut, found.folder, found.names, found.size, folder);
     if (is_cut && count >= 0) {
-        taken_size = 0;
+        clipboard_put(CLIPBOARD_FILES, NULL, 0);
     }
     refresh("");
     if (count >= 0) {
@@ -797,6 +882,37 @@ static void copy_to_desktop() {
     refresh("");
     if (count >= 0) {
         tell_done(count, " copied to the desktop.");
+    }
+}
+
+static bool is_same_drive(const char* a, const char* b) {
+    size_t length = 0;
+
+    while (a[length] != '\0' && a[length] == b[length] && a[length] != ':') {
+        length++;
+    }
+    return a[length] == ':' && b[length] == ':';
+}
+
+// Files were dropped on a folder. They move on the same drive, and are copied to another one.
+static void drop_on(const char* target) {
+    char to[PATH_SIZE];
+    struct Files found;
+
+    memcpy(to, target, strlen(target) + 1);
+    if (!get_files(CLIPBOARD_DRAGGED, &found)) {
+        return;
+    }
+    bool is_moved = !key_is_down(KEY_CTRL) && (key_is_down(KEY_SHIFT) || is_same_drive(found.folder, to));
+    if (is_moved && same_text(found.folder, to)) {
+        return; // it is there already
+    }
+    int count = bring(is_moved, found.folder, found.names, found.size, to);
+    refresh("");
+    if (count >= 0) {
+        tell_done(count, is_moved ? " moved to " : " copied to ");
+        add_text(message, sizeof(message), path_name(to)[0] != '\0' ? path_name(to) : to);
+        add_text(message, sizeof(message), ".");
     }
 }
 
@@ -1049,13 +1165,57 @@ static int find_thing(int column, int row) {
     return place < across() && number < num_things && (row - first_row()) / rows_of_one() < rows_shown() ? number : -1;
 }
 
+// The folder at a place on the left side. False if there is none.
+static bool find_side_folder(int row, char path[PATH_SIZE]) {
+    int drive = (row - TOP_ROWS - 7) / 3;
+
+    if (row == TOP_ROWS + 1) {
+        return full_path(NULL, path);
+    }
+    if (row == TOP_ROWS + 3) {
+        return find_desktop(path) && folder_make(path) != -54; // it is normally there already
+    }
+    path[0] = '\0';
+    return row >= TOP_ROWS + 7 && drive < num_drives && folder_go(path, drives[drive].name);
+}
+
+static void drop() {
+    struct Click click = window_last_click();
+    bool is_side = click.column < first_column();
+    bool is_inside = !is_side && click.row >= first_row() && click.row < window_rows - 1;
+    int number = is_inside ? find_thing(click.column, click.row) : -1;
+    char path[PATH_SIZE];
+
+    if (clipboard_is_on_desktop()) {
+        if (find_desktop(path)) {
+            folder_make(path);
+            drop_on(path);
+        }
+    } else if (is_side) {
+        if (find_side_folder(click.row, path)) {
+            drop_on(path);
+        }
+    } else if (number >= 0 && is_folder_kind(things[number].kind)) {
+        struct Files found;
+
+        memcpy(path, folder, PATH_SIZE);
+        // a small movement on a folder doesn't put it into itself
+        if (!(things[number].is_marked && get_files(CLIPBOARD_DRAGGED, &found) && strcmp(found.folder, folder) == 0)
+            && folder_go(path, things[number].name)) {
+            drop_on(path);
+        }
+    } else if (is_changeable()) {
+        drop_on(folder);
+    }
+}
+
 static int show_menu(struct Click click) {
     int marked = count_marked();
     const struct Choice choices[] = {
         { "Open", "Enter", KEY_OPEN, marked == 1 },
         { "Cut", "Ctrl+X", KEY_CUT, is_changeable() && marked > 0 },
         { "Copy", "Ctrl+C", KEY_COPY, is_changeable() && marked > 0 },
-        { "Paste", "Ctrl+V", KEY_PASTE, is_changeable() && taken_size > 0 },
+        { "Paste", "Ctrl+V", KEY_PASTE, is_changeable() && clipboard_get(CLIPBOARD_FILES, NULL, 0) > 0 },
         { "Rename", "Ctrl+R", KEY_RENAME, is_changeable() && marked == 1 },
         { "Delete", "Del", KEY_REMOVE, is_changeable() && marked > 0 },
         { "Copy to desktop", "", KEY_TO_DESKTOP, is_changeable() && marked > 0 },
@@ -1081,6 +1241,7 @@ static int click_inside() {
         }
         return show_menu(click);
     }
+    clicked = -1;
     if (number < 0) {
         mark_all(false);
     } else if (key_is_down(KEY_CTRL)) {
@@ -1090,8 +1251,13 @@ static int click_inside() {
         mark_until(number);
     } else if (click.is_double && things[number].is_marked) {
         return KEY_OPEN;
+    } else if (things[number].is_marked) {
+        clicked = number; // maybe all that is marked will be dragged
     } else {
         mark_only(number);
+    }
+    if (number >= 0 && things[number].is_marked && is_changeable()) {
+        give(CLIPBOARD_DRAGGED, false);
     }
     return 0;
 }
@@ -1202,6 +1368,15 @@ static void handle_key(int key) {
         case KEY_PAGE_DOWN: move_to(current + across() * rows_shown()); break;
         case KEY_HOME: move_to(0); break;
         case KEY_END: move_to(num_things - 1); break;
+        case KEY_LET_GO:
+            if (clicked >= 0) {
+                mark_only(clicked);
+            }
+            clicked = -1;
+            break;
+        case KEY_DROP: drop(); break;
+        case KEY_WHEEL_UP: top -= is_list ? 3 : 1; break;
+        case KEY_WHEEL_DOWN: top += is_list ? 3 : 1; break;
         case KEY_ROW_UP: top--; break;
         case KEY_ROW_DOWN: top++; break;
         case KEY_TRACK: click_track(); break;
@@ -1224,7 +1399,7 @@ int main(int argc, char** argv) {
     int height;
     bool is_file = false;
 
-    if (!desktop_get_size(&width, &height) || !window_start() || !window_ask_for(ASK_RIGHT_CLICKS | ASK_CONTROL_KEYS)) {
+    if (!desktop_get_size(&width, &height) || !window_start() || !window_ask_for(ASK_RIGHT_CLICKS | ASK_CONTROL_KEYS | ASK_WHEEL | ASK_DROPS | ASK_HELD)) {
         print("Files only works on the desktop. To start it, type: desktop\n");
         return 1;
     }
@@ -1245,13 +1420,6 @@ int main(int argc, char** argv) {
         show_folder(path, "");
     }
     dialog_start(draw);
-    if (is_file) {
-        int64_t size = read_start(path);
-
-        if (size >= 0 && !picture_is_name(path) && kind_of_start(start, size) == KIND_TEXT) {
-            show_text(path);
-        }
-    }
     while (true) {
         draw();
         paint_show();
@@ -1259,9 +1427,10 @@ int main(int argc, char** argv) {
         int key = paint_read_key_within(LOOK_TIME);
         if (key == 0) {
             look_for_drives();
+            look_for_changes();
             continue;
         }
-        if (key != KEY_CHANGED) {
+        if (key != KEY_CHANGED && key != KEY_HELD && key != KEY_LET_GO) {
             message[0] = '\0';
         }
         if (key == KEY_INSIDE) {

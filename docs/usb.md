@@ -57,6 +57,6 @@ it fails. So an old file can never end up on the next flash drive.
 - Flash drives need 512-byte sectors, and FAT16, FAT32 or exFAT. Ones with ext4, NTFS or Btrfs
   can only be read.
 - Writing big files to a flash drive can be slow, because it gets one sector at a time.
-- No volume keys, mouse wheels or extra buttons. Some gaming keyboards only send up to six
+- No volume keys or extra buttons. Some gaming keyboards only send up to six
   keys at once.
 - No printers, sound, cameras, phones, WiFi or Bluetooth.

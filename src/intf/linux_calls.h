@@ -206,6 +206,7 @@ int64_t linux_terminal_settings(uint64_t command, uint64_t address);
 
 // True if something was typed that the program hasn't read.
 bool linux_terminal_has_keys();
+bool linux_terminal_uses_window(const struct Task* task); // all of it, like an editor does
 uint64_t linux_terminal_news(); // changes with every key
 
 // ---- linux_watch.c ----
