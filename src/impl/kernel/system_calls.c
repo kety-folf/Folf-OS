@@ -2,6 +2,7 @@
 #include "app_screen.h"
 #include "background.h"
 #include "clipboard.h"
+#include "clock.h"
 #include "computer_call.h"
 #include "cpu_state.h"
 #include "desktop.h"
@@ -98,6 +99,7 @@ enum SystemCall {
     CALL_NETWORK_CONNECT = 68,
     CALL_MOUSE = 69,
     CALL_WHO_EXACTLY = 70,
+    CALL_DATE = 71,
 };
 
 // Let others run after this much work
@@ -193,6 +195,17 @@ static int64_t call_write(uint64_t file, uint64_t address, uint64_t size) {
         }
         tasks_yield();
     }
+}
+
+static int64_t call_date(uint64_t address) {
+    struct ClockDate date;
+
+    if (!user_memory_check(address, sizeof(date), true)) {
+        return PROBLEM_BAD_ADDRESS;
+    }
+    clock_to_date(clock_ms() / 1000, &date);
+    memcpy((void*) address, &date, sizeof(date));
+    return 0;
 }
 
 // Nothing from a program can be trusted. Every address is checked before use.
@@ -344,6 +357,8 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return mouse_call_change(a, b, c);
         case CALL_WHO_EXACTLY:
             return socket_call_who_exactly(a, b);
+        case CALL_DATE:
+            return call_date(a);
         default:
             return PROBLEM_BAD_CALL;
     }
