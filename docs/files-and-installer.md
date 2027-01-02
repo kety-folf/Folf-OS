@@ -38,12 +38,17 @@ be moved off it.
 
 The installer asks, if the disk has at least 256 MB.
 
-| | exFAT | FAT |
-|---|---|---|
-| Biggest file | The whole drive | 4 GB |
-| Partitions | 64 MB of FAT for starting, and exFAT for the rest | One |
+| | Btrfs | exFAT | FAT |
+|---|---|---|---|
+| Biggest file | The whole drive | The whole drive | 4 GB |
+| [Links, owners and permissions](accounts.md#ext4-and-btrfs) | Yes | No | No |
+| After a power cut | As it was a few seconds before | May need a check | May need a check |
+| Others that can read it | Linux | Windows, macOS and Linux | Everything |
+| Partitions | 64 MB of FAT for starting, and Btrfs for the rest | The same, with exFAT | One |
 
-UEFI can only start from FAT, and GRUB uses the same files. So on exFAT a small startup
+Btrfs is best for programs of Linux, because many of them expect links and permissions.
+
+UEFI can only start from FAT, and GRUB uses the same files. So on Btrfs and exFAT a small startup
 partition has the kernels, GRUB's settings, the [UEFI loader](uefi.md) and the size of the
 screen. Programs, accounts and your files are on the big one, which is `hd0:`.
 
@@ -54,7 +59,19 @@ screen. Programs, accounts and your files are on the big one, which is `hd0:`.
 - On disks of 16 GB or more, the startup partition has 520 MB. Then it is FAT32, which is
   what UEFI promises to read on hard disks.
 - A disk that was installed before version 2.7 stays as it is, also after an update. To
-  change to exFAT, install again.
+  change to another format, install again.
+
+### On Btrfs
+
+- `btrfs_format.c` makes the empty drive. Linux can use it too, also to make snapshots. It has no
+  subvolumes at first.
+- The lists of files are there twice, so one bad place on the disk doesn't lose them. Files are there
+  once.
+- Your home folder belongs to your account, and only you can open it (`rwx------`). If you use the disk
+  in a Linux PC, that is also true there for others who aren't `root`.
+- If a deleted account is made again with the same name, it gets its old home folder. But files in it
+  still belong to the old number, so an admin has to use `chown` for them.
+- Changes of the last seconds are lost if the power goes off. Accounts are saved at once.
 
 ## Other ways considered
 

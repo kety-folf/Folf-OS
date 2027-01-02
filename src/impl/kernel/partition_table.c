@@ -37,6 +37,7 @@ static const struct {
 
 #define TYPE_FILES 0
 #define TYPE_GPT_UEFI 1
+#define TYPE_GPT_LINUX 4
 
 // One of the two tables
 struct Gpt {
@@ -292,13 +293,15 @@ static bool write_gpt(struct BlockDevice* disk, struct Gpt* gpt) {
 }
 
 static void set_files(uint8_t* entry, enum TableKind kind, enum PartitionFiles files) {
+    bool is_fat = files == PARTITION_FAT16 || files == PARTITION_FAT32;
+
+    // computers start from the type for UEFI, so leave it if they can still read what is there
     if (kind == TABLE_GPT) {
-        // computers start from this kind, so leave it if they can still read it
-        if (files == PARTITION_EXFAT || memcmp(entry, gpt_types[TYPE_GPT_UEFI].type, TYPE_SIZE) != 0) {
-            memcpy(entry, gpt_types[TYPE_FILES].type, TYPE_SIZE);
+        if (!is_fat || memcmp(entry, gpt_types[TYPE_GPT_UEFI].type, TYPE_SIZE) != 0) {
+            memcpy(entry, gpt_types[files == PARTITION_LINUX ? TYPE_GPT_LINUX : TYPE_FILES].type, TYPE_SIZE);
         }
-    } else if (files == PARTITION_EXFAT || entry[4] != TYPE_UEFI) {
-        entry[4] = files == PARTITION_EXFAT ? 0x07 : files == PARTITION_FAT32 ? 0x0C : 0x0E;
+    } else if (!is_fat || entry[4] != TYPE_UEFI) {
+        entry[4] = files == PARTITION_LINUX ? 0x83 : files == PARTITION_EXFAT ? 0x07 : files == PARTITION_FAT32 ? 0x0C : 0x0E;
     }
 }
 

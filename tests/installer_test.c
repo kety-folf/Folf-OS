@@ -15,6 +15,7 @@
 #include "memory.h"
 #include "nvme.h"
 #include "open_files.h"
+#include "other_files.h"
 #include "permissions.h"
 #include "power.h"
 #include "print.h"
@@ -167,12 +168,14 @@ static void save(const char* name) {
 
 static void expect_kind(const struct Drive* drive, const char* kind) {
     const struct FatVolume* volume = &drive->volume;
-    CHECK(strcmp(volume->is_exfat ? "exFAT" : volume->is_fat32 ? "FAT32" : "FAT16", kind) == 0);
+    CHECK(strcmp(volume->other != NULL ? volume->other->name : volume->is_exfat ? "exFAT" : volume->is_fat32 ? "FAT32" : "FAT16", kind) == 0);
 }
 
 // drives.c keeps its disks for as long as it runs, so each size has its own process
-static void test_size(uint64_t sectors, bool is_exfat, const char* startup_kind, const char* files_kind) {
-    const char* const with_question[] = { "1", is_exfat ? "1" : "2", "ERASE", NULL };
+static void test_size(uint64_t sectors, const char* format, const char* startup_kind, const char* files_kind) {
+    bool is_exfat = format[0] != '3'; // or Btrfs: it has two partitions
+    bool is_btrfs = format[0] == '1';
+    const char* const with_question[] = { "1", format, "ERASE", NULL };
     const char* const without[] = { "1", "ERASE", NULL };
     struct Drive* startup;
     struct Drive* installed;
@@ -199,6 +202,25 @@ static void test_size(uint64_t sectors, bool is_exfat, const char* startup_kind,
     CHECK(has(startup, "/boot/kernel.a") && has(startup, "/EFI/BOOT/BOOTX64.EFI") && has(startup, "/boot/grub/grub.cfg") && has(startup, BOOT_STATE_PATH));
     CHECK(has(installed, "/programs/hello") && (has(installed, "/boot/accounts.a") || has(installed, "/boot/accounts.b")));
     CHECK(accounts_load(&installed->volume) == NULL && accounts_login("kety", "foxpass") != NULL);
+    if (is_btrfs) {
+        struct FatEntry entry;
+        uint32_t number = accounts_find("kety")->number;
+        CHECK(installed->volume.can_write);
+        CHECK(fat_find(&installed->volume, "/home/kety", &entry) == FAT_OK && entry.user == number && entry.group == number && entry.mode == 0700);
+        CHECK(fat_find(&installed->volume, "/home", &entry) == FAT_OK && entry.user == 0 && entry.mode == 0755);
+        CHECK(fat_find(&installed->volume, has(installed, "/boot/accounts.a") ? "/boot/accounts.a" : "/boot/accounts.b", &entry) == FAT_OK && entry.mode == 0600);
+
+        // a new account with the name of an old one gets the folder, but under its own number
+        CHECK(accounts_add("ben", "secret", false) == NULL && accounts_remove("ben") == NULL && accounts_add("ben", "secret2", false) == NULL);
+        CHECK(!installed->volume.is_dirty);
+        CHECK(fat_find(&installed->volume, "/home/ben", &entry) == FAT_OK && entry.user == number + 2 && accounts_find("ben")->number == number + 2 && entry.mode == 0700);
+        CHECK(accounts_remove("ben") == NULL);
+
+        // only programs can be run
+        CHECK(fat_write_whole(&installed->volume, "/tool", (const uint8_t*) "#!/bin/sh\n", 10) == FAT_OK && fat_find(&installed->volume, "/tool", &entry) == FAT_OK && entry.mode == 0755);
+        CHECK(fat_write_whole(&installed->volume, "/text", (const uint8_t*) "# no\n", 5) == FAT_OK && fat_find(&installed->volume, "/text", &entry) == FAT_OK && entry.mode == 0644);
+        CHECK(fat_set_clean(&installed->volume));
+    }
     CHECK(has(startup, "/programs") == !is_exfat && has(installed, "/boot/kernel.a") == !is_exfat);
 
     struct BootFile wrong = { (const uint8_t*) "12345678901234567890123456789012", 32 };
@@ -233,12 +255,12 @@ static void test_size(uint64_t sectors, bool is_exfat, const char* startup_kind,
     if (is_exfat) CHECK(strcmp(details.parts[0].drive, "boot") == 0 && strcmp(details.parts[1].drive, "hd0") == 0);
 
     char name[40];
-    snprintf(name, sizeof(name), "%s%luMB", is_exfat ? "exfat" : "fat", (unsigned long) (sectors / MB));
+    snprintf(name, sizeof(name), "%s%luMB", is_btrfs ? "btrfs" : is_exfat ? "exfat" : "fat", (unsigned long) (sectors / MB));
     save(name);
 }
 
 static void test_cancel() {
-    const char* const answers[][9] = { { "q", NULL }, { "1", "q", NULL }, { "x", "9", "1", "3", "", "2", "no" }, { "1", "1", "erase", NULL } };
+    const char* const answers[][9] = { { "q", NULL }, { "1", "q", NULL }, { "x", "9", "1", "4", "", "3", "no" }, { "1", "1", "erase", NULL } };
     new_disk(0, 300 * MB);
     new_disk(1, 40 * MB);
     drives_init();
@@ -249,8 +271,8 @@ static void test_cancel() {
 }
 
 // If it fails at any point, the disk must not look installed.
-static void test_failing(bool is_exfat) {
-    const char* const answers[] = { "1", is_exfat ? "1" : "2", "ERASE", NULL };
+static void test_failing(const char* format) {
+    const char* const answers[] = { "1", format, "ERASE", NULL };
     new_disk(0, 256 * MB);
     new_disk(1, 40 * MB);
     drives_init();
@@ -271,22 +293,26 @@ int main(int count, char** words) {
     if (count >= 2 && strcmp(words[1], "one") == 0) {
         folder = count > 3 ? words[3] : NULL;
         switch (atoi(words[2])) {
-            case 0: test_size(16 * MB, false, "FAT16", "FAT16"); break;
-            case 1: test_size(255 * MB, false, "FAT16", "FAT16"); break;
-            case 2: test_size(256 * MB, true, "FAT16", "exFAT"); break;
-            case 3: test_size(256 * MB, false, "FAT16", "FAT16"); break;
-            case 4: test_size(6000 * MB + 77, true, "FAT16", "exFAT"); break;
-            case 5: test_size(6000 * MB, false, "FAT32", "FAT32"); break;
-            case 6: test_size(20000 * MB, true, "FAT32", "exFAT"); break;
-            case 7: test_size(3000000 * MB, true, "FAT32", "exFAT"); break; // only 2 TB fit in the table
+            case 0: test_size(16 * MB, "3", "FAT16", "FAT16"); break;
+            case 1: test_size(255 * MB, "3", "FAT16", "FAT16"); break;
+            case 2: test_size(256 * MB, "2", "FAT16", "exFAT"); break;
+            case 3: test_size(256 * MB, "3", "FAT16", "FAT16"); break;
+            case 4: test_size(6000 * MB + 77, "2", "FAT16", "exFAT"); break;
+            case 5: test_size(6000 * MB, "3", "FAT32", "FAT32"); break;
+            case 6: test_size(20000 * MB, "2", "FAT32", "exFAT"); break;
+            case 7: test_size(3000000 * MB, "2", "FAT32", "exFAT"); break; // only 2 TB fit in the table
             case 8: test_cancel(); break;
-            case 9: test_failing(true); break;
-            case 10: test_failing(false); break;
+            case 9: test_failing("2"); break;
+            case 10: test_failing("3"); break;
+            case 11: test_size(256 * MB, "1", "FAT16", "Btrfs"); break;
+            case 12: test_size(6000 * MB + 77, "1", "FAT16", "Btrfs"); break;
+            case 13: test_size(3000000 * MB, "1", "FAT32", "Btrfs"); break;
+            case 14: test_failing("1"); break;
             default: return 2;
         }
         return 0;
     }
-    for (int i = 0; i <= 10; i++) {
+    for (int i = 0; i <= 14; i++) {
         char command[600];
         snprintf(command, sizeof(command), "'%s' one %d %s", words[0], i, count > 1 ? words[1] : "");
         if (system(command) != 0) { printf("installer test %d failed\n", i); return 1; }

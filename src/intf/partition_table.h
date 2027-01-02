@@ -37,6 +37,7 @@ enum PartitionFiles {
     PARTITION_FAT16,
     PARTITION_FAT32,
     PARTITION_EXFAT,
+    PARTITION_LINUX, // Btrfs
 };
 
 // False if the disk can't be read, or there isn't enough memory. The others also return false

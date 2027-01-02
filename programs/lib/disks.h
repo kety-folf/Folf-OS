@@ -52,6 +52,7 @@ enum DiskAction {
 enum DiskFiles {
     DISK_FAT, // FAT16 up to 512 MB, and then FAT32
     DISK_EXFAT,
+    DISK_BTRFS, // at least 136 MB, from Folf-OS 3.4 on
 };
 
 struct DiskChange {

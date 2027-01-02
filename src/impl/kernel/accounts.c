@@ -80,6 +80,14 @@ static enum FatResult remove_file(const char* path) {
     return result == FAT_OK ? fat_remove(volume, &entry) : result;
 }
 
+// On Btrfs and ext4, other systems should hide them too. Here, permissions.c does that.
+static enum FatResult hide(const char* path) {
+    struct FatEntry entry;
+    enum FatResult result = fat_find(volume, path, &entry);
+
+    return result == FAT_OK ? fat_set_mode(volume, &entry, 0600) : result;
+}
+
 // Save a changed list. The one in memory only changes if this works.
 static const char* save(struct AccountList* changed) {
     static struct AccountList written;
@@ -93,6 +101,9 @@ static const char* save(struct AccountList* changed) {
     if (result == FAT_OK) {
         result = fat_write_whole(volume, paths[path], (const uint8_t*) changed, sizeof(*changed));
     }
+    if (result == FAT_OK && volume->other != NULL) {
+        result = hide(paths[path]);
+    }
     if (result == FAT_OK) {
         result = read_list(paths[path], &written);
     }
@@ -105,7 +116,9 @@ static const char* save(struct AccountList* changed) {
     remove_file(paths[current_path]);
     list = *changed;
     current_path = path;
-    return NULL;
+
+    // Btrfs and ext4 keep changes in memory for some seconds
+    return volume->other == NULL || fat_set_clean(volume) ? NULL : fat_error(FAT_DEVICE_ERROR);
 }
 
 // Never one that was used before, or somebody new would get the files of somebody else. That
@@ -184,6 +197,8 @@ const char* accounts_check_name(char* name) {
     return NULL;
 }
 
+static const char* make_home(const char* name, uint32_t number);
+
 static const char* add_account(struct AccountList* to, const char* name, const char* password, bool is_admin) {
     struct Account account = { 0 };
     char checked[ACCOUNT_NAME_SIZE + 1] = { 0 };
@@ -208,7 +223,7 @@ static const char* add_account(struct AccountList* to, const char* name, const c
     account.number = next_number(to);
     problem = set_password(&account, password);
     if (problem == NULL) {
-        problem = accounts_make_home(checked);
+        problem = make_home(checked, account.number);
     }
     if (problem != NULL) {
         return problem;
@@ -330,7 +345,21 @@ const struct Account* accounts_get(int number) {
     return &list.accounts[number];
 }
 
-const char* accounts_make_home(const char* name) {
+// An old one can be from a deleted account with the same name.
+static enum FatResult give_home(const char* path, uint32_t number, bool is_new) {
+    struct FatEntry entry;
+    enum FatResult result = fat_find(volume, path, &entry);
+
+    if (result == FAT_OK && entry.user != number) {
+        result = fat_set_owner(volume, &entry, number, number);
+    }
+    if (result == FAT_OK && is_new) {
+        result = fat_set_mode(volume, &entry, 0700);
+    }
+    return result;
+}
+
+static const char* make_home(const char* name, uint32_t number) {
     char path[6 + ACCOUNT_NAME_SIZE] = "/home/";
     enum FatResult result = fat_make_folder(volume, "/home");
 
@@ -338,6 +367,15 @@ const char* accounts_make_home(const char* name) {
         memcpy(path + 6, name, strlen(name) + 1);
         result = fat_make_folder(volume, path);
     }
+    if ((result == FAT_OK || result == FAT_EXISTS) && volume->other != NULL) {
+        result = give_home(path, number, result == FAT_OK);
+    }
 
     return result == FAT_OK || result == FAT_EXISTS ? NULL : fat_error(result);
+}
+
+const char* accounts_make_home(const char* name) {
+    const struct Account* account = accounts_find(name);
+
+    return account != NULL ? make_home(name, account->number) : "there is no such account";
 }

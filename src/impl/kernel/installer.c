@@ -1,11 +1,14 @@
 #include "installer.h"
 #include "boot_info.h"
 #include "boot_state.h"
+#include "btrfs_format.h"
 #include "drives.h"
 #include "exfat.h"
+#include "fat_parts.h"
 #include "input.h"
 #include "keyboard.h"
 #include "login.h"
+#include "other_files.h"
 #include "power.h"
 #include "print.h"
 #include "program.h"
@@ -16,23 +19,25 @@
 //   sector 0        GRUB's first stage and the partition table
 //   sector 1...     the rest of GRUB
 //   sector 2048...  a FAT partition, with the kernel at /boot/kernel.a
-//   and on exFAT    a second partition for everything else
+//   and if not FAT  a second partition for everything else
 // UEFI doesn't use GRUB. It starts a file from the first partition, and that has to be FAT.
 // Both are always there, so the disk also works in another computer.
 #define PARTITION_START 2048
 #define MOST_DISKS 9 // one digit
 #define MIN_DISK_SECTORS (16 * 2048) // 16 MB
-#define MIN_EXFAT_SECTORS (256 * 2048)
+#define MIN_TWO_SECTORS (256 * 2048) // for two partitions
 
 // Only for starting. On big disks it is FAT32, because that is what UEFI promises to read.
 #define STARTUP_SECTORS (64 * 2048)
 #define BIG_DISK_SECTORS (16384 * 2048)
 #define BIG_STARTUP_SECTORS (520 * 2048)
 
+#define CLEAR_SECTORS 2048
 #define BOOT_CODE_SIZE 440
 #define LOADER_PATH "/EFI/BOOT/BOOTX64.EFI" // where UEFI looks for it
 #define TYPE_UEFI 0xEF
 #define TYPE_EXFAT 0x07
+#define TYPE_LINUX 0x83
 
 struct InstallFiles {
     struct BootFile boot; // GRUB's first stage
@@ -91,14 +96,22 @@ static struct BlockDevice* choose_disk(int* number) {
     }
 }
 
+enum Format {
+    FORMAT_BTRFS, // the last digit that someone types, from 1
+    FORMAT_EXFAT,
+    FORMAT_FAT,
+};
+
 // Returns false to cancel.
-static bool choose_format(const struct BlockDevice* disk, bool* is_exfat) {
-    *is_exfat = false;
-    if (disk->num_sectors < MIN_EXFAT_SECTORS) {
-        return true; // no room for two partitions
+static bool choose_format(const struct BlockDevice* disk, enum Format* format) {
+    *format = FORMAT_FAT;
+    if (disk->num_sectors < MIN_TWO_SECTORS) {
+        return true;
     }
 
-    print_str("\n1) exFAT  files of any size\n2) FAT    files up to 4 GB\n");
+    print_str("\n1) Btrfs  has links, owners and permissions. Linux can read it\n"
+        "2) exFAT  files of any size. Windows and Linux can read it\n"
+        "3) FAT    files up to 4 GB. Everything can read it\n");
     while (1) {
         char line[8];
 
@@ -107,8 +120,8 @@ static bool choose_format(const struct BlockDevice* disk, bool* is_exfat) {
         if (same_name(line, "q")) {
             return false;
         }
-        if (strcmp(line, "1") == 0 || strcmp(line, "2") == 0) {
-            *is_exfat = line[0] == '1';
+        if (line[0] >= '1' && line[0] <= '3' && line[1] == '\0') {
+            *format = line[0] - '1';
             return true;
         }
     }
@@ -200,12 +213,6 @@ static bool install_disk_id(struct FatVolume* volume, const uint8_t id[DISK_ID_S
         && fat_set_read_only(volume, &entry, true) == FAT_OK;
 }
 
-static void set32(uint8_t* data, uint32_t value) {
-    for (int i = 0; i < 4; i++) {
-        data[i] = value >> (8 * i);
-    }
-}
-
 static void add_partition(uint8_t* partition, uint8_t type, uint32_t start, uint32_t num_sectors) {
     partition[1] = 0xFE; // old-style positions, not used on modern disks
     partition[2] = 0xFF;
@@ -218,8 +225,9 @@ static void add_partition(uint8_t* partition, uint8_t type, uint32_t start, uint
     set32(partition + 12, num_sectors);
 }
 
-// How the disk is divided. Without exFAT, both volumes are the same one.
+// How the disk is divided. With FAT, both volumes are the same one.
 struct Layout {
+    enum Format format;
     struct FatVolume* startup;
     struct FatVolume* files;
     uint32_t startup_sectors;
@@ -238,36 +246,47 @@ static void make_first_sector(uint8_t data[SECTOR_SIZE], const struct BootFile* 
         PARTITION_START, layout->startup_sectors);
     partition[0] = 0x80; // start from this one
     if (layout->files_sectors > 0) {
-        add_partition(partition + 16, TYPE_EXFAT, PARTITION_START + layout->startup_sectors, layout->files_sectors);
+        add_partition(partition + 16, layout->format == FORMAT_BTRFS ? TYPE_LINUX : TYPE_EXFAT, PARTITION_START + layout->startup_sectors, layout->files_sectors);
     }
 
     data[510] = 0x55;
     data[511] = 0xAA;
 }
 
-static bool format(struct BlockDevice* disk, struct Layout* layout) {
+static bool format_files(struct BlockDevice* disk, struct Layout* layout) {
     uint64_t start = PARTITION_START + (uint64_t) layout->startup_sectors;
+    uint8_t ids[BTRFS_IDS_SIZE];
     uint32_t serial;
+
+    random_bytes(ids, sizeof(ids));
+    memcpy(&serial, ids, sizeof(serial));
+    if (layout->format == FORMAT_EXFAT) {
+        return exfat_format(disk, start, layout->files_sectors, serial) && fat_mount(layout->files, disk, start, layout->files_sectors);
+    }
+    return fat_clear(disk, start, CLEAR_SECTORS) // what was there could confuse other systems
+        && btrfs_format(disk, start, layout->files_sectors, ids, fat_date_now())
+        && other_mount(layout->files, disk, start, layout->files_sectors) && layout->files->can_write;
+}
+
+static bool format(struct BlockDevice* disk, struct Layout* layout) {
 
     if (!fat_format(disk, PARTITION_START, layout->startup_sectors)
         || !fat_mount(layout->startup, disk, PARTITION_START, layout->startup_sectors)) {
         return false;
     }
-    random_bytes((uint8_t*) &serial, sizeof(serial));
-    return layout->files_sectors == 0
-        || (exfat_format(disk, start, layout->files_sectors, serial) && fat_mount(layout->files, disk, start, layout->files_sectors));
+    return layout->files_sectors == 0 || format_files(disk, layout);
 }
 
 // Returns what went wrong, or NULL if it worked.
-static const char* install(struct BlockDevice* disk, bool is_exfat, const struct InstallFiles* files, const char* name, const char* password) {
-    static struct FatVolume volumes[2];
-    struct Layout layout = { .startup = &volumes[0], .files = &volumes[is_exfat] };
+static const char* install_to(struct BlockDevice* disk, struct FatVolume volumes[2], enum Format format_to, const struct InstallFiles* files, const char* name, const char* password) {
+    bool is_split = format_to != FORMAT_FAT;
+    struct Layout layout = { .format = format_to, .startup = &volumes[0], .files = &volumes[is_split] };
     uint8_t first_sector[SECTOR_SIZE] = { 0 };
     uint8_t id[DISK_ID_SIZE];
     uint64_t space = disk->num_sectors - PARTITION_START;
     uint32_t num_sectors = space < UINT32_MAX - PARTITION_START ? space : UINT32_MAX - PARTITION_START;
 
-    layout.startup_sectors = !is_exfat ? num_sectors : disk->num_sectors < BIG_DISK_SECTORS ? STARTUP_SECTORS : BIG_STARTUP_SECTORS;
+    layout.startup_sectors = !is_split ? num_sectors : disk->num_sectors < BIG_DISK_SECTORS ? STARTUP_SECTORS : BIG_STARTUP_SECTORS;
     layout.files_sectors = num_sectors - layout.startup_sectors;
 
     // Clear the old partition table first and write the new one last, so a
@@ -286,7 +305,7 @@ static const char* install(struct BlockDevice* disk, bool is_exfat, const struct
     if (!install_kernel(layout.startup, files) || !install_disk_id(layout.startup, id)) {
         return "can't copy the kernel";
     }
-    if (is_exfat && (fat_make_folder(layout.files, "/boot") != FAT_OK || !install_disk_id(layout.files, id))) {
+    if (is_split && (fat_make_folder(layout.files, "/boot") != FAT_OK || !install_disk_id(layout.files, id))) {
         return "can't write to the second partition";
     }
     if (program_copy_all(layout.files) != FAT_OK) {
@@ -307,6 +326,15 @@ static const char* install(struct BlockDevice* disk, bool is_exfat, const struct
     }
 
     return NULL;
+}
+
+static const char* install(struct BlockDevice* disk, enum Format format_to, const struct InstallFiles* files, const char* name, const char* password) {
+    static struct FatVolume volumes[2];
+
+    memset(volumes, 0, sizeof(volumes));
+    const char* problem = install_to(disk, volumes, format_to, files, name, password);
+    other_unmount(&volumes[1]);
+    return problem;
 }
 
 void installer_run() {
@@ -333,8 +361,8 @@ void installer_run() {
         return;
     }
 
-    bool is_exfat;
-    if (!choose_format(disk, &is_exfat)) {
+    enum Format format_to;
+    if (!choose_format(disk, &format_to)) {
         print_str("Cancelled. No disk was changed.\n");
         return;
     }
@@ -352,7 +380,7 @@ void installer_run() {
         return;
     }
 
-    const char* error = install(disk, is_exfat, &files, name, password);
+    const char* error = install(disk, format_to, &files, name, password);
     memset(password, 0, sizeof(password));
     if (error != NULL) {
         print_set_color(PRINT_COLOR_LIGHT_RED, PRINT_COLOR_BLACK);
