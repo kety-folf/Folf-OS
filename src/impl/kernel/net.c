@@ -1,6 +1,7 @@
 #include "net.h"
 #include "bytes.h"
 #include "connections.h"
+#include "firewall.h"
 #include "dhcp.h"
 #include "dns.h"
 #include "ip6.h"
@@ -103,6 +104,7 @@ const char* net_error(enum NetResult result) {
         case NET_STOPPED: return "stopped";
         case NET_NOT_SECURE: return "could not make a secure connection";
         case NET_WAITING: return "still looking for the other computer";
+        case NET_BLOCKED: return "the firewall blocks that";
     }
 
     return "unknown error";
@@ -344,7 +346,7 @@ static void receive_icmp(const uint8_t* from_mac, uint32_t from, uint32_t to, co
 
     if (icmp[0] == ICMP_ECHO_REQUEST && icmp[1] == 0) {
         // answer pings sent to us, but not to everyone
-        if (net_settings.address == 0 || to != net_settings.address || length > FRAME_SIZE - ETHERNET_SIZE - IP_SIZE) {
+        if (!firewall_answers_ping() || net_settings.address == 0 || to != net_settings.address || length > FRAME_SIZE - ETHERNET_SIZE - IP_SIZE) {
             return;
         }
 

@@ -790,6 +790,7 @@ static int64_t get_net_result(enum NetResult result) {
         case NET_CLOSED: return LINUX_CUT;
         case NET_TIMEOUT: return LINUX_TIME_IS_UP;
         case NET_UNREACHABLE: return LINUX_UNREACHABLE;
+        case NET_BLOCKED: return LINUX_NOT_PERMITTED;
         default: return LINUX_NO_NETWORK;
     }
 }

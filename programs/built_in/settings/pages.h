@@ -2,6 +2,7 @@
 
 // The pages of Settings. Each returns when someone leaves it.
 void network_show();
+void firewall_show();
 void background_show();
 void screen_show();
 void mouse_show();

@@ -4,6 +4,7 @@
 #include "connections.h"
 #include "http.h"
 #include "ip6.h"
+#include "firewall.h"
 #include "net.h"
 #include "network_cards.h"
 #include "network_setup.h"
@@ -484,6 +485,24 @@ static void test_answering() {
     udp_port_close(&port);
 }
 
+static void test_firewall() {
+    struct Firewall firewall = { .is_on = true };
+    uint8_t data[40] = { 0 };
+    firewall_use(&firewall);
+    // finding a router, neighbours and names still works
+    reset(); CHECK(net_connect() == NET_OK); net_wait_for_ip6(); struct NetAddress us = details().address, them = A("2001:db8:1::99");
+    uint32_t time; CHECK(!net_is_none(us) && net_ping(them, 1, &time) == NET_OK);
+    data[0] = 135; memcpy(data + 8, us.bytes, 16); data[24] = 1; data[25] = 1; memcpy(data + 26, router_mac, 6);
+    last_length = 0; hop_limit = 255; arrive6(them, us, 58, data, 32, 2); wait(10); CHECK(last_length == 32 && last[0] == 136);
+    hop_limit = 64; memset(data, 0, 40); data[0] = 128; last_length = 0; arrive6(them, us, 58, data, 20, 2); wait(10); CHECK(last_length == 0);
+    struct Connection* listener = connection_listen(net_v4(0), NET_BOTH, 81, 2); CHECK(listener);
+    memset(data, 0, 40); set16(data, 5000); set16(data + 2, 81); data[12] = 0x50; data[13] = 2; set32(data + 4, 77);
+    last_length = 0; arrive6(them, us, 6, data, 20, 16); wait(10); CHECK(last_length == 0);
+    CHECK(firewall_read_rule("allow tcp 81 from 2001:db8:1::/64", &firewall.rules[0])); firewall.num_rules = 1; firewall_use(&firewall);
+    arrive6(them, us, 6, data, 20, 16); wait(10); CHECK(last[13] == 18 && get16(last) == 81);
+    connection_close(listener); firewall.is_on = false; firewall_use(&firewall);
+}
+
 // Packets that are nearly right
 static void test_noise() {
     reset(); net_connect(); net_wait_for_ip6(); is_fuzzing = true;
@@ -528,6 +547,7 @@ int main() {
     test_lifetimes();
     test_web();
     test_answering();
+    test_firewall();
     test_noise();
     printf("IPv6: all tests passed\n");
     return 0;

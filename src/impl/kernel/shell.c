@@ -13,6 +13,7 @@
 #include "keyboard.h"
 #include "labels.h"
 #include "net_user.h"
+#include "firewall_call.h"
 #include "network_commands.h"
 #include "open_files.h"
 #include "other_files.h"
@@ -758,6 +759,7 @@ static const struct Command commands[] = {
     { "drives", "", "list drives", 0, command_drives, false },
     { "usb", "", "list what is plugged in with USB", 0, command_usb, false },
     { "net", "[auto|manual]", "show or change the network settings", 0, command_net, true },
+    { "firewall", "<what> [rule]", "what may come in (type firewall help)", 0, command_firewall, false },
     { "ping", "<address>", "check a computer answers, like github.com", 1, command_ping, true },
     { "get", "<url> [file]", "download a file from the web", 1, command_get, true },
     { "pkg", "<what> [name]", "get more programs (type pkg to see how)", 0, command_pkg, true },
@@ -803,7 +805,7 @@ static void run_command(const struct Command* command, char* line) {
 
     if (command_line_next_word(&line, &words[0])) {
         num_words++;
-        if (command->run == command_write || command->run == command_service || command->run == command_ln) {
+        if (command->run == command_write || command->run == command_service || command->run == command_ln || command->run == command_firewall) {
             // the text is the whole rest of the line
             while (*line == ' ') {
                 line++;

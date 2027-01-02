@@ -29,6 +29,7 @@ enum NetResult {
     NET_STOPPED,
     NET_NOT_SECURE,
     NET_WAITING, // only from net_try_send
+    NET_BLOCKED, // by our firewall
 };
 
 // What IPv4 uses, where addresses are numbers: 192.168.1.2 is 0xC0A80102, and 0 is not set.

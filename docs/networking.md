@@ -86,11 +86,51 @@ are only looked up for IPv4, and nothing gets slower.
   is used, and for 10 minutes IPv4 comes first.
 - In web addresses it needs brackets: `get http://[2001:db8::1]/file`.
 - A network with only IPv6 works too.
-- With IPv6, there is often no router that hides your computer from the internet. Folf-OS has no
-  firewall, so the one in your router should be on.
+- With IPv6, there is often no router that hides your computer from the internet, so switch on
+  the firewall, here or in your router.
 
 It was tried with the pretended network of `make test`, in QEMU, with a Linux router made for
 it, and between two Folf-OS machines. It hasn't been tried at a real internet provider.
+
+## Firewall
+
+It is off until you switch it on, in **Settings > Firewall** or with `firewall on`. Only admins
+can change it. When it is on:
+
+- Others can only start something with your computer where a rule allows it. Everyone else gets
+  no answer at all.
+- Your programs can go anywhere, except where a rule blocks it. Answers always get back in.
+- Programs on the same computer can always reach each other.
+
+| Type | |
+|---|---|
+| `firewall` | The rules, and what was blocked lately |
+| `firewall on`, `firewall off` | |
+| `firewall allow tcp 22` | Let others in on a port |
+| `firewall allow udp 5000-5010 from 192.168.1.0/24` | Only on these ports, and only from this network |
+| `firewall allow from 192.168.1.5` | Everything from one computer |
+| `firewall block tcp 25` | Programs here can't go to this port |
+| `firewall block to 203.0.113.0/24` | or to these computers |
+| `firewall remove 1` | Remove a rule. `firewall` shows the numbers. |
+| `firewall ping off` | Don't answer pings |
+
+- Without `tcp` or `udp`, a rule is for both. There can be 32 rules.
+- "Lately" counts packets, and others usually try a few times. Only what a program was waiting
+  for is in that list.
+- An answer to a single packet (UDP) can come back for 3 minutes.
+- New rules don't change connections that are open already.
+- It is for the whole computer, so it can't tell programs apart. Linux programs follow it too,
+  but `iptables` and `nft` don't work.
+
+It is saved in `/boot/firewall.txt`, next to `network.txt`:
+
+```
+firewall on
+ping on
+allow tcp 22
+```
+
+A line that isn't a rule is ignored. In a portable Folf-OS, the rules are forgotten at shutdown.
 
 ## How it fits together
 
@@ -105,6 +145,10 @@ it, and between two Folf-OS machines. It hasn't been tried at a real internet pr
 | `kernel/network_cards.c` | The list of cards, and which one to use |
 | `kernel/network_setup.c` | `/boot/network.txt` |
 | `kernel/network_call.c` | What the Settings program uses |
+| `kernel/firewall.c` | What may come in and go out |
+| `kernel/firewall_text.c` | Reads and writes rules |
+| `kernel/firewall_file.c` | `/boot/firewall.txt` |
+| `kernel/firewall_call.c` | The `firewall` command, and what the Settings program uses |
 | `kernel/net.c` | ARP, IPv4 and ping, and choosing between IPv4 and IPv6 |
 | `kernel/ip6.c` | IPv6: its own addresses, neighbours and routers |
 | `kernel/net_address.c` | Reads and writes addresses of both kinds |

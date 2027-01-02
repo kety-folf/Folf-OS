@@ -6,6 +6,7 @@
 #include "computer_call.h"
 #include "cpu_state.h"
 #include "desktop.h"
+#include "firewall_call.h"
 #include "disk_call.h"
 #include "folder_call.h"
 #include "game.h"
@@ -114,6 +115,8 @@ enum SystemCall {
     CALL_PIXELS_SHOW = 80,
     CALL_PIXELS_EVENT = 81,
     CALL_WRITE_NOW = 82,
+    CALL_FIREWALL = 83,
+    CALL_FIREWALL_CHANGE = 84,
 };
 
 // Let others run after this much work
@@ -450,6 +453,10 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return call_write_now(a, b, c);
         case CALL_WHO_EXACTLY:
             return socket_call_who_exactly(a, b);
+        case CALL_FIREWALL:
+            return firewall_call_get(a, b);
+        case CALL_FIREWALL_CHANGE:
+            return firewall_call_change(a, b);
         case CALL_DATE:
             return call_date(a);
         default:

@@ -1,6 +1,8 @@
 // Tests for the network code, using a pretend network. Runs on the build
 // machine: make test
 #include "bytes.h"
+#include "connections.h"
+#include "firewall.h"
 #include "http.h"
 #include "net.h"
 #include "string.h"
@@ -790,6 +792,47 @@ static void test_answering() {
     CHECK(ping4(SERVER_IP, 2, &time) == NET_OK); // send() checks the card address
 }
 
+static void knock(uint32_t from, uint16_t port) { // ask for a connection
+    uint8_t tcp[20] = { 0 };
+    set16(tcp, 5000); set16(tcp + 2, port); set32(tcp + 4, 77); tcp[12] = 0x50; tcp[13] = 2;
+    set16(tcp + 16, sum(tcp, 20, 6 + 20 + (from >> 16) + (from & 0xFFFF) + (OUR_IP >> 16) + (OUR_IP & 0xFFFF)));
+    arrive_ip(our_mac, from, OUR_IP, 6, tcp, 20);
+    sent = 0; now += 10; net_poll();
+}
+
+static void test_firewall() {
+    struct Firewall firewall = { .is_on = true, .num_rules = 2 };
+    struct FirewallBlocked blocked[FIREWALL_MOST_BLOCKED];
+    uint8_t icmp[11] = { 8, 0, 0, 0, 0x12, 0x34, 0, 1, 'h', 'i', '!' };
+    uint32_t time, address;
+    CHECK(firewall_read_rule("allow tcp 22 from 93.184.216.0/24", &firewall.rules[0]) && firewall_read_rule("block tcp 81", &firewall.rules[1]));
+    firewall_use(&firewall);
+
+    // what we start ourselves works: an address, names, pings and downloads
+    web_reset(5000); CHECK(net_connect() == NET_OK && net_settings.address == OUR_IP);
+    CHECK(find4("example.com", &address) == NET_OK && address == SERVER_IP && ping4(SERVER_IP, 1, &time) == NET_OK);
+    CHECK(get("example.com") == NULL && is_right() && firewall_get_blocked(blocked) == 0);
+    CHECK(says(get("example.com:81"), "firewall") && firewall_get_blocked(blocked) == 1 && blocked[0].is_outgoing && blocked[0].port == 81);
+
+    // others get no answer at all, not even a refusal
+    struct Connection* listener = connection_listen(net_v4(0), NET_BOTH, 80, 2);
+    struct Connection* other = connection_listen(net_v4(0), NET_BOTH, 22, 2);
+    CHECK(listener && other);
+    web.is_on = false;
+    knock(SERVER_IP, 80); CHECK(sent == 0 && firewall_get_blocked(blocked) == 2 && blocked[0].port == 80 && !blocked[0].is_outgoing);
+    knock(SERVER_IP, 79); CHECK(sent == 0 && firewall_get_blocked(blocked) == 2);
+    knock(OUR_IP, 80); knock(IP(127, 0, 0, 1), 80); CHECK(sent == 0 && connection_accept(listener) == NULL); // nobody can pretend to be us
+    knock(SERVER_IP, 22); CHECK(sent == 1 && last_sent[34 + 13] == 18);
+    knock(ROUTER_IP, 22); CHECK(sent == 0);
+    set16(icmp + 2, sum(icmp, 11, 0)); arrive_ip(our_mac, SERVER_IP, OUR_IP, 1, icmp, 11); now += 10; net_poll(); CHECK(sent == 0);
+    firewall.answers_ping = true; firewall_use(&firewall);
+    arrive_ip(our_mac, SERVER_IP, OUR_IP, 1, icmp, 11); now += 10; net_poll(); CHECK(sent == 1);
+    firewall.is_on = false; firewall_use(&firewall);
+    knock(SERVER_IP, 80); CHECK(sent == 1 && last_sent[34 + 13] == 18);
+    knock(SERVER_IP, 79); CHECK(sent == 1 && last_sent[34 + 13] == 20);
+    connection_close(listener); connection_close(other);
+}
+
 // Damaged packets may cause errors, but must never crash or hang.
 // Each round stands alone, so 4 processes can share them.
 static void test_damage(int part) {
@@ -884,6 +927,7 @@ int main() {
     test_download();
     test_chunks();
     test_long_ones();
+    test_firewall();
     printf("network: all tests passed\n");
     return 0;
 }

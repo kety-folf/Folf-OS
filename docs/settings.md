@@ -30,6 +30,7 @@ keys and Enter:
 | Page | | Who |
 |---|---|---|
 | **Network** | Automatic or manual address, IPv6, DNS, and the name of the computer. See [networking](networking.md). | Admins |
+| **Firewall** | What may come in, and where programs can go. See [networking](networking.md#firewall). | Admins |
 | **Background** | A color or a picture | Everyone, for themselves |
 | **Screen size** | | Admins |
 | **Mouse** | Speed, direction of the wheel, and left-handed | Everyone, for themselves |

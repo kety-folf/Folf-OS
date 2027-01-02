@@ -1,6 +1,6 @@
 // Tests for the messages of Fluffchat. Runs on the build machine: make test
-#include "../programs/packages/fluffchat/message.h"
-#include "../programs/packages/fluffchat/blowfish.h"
+#include "../programs/packages/fluff/message.h"
+#include "../programs/packages/fluff/blowfish.h"
 #include "fluffchat_messages.h"
 
 #include <stdio.h>

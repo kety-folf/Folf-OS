@@ -2,7 +2,7 @@
 #include "connect.h"
 #include "date.h"
 #include "dialog.h"
-#include "fluffchat/message.h"
+#include "fluff/message.h"
 #include "settings_file.h"
 #include "words.h"
 

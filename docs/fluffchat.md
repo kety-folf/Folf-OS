@@ -4,8 +4,8 @@ Chat with everyone on a [Fluffchat server](https://github.com/kety-folf/fluffcha
 those who use the [Python version](https://github.com/kety-folf/fluffchat-client) with a window. It is
 a [package](packages.md). `chat` is another program: it connects two computers without a server.
 
-Type `fluffchat`, and it asks for the server, your name and the key of that server. It remembers them
-in `fluffchat.txt` in your folder, with a key for each server. `fluffchat 192.168.1.2 kety` goes to that
+Type `pkg install fluff` once, and then `fluff`. It asks for the server, your name and the key of that server. It remembers them
+in `fluffchat.txt` in your folder, with a key for each server. `fluff 192.168.1.2 kety` goes to that
 server instead, with the key you used there before. **Change** goes to another server or changes the key.
 
 Enter sends a message. Page Up, Page Down, the arrow keys and the wheel show older ones, and Ctrl+V
@@ -29,9 +29,9 @@ Python version, change `thisIsATest` in `fluffchat-client.py`.
 
 | File | Job |
 |---|---|
-| `programs/packages/fluffchat.c` | The window, keys and connection |
-| `programs/packages/fluffchat/message.c` | Makes and reads messages, in the form of the Python version |
-| `programs/packages/fluffchat/blowfish.c` | The Blowfish cipher |
+| `programs/packages/fluff.c` | The window, keys and connection |
+| `programs/packages/fluff/message.c` | Makes and reads messages, in the form of the Python version |
+| `programs/packages/fluff/blowfish.c` | The Blowfish cipher |
 | `programs/lib/date.h` | The date and time, also for other programs (system call 71) |
 
 `tests/fluffchat_message_test.c` compares messages with some from the Python version, and
