@@ -14,6 +14,8 @@
 #define PAGE_LEAVING (1ull << 10) // ignored too: taken away, but not freed yet
 #define PAGE_SHARED (1ull << 11) // ignored: other programs may have it too
 #define PAGE_PROTECTED (1ull << 52) // ignored: shared, and must never become writable
+#define PAGE_COPY (1ull << 53) // ignored: the program can write to it, but must get its own page first
+#define PAGE_LOADED (1ull << 54) // ignored: shared, but changes are only for this program
 #define PAGE_NO_RUN (1ull << 63)
 #define ADDRESS_MASK 0x000FFFFFFFFFF000ull
 
@@ -188,11 +190,15 @@ void user_memory_create() {
 static void free_table(uint64_t entry, int level) {
     uint64_t* table = (uint64_t*) (entry & ADDRESS_MASK);
 
-    if (level == 0 && (entry & PAGE_SHARED)) {
-        shared_memory_remove_user((uint64_t) table);
+    if (level == 0) {
+        if (entry & PAGE_SHARED) {
+            shared_memory_remove_user((uint64_t) table);
+        } else {
+            pages_release(table);
+        }
         return;
     }
-    for (int i = 0; level > 0 && i < TABLE_SIZE; i++) {
+    for (int i = 0; i < TABLE_SIZE; i++) {
         if (table[i] & PAGE_PRESENT) {
             free_table(table[i], level - 1);
         }
@@ -212,30 +218,44 @@ void user_memory_destroy() {
     shared_memory_clean();
 }
 
-// Copy a table and everything in it. Returns 0 if there isn't enough memory.
-static uint64_t copy_table(uint64_t entry, int level) {
-    if (level == 0 && (entry & PAGE_SHARED)) {
-        shared_memory_add_user(entry & ADDRESS_MASK);
-        return entry;
+// Let a copy of the program have this page too. Returns the entry for it, or 0 if there isn't
+// enough memory.
+static uint64_t copy_page(uint64_t* entry) {
+    void* page = (void*) (*entry & ADDRESS_MASK);
+
+    if (*entry & PAGE_SHARED) {
+        shared_memory_add_user((uint64_t) page);
+        return *entry;
+    }
+    if (pages_share(page)) {
+        if (*entry & PAGE_WRITABLE) {
+            *entry = (*entry & ~PAGE_WRITABLE) | PAGE_COPY;
+        }
+        return *entry;
     }
 
-    const uint64_t* from = (const uint64_t*) (entry & ADDRESS_MASK);
-    uint64_t* to = tasks_current()->is_stop_wanted ? NULL : level == 0 ? pages_alloc_for_program(PROGRAM_KEEP_FREE_PAGES)
-        : pages_available_for_kernel() > PROGRAM_KEEP_FREE_PAGES ? pages_alloc(1) : NULL;
+    void* new = pages_alloc_for_program(PROGRAM_KEEP_FREE_PAGES);
+    if (new == NULL) {
+        return 0;
+    }
+    memcpy(reach((uint64_t) new), reach((uint64_t) page), PAGE_SIZE);
+    return (uint64_t) new | (*entry & ~ADDRESS_MASK);
+}
+
+// Copy a table and everything in it. Returns 0 if there isn't enough memory.
+static uint64_t copy_table(uint64_t entry, int level) {
+    uint64_t* from = (uint64_t*) (entry & ADDRESS_MASK);
+    uint64_t* to = !tasks_current()->is_stop_wanted && pages_available_for_kernel() > PROGRAM_KEEP_FREE_PAGES ? pages_alloc(1) : NULL;
 
     if (to == NULL) {
         return 0;
     }
     uint64_t result = (uint64_t) to | (entry & ~ADDRESS_MASK);
-    if (level == 0) {
-        memcpy(reach((uint64_t) to), reach((uint64_t) from), PAGE_SIZE);
-        return result;
-    }
 
     memset(to, 0, PAGE_SIZE);
     for (int i = 0; i < TABLE_SIZE; i++) {
         if (from[i] & PAGE_PRESENT) {
-            to[i] = copy_table(from[i], level - 1);
+            to[i] = level == 1 ? copy_page(&from[i]) : copy_table(from[i], level - 1);
             if (to[i] == 0) {
                 free_table(result, level);
                 return 0;
@@ -245,7 +265,9 @@ static uint64_t copy_table(uint64_t entry, int level) {
         }
     }
     if (level == 1) {
-        tasks_yield(); // 2 MB at a time
+        // 2 MB at a time. Other threads must know first that they can't write there any more.
+        user_memory_changed();
+        tasks_yield();
     }
     return result;
 }
@@ -254,6 +276,7 @@ uint64_t user_memory_copy() {
     uint64_t entry = processors_page_table()[USER_SLOT];
 
     uint64_t copy = entry & PAGE_PRESENT ? copy_table(entry, 3) : 0;
+    user_memory_changed(); // also if it stopped halfway
 
     if (copy != 0 && get_low_table(copy) != NULL) {
         ((uint64_t*) (copy & ADDRESS_MASK))[LOW_TABLE] = 0; // that is the one of the original
@@ -281,6 +304,10 @@ uint64_t user_memory_count(uint64_t memory) {
     return memory & PAGE_PRESENT ? count_pages(memory, 3) : 0;
 }
 
+static bool can_be_written(uint64_t entry) {
+    return entry & (PAGE_WRITABLE | PAGE_COPY);
+}
+
 // The entry of a page in any memory. If there is none, next is where to go on.
 static uint64_t look_at(uint64_t memory, uint64_t address, uint64_t* next) {
     uint64_t place = address < USER_START ? address + LOW_PLACE : address;
@@ -299,7 +326,7 @@ static uint64_t look_at(uint64_t memory, uint64_t address, uint64_t* next) {
 }
 
 bool user_memory_next_part(uint64_t memory, struct MemoryPart* part) {
-    const uint64_t rights = PAGE_USER | PAGE_WRITABLE | PAGE_NO_RUN;
+    const uint64_t rights = PAGE_USER | PAGE_NO_RUN;
     uint64_t address = part->end != 0 ? part->end : USER_LOW_START;
     uint64_t entry = 0;
     uint64_t next;
@@ -316,11 +343,11 @@ bool user_memory_next_part(uint64_t memory, struct MemoryPart* part) {
 
     uint64_t last = address < USER_START ? low_end : USER_STACK_END;
     bool is_usable = entry & PAGE_USER;
-    *part = (struct MemoryPart) { address, next, is_usable, is_usable && (entry & PAGE_WRITABLE), is_usable && !(entry & PAGE_NO_RUN) };
+    *part = (struct MemoryPart) { address, next, is_usable, is_usable && can_be_written(entry), is_usable && !(entry & PAGE_NO_RUN) };
     while (part->end < last) {
         uint64_t other = look_at(memory, part->end, &next);
 
-        if (other == 0 || ((other ^ entry) & rights) != 0) {
+        if (other == 0 || ((other ^ entry) & rights) != 0 || can_be_written(other) != can_be_written(entry)) {
             break;
         }
         part->end = next;
@@ -409,6 +436,43 @@ bool user_memory_add_low() {
     return find_page(USER_START, true) != NULL && make_low_tables(user_memory_current()) && (use_memory(user_memory_current()), true);
 }
 
+// Do others have this page too, who must not see changes?
+static bool has_others(uint64_t entry) {
+    return entry & PAGE_SHARED ? entry & PAGE_LOADED : pages_is_shared((const void*) (entry & ADDRESS_MASK));
+}
+
+// Before this page changes, make sure that no other program has it. False if there is no memory
+// left.
+static bool take_page(uint64_t* entry) {
+    void* page = (void*) (*entry & ADDRESS_MASK);
+    bool is_loaded = *entry & PAGE_LOADED;
+    bool is_shared = has_others(*entry);
+
+    if (is_shared) {
+        void* new = pages_alloc_for_program(PROGRAM_KEEP_FREE_PAGES);
+
+        if (new == NULL) {
+            return false;
+        }
+        memcpy(reach((uint64_t) new), reach((uint64_t) page), PAGE_SIZE);
+        *entry = (uint64_t) new | (*entry & ~(ADDRESS_MASK | PAGE_SHARED | PAGE_LOADED));
+    }
+    if (*entry & PAGE_COPY) {
+        *entry = (*entry & ~PAGE_COPY) | PAGE_WRITABLE;
+    }
+    if (is_shared) {
+        user_memory_changed(); // another thread could still read the old one
+        if (is_loaded) {
+            shared_memory_remove_user((uint64_t) page);
+        } else {
+            pages_release(page);
+        }
+    } else {
+        forget_pages();
+    }
+    return true;
+}
+
 uint8_t* user_memory_add_page(uint64_t address, bool can_write, bool can_run) {
     uint64_t* entry = is_user_address(address) ? find_page(address, true) : NULL;
 
@@ -424,6 +488,8 @@ uint8_t* user_memory_add_page(uint64_t address, bool can_write, bool can_run) {
         }
         memset(reach((uint64_t) page), 0, PAGE_SIZE);
         *entry = (uint64_t) page | PAGE_PRESENT | PAGE_USER | (has_no_run ? PAGE_NO_RUN : 0);
+    } else if (!take_page(entry)) {
+        return NULL;
     }
 
     if (can_write) {
@@ -447,6 +513,10 @@ bool user_memory_keep_promise(uint64_t address, uint64_t error_code) {
     uint64_t rights = is_user_address(address) ? get_entry(address) : 0;
     uint64_t first = address / PAGE_SIZE * PAGE_SIZE;
     uint64_t block = address / (PAGES_AT_ONCE * PAGE_SIZE) * (PAGES_AT_ONCE * PAGE_SIZE);
+
+    if ((rights & PAGE_PRESENT) && (rights & PAGE_USER) && (rights & PAGE_COPY) && (error_code & 2)) {
+        return take_page(find_page(address, false));
+    }
 
     if ((rights & PAGE_PRESENT) || (rights & PROMISED) != PROMISED || (error_code & 9)
         || ((error_code & 2) && !(rights & PAGE_WRITABLE)) || ((error_code & 16) && (rights & PAGE_NO_RUN)) || !add_promised(first)) {
@@ -509,35 +579,46 @@ bool user_memory_set_page(uint64_t address, bool can_read, bool can_write, bool 
         }
     }
 
-    if (can_write && (*entry & PAGE_SHARED)) {
+    if (can_write && (*entry & PAGE_SHARED) && !(*entry & PAGE_LOADED)) {
         if (*entry & PAGE_PROTECTED) {
             return false;
         }
         shared_memory_will_change(*entry & ADDRESS_MASK);
     }
 
+    // the same page as that of another program must not change, even if this one may write now
+    bool must_copy = can_write && has_others(*entry);
+
     // a page that the program can't use keeps what is in it
-    *entry &= ADDRESS_MASK | PAGE_SHARED | PAGE_PROTECTED;
-    *entry |= PAGE_PRESENT | (is_usable ? PAGE_USER : 0) | (can_write ? PAGE_WRITABLE : 0);
+    *entry &= ADDRESS_MASK | PAGE_SHARED | PAGE_PROTECTED | PAGE_LOADED;
+    *entry |= PAGE_PRESENT | (is_usable ? PAGE_USER : 0) | (must_copy ? PAGE_COPY : can_write ? PAGE_WRITABLE : 0);
     *entry |= has_no_run && !can_run ? PAGE_NO_RUN : 0;
     return true;
 }
 
-bool user_memory_set_shared(uint64_t address, uint64_t page, bool can_read, bool can_write, bool can_run, bool is_protected) {
+static bool set_shared(uint64_t address, uint64_t page, bool can_read, bool can_write, bool can_run, uint64_t kind) {
     uint64_t* entry = is_user_address(address) ? find_page(address, true) : NULL;
 
     if (entry == NULL || *entry != 0) {
         return false;
     }
-    *entry = page | PAGE_PRESENT | PAGE_SHARED | (is_protected ? PAGE_PROTECTED : 0);
+    *entry = page | PAGE_PRESENT | PAGE_SHARED | kind;
     shared_memory_add_user(page);
     return user_memory_set_page(address, can_read, can_write, can_run);
+}
+
+bool user_memory_set_shared(uint64_t address, uint64_t page, bool can_read, bool can_write, bool can_run, bool is_protected) {
+    return set_shared(address, page, can_read, can_write, can_run, is_protected ? PAGE_PROTECTED : 0);
+}
+
+bool user_memory_set_loaded(uint64_t address, uint64_t page, bool can_read, bool can_write, bool can_run) {
+    return set_shared(address, page, can_read, can_write, can_run, PAGE_LOADED);
 }
 
 static uint64_t find_shared_entry(uint64_t address) {
     uint64_t* entry = is_user_address(address) ? find_page(address, false) : NULL;
 
-    return entry != NULL && (*entry & PAGE_PRESENT) && (*entry & PAGE_SHARED) ? *entry : 0;
+    return entry != NULL && (*entry & PAGE_PRESENT) && (*entry & PAGE_SHARED) && !(*entry & PAGE_LOADED) ? *entry : 0;
 }
 
 uint64_t user_memory_find_shared(uint64_t address) {
@@ -599,7 +680,7 @@ static bool remove_pages(uint64_t start, uint64_t end, bool is_freeing) {
             if (*entry & PAGE_SHARED) {
                 shared_memory_remove_user(*entry & ADDRESS_MASK);
             } else {
-                pages_free((void*) (*entry & ADDRESS_MASK), 1);
+                pages_release((void*) (*entry & ADDRESS_MASK));
             }
             *entry = 0;
         } else if (!is_freeing) {
@@ -627,14 +708,14 @@ uint64_t user_memory_empty(uint64_t start, uint64_t end) {
 
         if ((*entry & PAGE_PRESENT) && (*entry & PAGE_USER) && !(*entry & PAGE_SHARED)) {
             freed[count++] = *entry & ADDRESS_MASK;
-            *entry = (*entry & (PAGE_USER | PAGE_WRITABLE | PAGE_NO_RUN)) | PAGE_KEPT_FREE;
+            *entry = (*entry & (PAGE_USER | PAGE_NO_RUN)) | (can_be_written(*entry) ? PAGE_WRITABLE : 0) | PAGE_KEPT_FREE;
         }
     }
     if (count > 0) {
         user_memory_changed();
     }
     while (count > 0) {
-        pages_free((void*) freed[--count], 1);
+        pages_release((void*) freed[--count]);
     }
     return start;
 }
@@ -661,6 +742,9 @@ bool user_memory_check(uint64_t address, uint64_t size, bool can_write) {
 
         if ((entry == NULL || !(*entry & PAGE_PRESENT)) && user_memory_keep_promise(page * PAGE_SIZE, can_write ? 2 : 0)) {
             entry = find_page(page * PAGE_SIZE, false);
+        }
+        if (can_write && entry != NULL && (*entry & PAGE_PRESENT) && (*entry & PAGE_USER) && (*entry & PAGE_COPY) && !take_page(entry)) {
+            return false;
         }
         if (entry == NULL || !(*entry & PAGE_PRESENT) || !(*entry & PAGE_USER) || (can_write && !(*entry & PAGE_WRITABLE))) {
             return false;

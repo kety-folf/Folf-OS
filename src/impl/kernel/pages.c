@@ -19,6 +19,11 @@ static uint64_t total = 0;
 static uint64_t available = 0;
 static uint64_t search_start = FIRST_PAGE;
 
+// How many more programs have each page. Only made when it is needed.
+#define MOST_SHARED 255
+static uint8_t* num_shared = NULL;
+static uint64_t shared_end = 0; // pages after this can't be shared
+
 // The part for programs
 static uint64_t kept_start = 0;
 static uint64_t kept_end = 0;
@@ -49,6 +54,8 @@ void pages_init() {
     search_start = FIRST_PAGE;
     kept_start = kept_end = kept_search_start = 0;
     kept_available = 0;
+    num_shared = NULL;
+    shared_end = 0;
 }
 
 static bool is_kept(uint64_t page) {
@@ -214,6 +221,46 @@ void pages_free(void* start, uint64_t count) {
         kept_search_start = first < kept_search_start ? first : kept_search_start;
     } else if (first < search_start) {
         search_start = first;
+    }
+}
+
+static bool make_shared_list() {
+    uint64_t end = num_pages;
+
+    while (end > 0 && !get_bit(is_ram, end - 1)) {
+        end--;
+    }
+    uint64_t count = (end + PAGE_SIZE - 1) / PAGE_SIZE;
+    num_shared = pages_alloc(count);
+    if (num_shared == NULL) {
+        return false;
+    }
+    memset(num_shared, 0, count * PAGE_SIZE);
+    shared_end = end;
+    return true;
+}
+
+bool pages_share(void* start) {
+    uint64_t page = (uint64_t) start / PAGE_SIZE;
+
+    if ((num_shared == NULL && !make_shared_list()) || page >= shared_end || num_shared[page] == MOST_SHARED) {
+        return false;
+    }
+    num_shared[page]++;
+    return true;
+}
+
+bool pages_is_shared(const void* start) {
+    uint64_t page = (uint64_t) start / PAGE_SIZE;
+
+    return page < shared_end && num_shared[page] > 0;
+}
+
+void pages_release(void* start) {
+    if (pages_is_shared(start)) {
+        num_shared[(uint64_t) start / PAGE_SIZE]--;
+    } else {
+        pages_free(start, 1);
     }
 }
 

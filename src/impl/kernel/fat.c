@@ -993,6 +993,7 @@ static enum FatResult grow_folder(struct FatVolume* volume, struct NewName* name
 }
 
 static void (*listener)(const struct FatVolume* volume, const struct FatNews* news) = NULL;
+static void (*place_listener)(const struct FatVolume* volume, const struct FatEntry* entry) = NULL;
 
 void fat_use_listener(void (*function)(const struct FatVolume* volume, const struct FatNews* news)) {
     listener = function;
@@ -1002,12 +1003,28 @@ bool fat_has_listener() {
     return listener != NULL;
 }
 
+void fat_use_place_listener(void (*function)(const struct FatVolume* volume, const struct FatEntry* entry)) {
+    place_listener = function;
+}
+
+static void tell(const struct FatVolume* volume, const struct FatNews* news) {
+    bool is_new_place = news->change & (FAT_WAS_WRITTEN | FAT_WAS_MOVED | FAT_WAS_ADDED | FAT_WAS_REMOVED);
+    const struct FatEntry* places[] = { news->entry, news->moved_to, news->replaced };
+
+    for (int i = 0; i < 3 && is_new_place && place_listener != NULL; i++) {
+        if (places[i] != NULL) {
+            place_listener(volume, places[i]);
+        }
+    }
+    if (listener != NULL) {
+        listener(volume, news);
+    }
+}
+
 void fat_tell(const struct FatVolume* volume, const struct FatEntry* entry, enum FatChange change) {
     struct FatNews news = { .change = change, .entry = entry };
 
-    if (listener != NULL) {
-        listener(volume, &news);
-    }
+    tell(volume, &news);
 }
 
 static uint32_t (*get_date)() = NULL;
@@ -2017,8 +2034,8 @@ static enum FatResult rename_in_other(struct FatVolume* volume, struct FatEntry*
     if (result == FAT_OK) {
         result = find_in_other(volume, name.folder, name.long_name, entry);
     }
-    if (result == FAT_OK && listener != NULL) {
-        listener(volume, &news);
+    if (result == FAT_OK) {
+        tell(volume, &news);
     }
     return result;
 }
@@ -2061,8 +2078,8 @@ enum FatResult fat_rename(struct FatVolume* volume, struct FatEntry* entry, cons
 
         result = remove_name(volume, entry);
         *entry = renamed;
-        if (result == FAT_OK && listener != NULL) {
-            listener(volume, &news);
+        if (result == FAT_OK) {
+            tell(volume, &news);
         }
     }
 

@@ -82,6 +82,27 @@ static void test_pages() {
 }
 
 // A part that only programs get
+// Pages that several programs have
+static void test_shared_pages() {
+    pages_init();
+    pages_add(START, START + SIZE);
+    void* page = pages_alloc(1);
+    uint64_t free = pages_available();
+    CHECK(!pages_is_shared(page) && pages_share(page) && pages_is_shared(page));
+    uint64_t list = free - pages_available();
+    CHECK(list > 0 && list < 80);
+    for (int i = 1; i < 255; i++) CHECK(pages_share(page));
+    CHECK(!pages_share(page)); // then it must be copied
+    for (int i = 0; i < 255; i++) { CHECK(pages_is_shared(page)); pages_release(page); CHECK(pages_available() == free - list); }
+    CHECK(!pages_is_shared(page));
+    pages_release(page);
+    CHECK(pages_available() == free - list + 1);
+    pages_init();
+    pages_add(START, START + SIZE);
+    page = pages_alloc(4096);
+    CHECK(page != NULL && !pages_share(page)); // no room for the list
+}
+
 static void test_kept_pages() {
     pages_init();
     pages_add(START, START + SIZE);
@@ -199,6 +220,7 @@ int main() {
     // pretend RAM at an address the page list covers
     CHECK(mmap((void*) START, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == (void*) START);
     test_pages();
+    test_shared_pages();
     test_kept_pages();
     test_basics();
     test_mistakes();

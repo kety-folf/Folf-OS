@@ -146,6 +146,10 @@ struct FatNews {
 void fat_use_listener(void (*function)(const struct FatVolume* volume, const struct FatNews* news));
 bool fat_has_listener();
 
+// The same, but only for what remembers files by their place: what it knew about this one may be
+// wrong now, as it was removed, renamed or replaced, or because it is new.
+void fat_use_place_listener(void (*function)(const struct FatVolume* volume, const struct FatEntry* entry));
+
 // fat.c tells about names and labels. Whoever opens, reads or writes files tells about that.
 void fat_tell(const struct FatVolume* volume, const struct FatEntry* entry, enum FatChange change);
 

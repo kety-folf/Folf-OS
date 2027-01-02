@@ -232,7 +232,8 @@ static bool is_lost_memory(const struct CpuState* state, uint64_t address) {
     if (state->exception != EXCEPTION_PAGE_FAULT || is_from_program(state->cs)) {
         return false;
     }
-    if (tasks_current() != NULL && user_memory_keep_promise(address, state->error_code & 2)) {
+    // the last one is when another thread has just changed it
+    if (tasks_current() != NULL && (user_memory_keep_promise(address, state->error_code & 2) || user_memory_is_fine(address, state->error_code))) {
         return true;
     }
     if (!user_memory_replace_lost(address)) {

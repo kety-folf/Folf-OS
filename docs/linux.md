@@ -156,7 +156,7 @@ rustc -O --target x86_64-unknown-linux-musl hello.rs
 | Network | Connections, servers and packets (TCP and UDP, IPv4 and IPv6), and connections inside the computer, with bytes or whole messages (`SOCK_SEQPACKET`), which can also pass on open files |
 | Calculating | SSE, and AVX and AVX2 if the processor has them. Not AVX-512. |
 | Files | Everything usual, also changing a part, adding to the end, renaming and folders |
-| Memory | `malloc`, `mmap`, `mprotect` and `madvise`. Large parts only use memory where the program touches them. Also memory or files that several programs share (`mmap`, `shm_open`, `memfd_create`, `shmget`) |
+| Memory | `malloc`, `mmap`, `mprotect` and `madvise`. Large parts only use memory where the program touches them. Programs that load the same library share it, and after `fork` both have the same memory until one changes it. Also memory or files that several programs share (`mmap`, `shm_open`, `memfd_create`, `shmget`) |
 | Libraries | Shared libraries, also when a program loads one later with `dlopen` |
 | Threads | Everything that `pthread` and Rust usually need |
 | Programs | Starting others (`fork`, `exec`, `wait`), pipes, groups of programs, pausing them, and sessions without a window |
@@ -198,8 +198,7 @@ Other differences:
   The whole path of the current folder is checked each time, and not only what comes after it.
 - `/proc` only has the files in the list below. Folf-OS doesn't count some things, and they
   are 0 there.
-- `fork` copies all memory of the program, so it is slow for a program that uses a
-  lot. A program can only start others while more than 8 places are free, and a thread needs a place too (see
+- A program can only start others while more than 8 places are free, and a thread needs a place too (see
   [multitasking.md](multitasking.md)).
 - A program can have 128 files open, and the stack is 1 MB.
 - A list of `epoll` can be in another one, but not deeper.

@@ -17,6 +17,15 @@ struct SharedMemory;
 // if there is no memory left.
 struct SharedMemory* shared_memory_new();
 struct SharedMemory* shared_memory_of_file(struct SharedFile* file);
+
+// For programs and libraries: what is in a file now. Programs that load the same file get the
+// same memory, until the file changes: then the next one gets a new one. Here the file isn't
+// kept open, so it can be replaced while a program uses it. NULL if that isn't possible now.
+struct SharedMemory* shared_memory_of_loaded(struct SharedFile* file);
+
+// Read a part of the file, if it isn't there yet. Others can run meanwhile.
+bool shared_memory_load(struct SharedMemory* memory, struct SharedFile* file, uint64_t first, uint64_t count);
+
 void shared_memory_keep(struct SharedMemory* memory);
 void shared_memory_release(struct SharedMemory* memory);
 

@@ -17,6 +17,21 @@ shows how much is in use.
 | `kernel/memory.c` | Hands out pieces of any size |
 | `X86_64/paging.c` | Protects memory that must not be used |
 
+## When programs share memory
+
+Two programs can have the same page in two cases, and neither of them notices:
+
+- **After `fork`**, the copy of a program has all pages of the first one.
+- **Programs that load the same file**, which is usually a library, get the same pages of it. The
+  file isn't kept open. When something changes or replaces it, programs that run keep what they
+  have, and the next one gets the new file.
+
+The processor isn't allowed to write to such a page. When a program tries, the kernel gives it its
+own copy, and the program goes on. `pages.c` counts how many programs have a page after `fork`, and
+`shared_memory.c` does that for files.
+
+There is no swap file. When the memory is full, a program that wants more gets an error.
+
 ## When something goes wrong
 
 A mistake in the kernel shows a red screen with the problem, the function it
