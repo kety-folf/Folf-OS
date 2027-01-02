@@ -11,6 +11,7 @@
 #define KEY_FORMAT 1001
 #define KEY_REMOVE 1002
 #define KEY_ERASE 1003
+#define KEY_CHECK 1004
 #define KEY_FIRST_DISK 1010
 #define KEY_FIRST_ROW 1100
 
@@ -21,6 +22,7 @@
 #define TEXT_SIZE 120
 #define SECTORS_PER_MB 2048
 #define LEAST_MB 4 // for one drive
+#define WIDE_COLUMNS 46 // for all buttons with their whole names
 #define MOST_OLD_MB (2048 * 1024) // MBR, and also FAT32
 
 #define FREE_UNKNOWN -1
@@ -152,6 +154,13 @@ static bool can_format() {
     return part != NULL && !part->is_free && !part->is_system && !disk_now()->is_damaged && part->num_sectors >= LEAST_MB * SECTORS_PER_MB;
 }
 
+// Only FAT and exFAT. The others are only read anyway.
+static bool can_check() {
+    const struct DiskPart* part = part_now();
+
+    return part != NULL && part->drive[0] != '\0' && (memcmp(part->files, "FAT", 3) == 0 || strcmp(part->files, "exFAT") == 0);
+}
+
 static bool can_remove() {
     const struct DiskPart* part = part_now();
 
@@ -269,8 +278,8 @@ static void draw_row(const struct DiskDetails* disk, int number, int y) {
         add_size(text, sizeof(text), free_bytes[number]);
     }
     draw_in_column(3, y, text, color);
-    if (part->is_system) {
-        paint_text(46 * CELL_WIDTH, y, "Folf-OS", color);
+    if (part->is_system || disk->needs_check[number]) {
+        paint_text(46 * CELL_WIDTH, y, !disk->needs_check[number] ? "Folf-OS" : part->is_system ? "Folf-OS, needs a check" : "Needs a check", color);
     }
 }
 
@@ -310,8 +319,9 @@ static void draw() {
 
     int column = paint_button(1, row, "New", KEY_NEW, can_add()) + 1;
     column = paint_button(column, row, "Format", KEY_FORMAT, can_format()) + 1;
+    column = paint_button(column, row, "Check", KEY_CHECK, can_check()) + 1;
     column = paint_button(column, row, "Delete", KEY_REMOVE, can_remove()) + 1;
-    paint_button(column, row, "Erase disk", KEY_ERASE, can_erase());
+    paint_button(column, row, window_columns >= WIDE_COLUMNS ? "Erase disk" : "Erase", KEY_ERASE, can_erase());
     paint_text_in(CELL_WIDTH, (window_rows - 3) * CELL_HEIGHT - 4, paint_width - 2 * CELL_WIDTH, message, PAINT_TEXT);
 }
 
@@ -324,6 +334,7 @@ static void tell(const char* text) {
 
 static const char* explain(int64_t problem) {
     switch (problem) {
+        case -6: return "Folf-OS can only read this kind.";
         case -8: return "There is not enough room.";
         case -10: return "The disk doesn't work, or is write-protected.";
         case -11: return "Only an admin can change disks.";
@@ -462,6 +473,94 @@ static void erase_disk() {
     }
 }
 
+// ---- Checking ----
+
+static void add_count(char* text, size_t size, uint32_t count, const char* one, const char* many) {
+    if (count > 0) {
+        add_number(text, size, count);
+        add_text(text, size, count == 1 ? one : many);
+    }
+}
+
+// Like "2 mistakes. 3 damaged: notes.txt, cat.png, ... 1.2 MB lost."
+static void add_report(char* text, size_t size, const struct DiskReport* report) {
+    uint32_t damaged = report->shortened + report->removed + report->left;
+
+    add_count(text, size, report->mistakes, " mistake. ", " mistakes. ");
+    add_count(text, size, damaged, " damaged", " damaged");
+    for (uint32_t i = 0; i < damaged && i < DISK_REPORT_NAMES && report->names[i][0] != '\0'; i++) {
+        add_text(text, size, i == 0 ? ": " : ", ");
+        add_text(text, size, report->names[i]);
+    }
+    add_text(text, size, damaged > DISK_REPORT_NAMES ? ", ... " : damaged > 0 ? ". " : "");
+    if (report->lost_space > 0) {
+        add_size(text, size, report->lost_space);
+        add_text(text, size, " used by nothing. ");
+    }
+}
+
+static bool is_good(const struct DiskReport* report) {
+    return report->mistakes + report->shortened + report->removed + report->left == 0 && report->lost_space == 0;
+}
+
+static int64_t check(const char* title, const struct DiskChange* change, struct DiskReport* report) {
+    struct Box box = dialog_draw_box(title, 6);
+
+    paint_text((box.column + 2) * CELL_WIDTH, (box.row + 2) * CELL_HEIGHT, "Working. Don't unplug the disk.", PAINT_TEXT);
+    paint_show();
+
+    int64_t result = disk_check(change, report);
+    load();
+    return result;
+}
+
+static void check_partition() {
+    struct DiskPart part = *part_now();
+    struct DiskChange change = { .id = disk_now()->id, .action = DISK_CHECK, .start = part.start, .num_sectors = part.num_sectors };
+    struct DiskReport report;
+    char title[20] = "Check ";
+    char text[400] = "";
+
+    add_text(title, sizeof(title), part.drive);
+    if (part.is_system) {
+        change.action = DISK_CHECK_LATER;
+        if (dialog_confirm(title, "Folf-OS runs from it, so this has to wait until the next start. Mistakes are repaired then.", "Check at start")) {
+            int64_t result = disk_check(&change, &report);
+
+            load();
+            tell(result == 0 ? "It will be checked at the next start." : explain(result));
+        }
+        return;
+    }
+
+    int64_t result = check(title, &change, &report);
+    if (result != 0) {
+        tell(explain(result));
+        return;
+    }
+    if (is_good(&report)) {
+        add_number(text, sizeof(text), report.files);
+        add_text(text, sizeof(text), report.files == 1 ? " file, " : " files, ");
+        add_number(text, sizeof(text), report.folders);
+        add_text(text, sizeof(text), report.folders == 1 ? " folder. No mistakes." : " folders. No mistakes.");
+        dialog_tell(title, text);
+        return;
+    }
+    add_report(text, sizeof(text), &report);
+    if (!dialog_confirm(title, text, "Repair")) {
+        return;
+    }
+
+    change.action = DISK_REPAIR;
+    result = check(title, &change, &report);
+    text[0] = '\0';
+    add_text(text, sizeof(text), result != 0 ? explain(result) : report.left > 0 ? "Repaired, except for what can't be read." : "Repaired.");
+    if (result == 0 && report.is_space_kept) {
+        add_text(text, sizeof(text), " The space that nothing uses may belong to damaged files, so it wasn't freed. Another check does that.");
+    }
+    dialog_tell(title, text);
+}
+
 // ---- Keys and clicks ----
 
 static void choose(int number) {
@@ -502,6 +601,11 @@ static void handle_key(int key) {
         case KEY_FORMAT: case 'f':
             if (can_format()) {
                 format_partition();
+            }
+            return;
+        case KEY_CHECK: case 'c':
+            if (can_check()) {
+                check_partition();
             }
             return;
         case KEY_REMOVE: case KEY_DELETE: case 'd':
@@ -551,7 +655,8 @@ static void print_disks() {
             print_column(part->drive, 6);
             print_column(files_name(part), 16);
             print_column(text, 10);
-            print(part->is_system ? "Folf-OS\n" : "\n");
+            print(part->is_system ? "Folf-OS " : "");
+            print(disks[i].needs_check[j] ? "needs a check\n" : "\n");
         }
     }
     print(num_disks == 0 ? "No disks.\n" : "");

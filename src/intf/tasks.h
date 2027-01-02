@@ -54,6 +54,10 @@ struct Task {
     bool wants_stop_keys; // also C and Z, which then do nothing else
     bool wants_clicks; // of the mouse
     bool wants_right_clicks;
+    bool wants_wheel;
+    bool wants_drops; // of files
+    bool wants_held; // where the mouse goes with its button down
+    bool wants_to_close; // the window itself, because something isn't saved yet
     bool hides_cursor;
     uint32_t screen_size; // of what it showed last, or 0 (see app_screen.c)
     struct Location folder;

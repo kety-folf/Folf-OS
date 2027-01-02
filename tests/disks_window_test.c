@@ -32,6 +32,8 @@ static int num_real;
 static struct DiskChange last_change;
 static int num_changes;
 static int64_t answer_now;
+static struct DiskReport report_now;
+static int num_checks, num_repairs, num_later;
 static jmp_buf over;
 static const int* keys_left; // ends with 0
 static int random_keys;
@@ -61,7 +63,7 @@ static void save(const char* name) { // a simple picture file (PPM)
 }
 
 static int give_key(bool may_wait) {
-    static const int some[] = { KEY_UP, KEY_DOWN, KEY_HOME, KEY_END, '\t', '\n', '\n', KEY_DELETE, 'n', 'f', 'd', 'e', 'E', 'R', 'A', 'S', '4', '\b', KEY_ESCAPE, 'z' };
+    static const int some[] = { KEY_UP, KEY_DOWN, KEY_HOME, KEY_END, '\t', '\n', '\n', KEY_DELETE, 'n', 'f', 'd', 'e', 'c', 'E', 'R', 'A', 'S', '4', '\b', KEY_ESCAPE, 'z' };
     if (random_keys > 0) {
         static const char* word = "";
         if (--random_keys == 0) longjmp(over, 1);
@@ -116,6 +118,20 @@ int64_t system_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
                     CHECK(!real[i].parts[j].is_system && real[i].parts[j].is_free == (last_change.action == DISK_ADD));
             }
             return answer_now;
+        case 63: {
+            const struct DiskChange* change = (void*) a;
+            bool is_known = false;
+            CHECK(c == sizeof(report_now) && change->action >= DISK_CHECK && change->action <= DISK_CHECK_LATER);
+            num_checks += change->action == DISK_CHECK; num_repairs += change->action == DISK_REPAIR; num_later += change->action == DISK_CHECK_LATER;
+            CHECK(num_repairs <= num_checks);
+            for (int i = 0; i < num_real; i++) for (uint32_t j = 0; real[i].id == change->id && j < real[i].num_parts; j++) {
+                const struct DiskPart* part = &real[i].parts[j];
+                if (part->start == change->start && part->num_sectors == change->num_sectors) { is_known = true; CHECK(part->drive[0] != '\0' && part->is_system == (change->action == DISK_CHECK_LATER)); }
+            }
+            CHECK(is_known || random_keys > 0);
+            memcpy((void*) b, &report_now, c);
+            return answer_now;
+        }
     }
     printf("call %d\n", (int) number);
     CHECK(!"a system call");
@@ -158,8 +174,9 @@ static void reset() {
     part(1, 300117, 176000, "hd4", "ext4");
     part(1, 476117, 822, "", "Linux swap");
     real[2] = (struct DiskDetails) { .id = 3, .table = DISK_NO_TABLE, .num_sectors = 5000000 * MB, .name = "Flash" };
-    num_changes = 0;
+    num_changes = num_checks = num_repairs = num_later = 0;
     answer_now = 0;
+    report_now = (struct DiskReport) { .files = 1234, .folders = 1 };
     num_disks = shown = chosen = top = 0;
     memset(disks, 0, sizeof(disks));
     message[0] = '\0';
@@ -220,6 +237,19 @@ int main(int argc, char** argv) {
     reset(); RUN('\t', '\t', 'e'); save("huge");
     reset(); answer_now = -55; RUN('\t', 'f', '\n', ERASE_WORD, '\n'); save("refused"); CHECK(strcmp(message, "Files on it are open. Close them first.") == 0);
     reset(); num_real = 0; RUN('n', 'f', 'd', 'e', '\t', KEY_DOWN, KEY_END); CHECK(num_changes == 0); save("none");
+
+    // checking
+    reset(); real[0].needs_check[1] = 1; RUN(KEY_DOWN); save("needs_check");
+    reset(); RUN(KEY_DOWN, 'c'); save("good"); CHECK(num_checks == 1 && num_repairs == 0);
+    reset(); report_now = (struct DiskReport) { .mistakes = 1, .shortened = 2, .lost_space = 1300000, .names = { "holiday in the mountains.jpg", "notes.txt" } };
+    RUN(KEY_DOWN, 'c'); save("found"); CHECK(num_checks == 1 && num_repairs == 0);
+    num_checks = 0; RUN('c', KEY_ESCAPE); CHECK(num_checks == 1 && num_repairs == 0);
+    num_checks = 0; report_now.is_space_kept = 1; RUN('c', '\n'); save("repaired"); CHECK(num_checks == 1 && num_repairs == 1);
+    reset(); answer_now = -55; RUN(KEY_DOWN, 'c'); CHECK(num_checks == 1 && num_repairs == 0 && strcmp(message, "Files on it are open. Close them first.") == 0);
+    reset(); RUN('c'); save("later"); CHECK(num_checks + num_later == 0);
+    reset(); RUN('c', '\n'); CHECK(num_later == 1 && strcmp(message, "It will be checked at the next start.") == 0);
+    reset(); RUN(KEY_END, 'c', '\t', KEY_DOWN, 'c', KEY_DOWN, 'c', KEY_DOWN, 'c', KEY_DOWN, 'c'); CHECK(num_checks + num_later == 0); // free, or not FAT
+    reset(); columns_now = 40; RUN(KEY_DOWN); save("narrow");
 
     // the chosen disk stays the same when another one is pulled out
     reset(); RUN('\t', KEY_DOWN);

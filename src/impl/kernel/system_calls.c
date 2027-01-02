@@ -1,6 +1,7 @@
 #include "account_call.h"
 #include "app_screen.h"
 #include "background.h"
+#include "clipboard.h"
 #include "computer_call.h"
 #include "cpu_state.h"
 #include "desktop.h"
@@ -87,6 +88,9 @@ enum SystemCall {
     CALL_DISK = 60,
     CALL_DISK_CHANGE = 61,
     CALL_FILE_SIZE = 62,
+    CALL_DISK_CHECK = 63,
+    CALL_CLIPBOARD_PUT = 64,
+    CALL_CLIPBOARD_GET = 65,
 };
 
 // Let others run after this much work
@@ -317,6 +321,12 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return disk_call_change(a, b);
         case CALL_FILE_SIZE:
             return folder_call_size(a);
+        case CALL_DISK_CHECK:
+            return disk_call_check(a, b, c);
+        case CALL_CLIPBOARD_PUT:
+            return clipboard_call_put(a, b, c);
+        case CALL_CLIPBOARD_GET:
+            return clipboard_call_get(a, b, c);
         default:
             return PROBLEM_BAD_CALL;
     }

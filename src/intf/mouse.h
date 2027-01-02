@@ -24,6 +24,7 @@ void mouse_handle_byte(uint8_t byte);
 #define MOUSE_BUTTON_RIGHT (1 << 1)
 void mouse_count_others(int change);
 void mouse_move(int kind, int x, int y, uint8_t buttons);
+void mouse_turn(int steps); // the wheel. Down is positive here too.
 
 struct MouseChange {
     int x; // how far it moved since the last call
@@ -31,6 +32,7 @@ struct MouseChange {
     bool was_clicked; // the left button went down since the last call
     bool was_right_clicked;
     bool is_down;
+    int wheel; // steps down since the last call, or up if it is negative
 };
 
 // False if nothing happened.

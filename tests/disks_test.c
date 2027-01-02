@@ -4,6 +4,7 @@
 #include "ahci.h"
 #include "ata.h"
 #include "disk_call.h"
+#include "drive_check.h"
 #include "drives.h"
 #include "exfat.h"
 #include "memory.h"
@@ -114,6 +115,8 @@ static struct Drive* installed;
 static bool is_admin = true;
 struct Drive* permissions_installed_drive() { return installed; }
 bool permissions_is_admin() { return is_admin; }
+static struct Task task;
+struct Task* tasks_current() { return &task; }
 static const struct Drive* shared_drive;
 static const struct Drive* open_drive;
 bool shared_files_is_drive_used(const struct Drive* drive) { return drive == shared_drive; }
@@ -484,6 +487,56 @@ static void test_huge() {
 }
 
 // Tables made of anything never crash, and never make us write in the wrong place.
+static int64_t check(int number, enum DiskAction action, uint64_t start, uint64_t count, struct DriveReport* report) {
+    struct DiskChange change = { .id = look(number)->id, .action = action, .start = start, .num_sectors = count };
+    memset(report, 0xAA, sizeof(*report));
+    return disk_call_check((uint64_t) &change, (uint64_t) report, sizeof(*report));
+}
+static void test_checking() {
+    struct DriveReport report;
+    start_with(100 * MB, 300 * MB);
+    CHECK(erase(1, DISK_MBR) == 0);
+    for (int files = 0; files < 2; files++) {
+        uint64_t start = MB + files * 50 * MB;
+        const char* name = files == 0 ? "usb0" : "usb1";
+        CHECK(add(1, start, 50 * MB, files) == 0);
+        write_file(name, "/a.txt", 100000);
+        struct FatVolume* volume = &drives_find(name)->volume;
+        CHECK(volume->is_dirty && look(1)->needs_check[files] == 0 && fat_set_clean(volume));
+        CHECK(check(1, DISK_CHECK, start, 50 * MB, &report) == 0 && report.files == 1 && report.folders == 0 && !report.was_open && !drive_check_found(&report));
+
+        // the name goes away, and the space stays
+        struct FatEntry entry;
+        volume = &drives_find(name)->volume;
+        CHECK(fat_find(volume, "/a.txt", &entry) == FAT_OK && fat_remove_name(volume, &entry) == FAT_OK);
+        volume->stays_dirty = true;
+        CHECK(look(1)->needs_check[files] == 1);
+        CHECK(check(1, DISK_CHECK, start, 50 * MB, &report) == 0 && report.lost_space >= 100000 && report.was_open && look(1)->needs_check[files] == 1);
+        int yields = num_yields;
+        CHECK(check(1, DISK_REPAIR, start, 50 * MB, &report) == 0 && report.lost_space >= 100000 && look(1)->needs_check[files] == 0 && num_yields > yields);
+        CHECK(check(1, DISK_CHECK, start, 50 * MB, &report) == 0 && report.lost_space == 0 && !report.was_open);
+
+        // the rules
+        is_admin = false; CHECK(check(1, DISK_CHECK, start, 50 * MB, &report) == -FAT_NOT_ALLOWED); is_admin = true;
+        CHECK(check(1, DISK_CHECK, start, 49 * MB, &report) == PROBLEM_BAD_PATH && check(1, DISK_CHECK, start + 1, 50 * MB, &report) == PROBLEM_BAD_PATH);
+        CHECK(check(1, DISK_REMOVE, start, 50 * MB, &report) == PROBLEM_BAD_CALL && check(1, DISK_CHECK_LATER + 1, start, 50 * MB, &report) == PROBLEM_BAD_CALL);
+        shared_drive = drives_find(name); CHECK(check(1, DISK_REPAIR, start, 50 * MB, &report) == PROBLEM_IN_USE); shared_drive = NULL;
+        open_drive = drives_find(name); CHECK(check(1, DISK_REPAIR, start, 50 * MB, &report) == PROBLEM_IN_USE); open_drive = NULL;
+        installed = drives_find(name);
+        CHECK(check(1, DISK_REPAIR, start, 50 * MB, &report) == -FAT_NOT_ALLOWED);
+        CHECK(check(1, DISK_CHECK_LATER, start, 50 * MB, &report) == 0 && look(1)->needs_check[files] == 1);
+        CHECK(fat_set_clean(&installed->volume)); // nobody may say otherwise
+        installed = NULL;
+        struct FatVolume again;
+        CHECK(fat_mount(&again, drives_get_disk(1), start, 50 * MB) && again.stays_dirty);
+
+        // the window is closed
+        task.is_stop_wanted = true; CHECK(check(1, DISK_REPAIR, start, 50 * MB, &report) == -FAT_NOT_ALLOWED && drives_find(name) != NULL); task.is_stop_wanted = false;
+    }
+    struct DiskChange old = { 0 };
+    CHECK(disk_call_check((uint64_t) &old, (uint64_t) &report, sizeof(report) + 1) == PROBLEM_BAD_CALL && disk_call_check((uint64_t) &old, 0, 8) == PROBLEM_BAD_ADDRESS);
+}
+
 static void test_damaged() {
     start_with(60 * MB, 60 * MB);
     for (int i = 0; i < 20000; i++) {
@@ -525,6 +578,7 @@ int main(int argc, char** argv) {
     test_mbr();
     test_gpt();
     test_rules();
+    test_checking();
     test_whole();
     test_failing();
     test_meanwhile();

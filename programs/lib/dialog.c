@@ -1,9 +1,11 @@
 #include "dialog.h"
+#include "clipboard.h"
 
 #define KEY_CANCEL 900
 #define KEY_CHOICE 910 // and the number of the choice
 #define MOST_COLUMNS 62
 #define TEXT_ROWS 5
+#define KEY_PASTE 22 // Ctrl+V, if the program asks for such keys
 
 static DrawWindow draw_window;
 
@@ -129,6 +131,21 @@ bool dialog_ask(const char* title, char* text, size_t size) {
     return dialog_ask_about(title, "", text, size);
 }
 
+// Put the first line of what was copied at the cursor. Returns how much that is.
+static size_t paste(char* text, size_t length, size_t place, size_t size) {
+    char copied[256];
+    int64_t count = clipboard_get(CLIPBOARD_TEXT, copied, sizeof(copied));
+    size_t used = 0;
+
+    count = count > (int64_t) sizeof(copied) ? (int64_t) sizeof(copied) : count;
+    while ((int64_t) used < count && copied[used] >= ' ' && copied[used] < 127 && length + used + 1 < size) {
+        used++;
+    }
+    memmove(text + place + used, text + place, length - place + 1);
+    memcpy(text + place, copied, used);
+    return used;
+}
+
 bool dialog_ask_about(const char* title, const char* question, char* text, size_t size) {
     int question_rows = question[0] != '\0' ? 3 : 0;
     size_t length = strlen(text);
@@ -168,6 +185,11 @@ bool dialog_ask_about(const char* title, const char* question, char* text, size_
             place--;
         } else if (key == KEY_RIGHT && place < length) {
             place++;
+        } else if (key == KEY_PASTE) {
+            size_t used = paste(text, length, place, size);
+
+            place += used;
+            length += used;
         } else if (key == KEY_HOME) {
             place = 0;
         } else if (key == KEY_END) {

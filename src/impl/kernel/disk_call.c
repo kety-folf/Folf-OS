@@ -1,4 +1,5 @@
 #include "disk_call.h"
+#include "drive_check.h"
 #include "drives.h"
 #include "exfat.h"
 #include "fat_parts.h"
@@ -67,6 +68,7 @@ static void add_part(struct DiskDetails* details, const struct BlockDevice* disk
         const struct FatVolume* volume = &drive->volume;
 
         part->is_system = is_system(drive);
+        details->needs_check[details->num_parts - 1] = volume->stays_dirty;
         copy_text(part->drive, drive->name, sizeof(part->drive));
         type = volume->other != NULL ? volume->other->name : volume->is_exfat ? "exFAT" : volume->is_fat32 ? "FAT32" : "FAT16";
     }
@@ -299,30 +301,38 @@ static struct Drive* next_drive(const struct BlockDevice* disk, const struct Dis
     return NULL;
 }
 
+// Get what a program wants, and the disk. Returns 0 or a problem.
+static int64_t start_change(uint64_t address, struct DiskChange* change, struct BlockDevice** disk) {
+    if (!user_memory_check(address, sizeof(*change), false)) {
+        return PROBLEM_BAD_ADDRESS;
+    }
+    memcpy(change, (const void*) address, sizeof(*change)); // it can't change any more
+    if (!permissions_is_admin()) {
+        return -FAT_NOT_ALLOWED;
+    }
+    *disk = NULL;
+    for (int i = 0; i < drives_disk_count(); i++) {
+        *disk = drives_get_disk_id(i) == change->id ? drives_get_disk(i) : *disk;
+    }
+    return *disk == NULL ? PROBLEM_BAD_PATH : is_busy ? PROBLEM_IN_USE : 0;
+}
+
+static bool is_drive_used(const struct Drive* drive) {
+    return shared_files_is_drive_used(drive) || open_files_is_drive_used(drive);
+}
+
 int64_t disk_call_change(uint64_t address, uint64_t size) {
     struct DiskChange change;
-    struct BlockDevice* disk = NULL;
+    struct BlockDevice* disk;
     struct Drive* drive;
     int64_t result;
 
     if (size != sizeof(change)) {
         return PROBLEM_BAD_CALL;
     }
-    if (!user_memory_check(address, size, false)) {
-        return PROBLEM_BAD_ADDRESS;
-    }
-    memcpy(&change, (const void*) address, sizeof(change)); // it can't change any more
-    if (!permissions_is_admin()) {
-        return -FAT_NOT_ALLOWED;
-    }
-    for (int i = 0; i < drives_disk_count(); i++) {
-        disk = drives_get_disk_id(i) == change.id ? drives_get_disk(i) : disk;
-    }
-    if (disk == NULL) {
-        return PROBLEM_BAD_PATH;
-    }
-    if (is_busy) {
-        return PROBLEM_IN_USE;
+    result = start_change(address, &change, &disk);
+    if (result != 0) {
+        return result;
     }
 
     struct PartitionTable* table = memory_alloc(sizeof(*table));
@@ -332,7 +342,7 @@ int64_t disk_call_change(uint64_t address, uint64_t size) {
     result = check_change(disk, &change, table);
     memory_free(table);
     for (int i = 0; result == 0 && (drive = next_drive(disk, &change, &i)) != NULL;) {
-        if (shared_files_is_drive_used(drive) || open_files_is_drive_used(drive)) {
+        if (is_drive_used(drive)) {
             result = PROBLEM_IN_USE;
         }
     }
@@ -352,5 +362,74 @@ int64_t disk_call_change(uint64_t address, uint64_t size) {
         drives_add_part(disk, change.start, change.num_sectors);
     }
     is_busy = false;
+    return result;
+}
+
+// ---- Checking ----
+
+static bool let_others_run() {
+    tasks_yield();
+    return !tasks_current()->is_stop_wanted;
+}
+
+static int64_t check_drive(struct BlockDevice* real, const struct DiskChange* change, struct DriveReport* report) {
+    struct BlockDevice patient = make_patient(real);
+    struct FatVolume* volume = memory_alloc(sizeof(*volume));
+    enum FatResult result = FAT_DEVICE_ERROR;
+
+    if (volume == NULL) {
+        return PROBLEM_NO_MEMORY;
+    }
+    if (fat_mount(volume, &patient, change->start, change->num_sectors)) {
+        result = drive_check(volume, change->action == DISK_REPAIR, let_others_run, report);
+    }
+    memory_free(volume);
+    return result == FAT_FULL ? PROBLEM_NO_MEMORY : -(int64_t) result;
+}
+
+int64_t disk_call_check(uint64_t change_address, uint64_t report_address, uint64_t report_size) {
+    struct DriveReport report = { .files = 0 };
+    struct DiskChange change;
+    struct BlockDevice* disk;
+    int64_t result;
+
+    if (report_size > sizeof(report)) {
+        return PROBLEM_BAD_CALL;
+    }
+    if (!user_memory_check(report_address, report_size, true)) {
+        return PROBLEM_BAD_ADDRESS;
+    }
+    result = start_change(change_address, &change, &disk);
+    if (result != 0) {
+        return result;
+    }
+
+    struct Drive* drive = find_drive(disk, change.start);
+    if (change.action < DISK_CHECK || change.action > DISK_CHECK_LATER) {
+        return PROBLEM_BAD_CALL;
+    }
+    if (drive == NULL || drive->num_sectors != change.num_sectors) {
+        return PROBLEM_BAD_PATH;
+    }
+    if (drive->volume.other != NULL) {
+        return -FAT_READ_ONLY;
+    }
+    if (change.action == DISK_CHECK_LATER) {
+        drive->volume.stays_dirty = true; // what the next start looks at
+        return fat_set_dirty(&drive->volume) ? 0 : -FAT_DEVICE_ERROR;
+    }
+    if (is_system(drive)) {
+        return -FAT_NOT_ALLOWED;
+    }
+    if (is_drive_used(drive)) {
+        return PROBLEM_IN_USE;
+    }
+
+    is_busy = true;
+    drives_remove(drive);
+    result = check_drive(disk, &change, &report);
+    drives_add_part(disk, change.start, change.num_sectors);
+    is_busy = false;
+    memcpy((void*) report_address, &report, report_size);
     return result;
 }

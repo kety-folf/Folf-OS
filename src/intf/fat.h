@@ -56,16 +56,17 @@ struct FatVolume {
     uint8_t fat_cache[SECTOR_SIZE];
     uint8_t folder_cache[SECTOR_SIZE];
 
-    uint64_t start; // not FAT16 and FAT32
+    uint64_t start;
     uint64_t num_sectors; // only for the other ones
 
-    // exFAT only: which clusters are used, and the last sector of that
-    uint64_t bitmap_start;
-    uint64_t bitmap_sector;
     bool is_dirty; // the drive says that it is being changed
     bool stays_dirty; // it may have faults, so only a program that checks it may say otherwise
     bool is_quiet; // nothing changed since somebody set this
     uint32_t num_unfinished; // files being written that have no name yet
+
+    // exFAT only: which clusters are used, and the last sector of that
+    uint64_t bitmap_start;
+    uint64_t bitmap_sector;
     uint8_t bitmap_cache[SECTOR_SIZE];
 };
 
@@ -183,7 +184,7 @@ enum FatResult fat_set_read_only(struct FatVolume* volume, const struct FatEntry
 // Change the date of a file or folder.
 enum FatResult fat_set_date(struct FatVolume* volume, const struct FatEntry* entry, uint32_t date);
 
-// exFAT only: a drive that is being changed says so, and then others check it if the power went
+// A drive that is being changed says so, and then others check it if the power went
 // off. Call this when everything is complete, to say that it is fine. Does nothing if it was
 // dirty from the start, or if something couldn't be written. False if the disk has an error.
 bool fat_set_clean(struct FatVolume* volume);

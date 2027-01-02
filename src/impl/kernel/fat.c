@@ -9,9 +9,6 @@
 #define MAX_FOLDER_ENTRIES 65536
 #define MAX_EXFAT_ENTRIES (1 << 23)
 
-#define ENTRY_DELETED 0xE5
-#define ATTRIBUTE_LONG_NAME 0x0F
-
 #define DATE_1980_01_01 0x00210000
 
 #define LETTERS_PER_PIECE 13 // of a long name
@@ -66,6 +63,66 @@ static enum FatResult find_in_other(struct FatVolume* volume, FatPlace folder, c
         }
     }
     return is_found ? FAT_OK : result;
+}
+
+// ---- Saying that a drive is being changed ----
+
+// A bit in the first sector
+#define FLAG_PLACE_FAT16 37
+#define FLAG_PLACE_FAT32 65
+#define FLAG_PLACE_EXFAT 106
+#define FLAG_FAT (1 << 0)
+#define FLAG_EXFAT (1 << 1)
+#define PERCENT_USED 112 // exFAT only: how full it is, which we don't keep up to date
+#define PERCENT_UNKNOWN 0xFF
+
+static uint8_t* find_flag(const struct FatVolume* volume, uint8_t* boot) {
+    return boot + (volume->is_exfat ? FLAG_PLACE_EXFAT : volume->is_fat32 ? FLAG_PLACE_FAT32 : FLAG_PLACE_FAT16);
+}
+
+static uint8_t flag_of(const struct FatVolume* volume) {
+    return volume->is_exfat ? FLAG_EXFAT : FLAG_FAT;
+}
+
+bool fat_set_dirty(struct FatVolume* volume) {
+    struct BlockDevice* device = volume->device;
+    uint8_t boot[SECTOR_SIZE];
+
+    volume->is_quiet = false;
+    if (volume->is_dirty) {
+        return true;
+    }
+    if (!device->read(device, volume->start, boot)) {
+        return false;
+    }
+    *find_flag(volume, boot) |= flag_of(volume);
+    if (volume->is_exfat) {
+        boot[PERCENT_USED] = PERCENT_UNKNOWN;
+    }
+
+    // it must be there before anything else is
+    volume->is_dirty = device->write(device, volume->start, boot) && device->flush(device);
+    return volume->is_dirty;
+}
+
+static bool set_clean(struct FatVolume* volume) {
+    struct BlockDevice* device = volume->device;
+    uint8_t boot[SECTOR_SIZE];
+
+    // first everything else
+    if (!device->flush(device) || !device->read(device, volume->start, boot)) {
+        return false;
+    }
+    *find_flag(volume, boot) &= ~flag_of(volume);
+    if (!device->write(device, volume->start, boot)) {
+        return false;
+    }
+    volume->is_dirty = false;
+    return device->flush(device);
+}
+
+bool fat_set_clean(struct FatVolume* volume) {
+    return !volume->is_dirty || volume->stays_dirty || volume->num_unfinished > 0 || set_clean(volume);
 }
 
 // ---- Clusters and the file allocation table ----
@@ -164,7 +221,7 @@ static void change_link(const struct FatVolume* volume, uint8_t* data, uint32_t 
 
 // Save the sector of the table that was loaded last.
 static bool save_fat(struct FatVolume* volume) {
-    if (volume->is_exfat && !exfat_set_dirty(volume)) {
+    if (!fat_set_dirty(volume)) {
         volume->fat_sector = NO_SECTOR;
         return false;
     }
@@ -188,6 +245,19 @@ static bool set_next(struct FatVolume* volume, FatPlace place, FatPlace next) {
         return false;
     }
     change_link(volume, data, first_of(next));
+    return save_fat(volume);
+}
+
+bool fat_change_next(struct FatVolume* volume, uint32_t cluster, FatPlace next) {
+    uint8_t* data = load_link(volume, cluster);
+
+    if (data != NULL) {
+        change_link(volume, data, first_of(next));
+    }
+    return data != NULL;
+}
+
+bool fat_save_table(struct FatVolume* volume) {
     return save_fat(volume);
 }
 
@@ -342,10 +412,6 @@ static enum FatResult flush(struct FatVolume* volume) {
     return FAT_OK;
 }
 
-bool fat_set_clean(struct FatVolume* volume) {
-    return !volume->is_exfat || !volume->is_dirty || volume->stays_dirty || volume->num_unfinished > 0 || exfat_set_clean(volume);
-}
-
 // ---- Folders ----
 
 static uint32_t most_entries(const struct FatVolume* volume) {
@@ -398,7 +464,7 @@ enum FatResult fat_load_entry(struct FatVolume* volume, FatPlace folder, uint32_
 }
 
 enum FatResult fat_save_entry(struct FatVolume* volume) {
-    if (volume->is_exfat && !exfat_set_dirty(volume)) {
+    if (!fat_set_dirty(volume)) {
         volume->folder_sector = NO_SECTOR;
         return FAT_DEVICE_ERROR;
     }
@@ -422,7 +488,7 @@ static uint8_t short_name_checksum(const uint8_t* name) {
 }
 
 // "NOTES   TXT" -> "notes.txt"
-static void read_short_name(const uint8_t* data, char* name) {
+void fat_read_short_name(const uint8_t* data, char* name) {
     size_t length = 0;
     bool has_dot = false;
 
@@ -444,7 +510,7 @@ static void read_short_name(const uint8_t* data, char* name) {
 static const uint8_t piece_offsets[LETTERS_PER_PIECE] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
 
 // Copy one piece of a long name into place.
-static void read_long_name_piece(const uint8_t* data, char* name) {
+void fat_read_long_name_piece(const uint8_t* data, char* name) {
     size_t start = ((data[0] & 0x1F) - 1) * LETTERS_PER_PIECE;
 
     for (size_t i = 0; i < LETTERS_PER_PIECE && start + i < FAT_NAME_SIZE - 1; i++) {
@@ -502,7 +568,7 @@ enum FatResult fat_next_entry(struct FatVolume* volume, FatPlace folder, uint32_
             }
 
             if (pieces_left > 0 && number == pieces_left && data[13] == checksum) {
-                read_long_name_piece(data, entry->name);
+                fat_read_long_name_piece(data, entry->name);
                 pieces_left--;
             } else {
                 pieces_left = -1;
@@ -515,7 +581,7 @@ enum FatResult fat_next_entry(struct FatVolume* volume, FatPlace folder, uint32_
             continue;
         }
 
-        read_short_name(data, entry->short_name);
+        fat_read_short_name(data, entry->short_name);
         if (pieces_left != 0 || checksum != short_name_checksum(data) || entry->name[0] == '\0') {
             memcpy(entry->name, entry->short_name, sizeof(entry->short_name));
             first_index = current;
@@ -741,7 +807,7 @@ static enum FatResult invent_short_name(struct FatVolume* volume, FatPlace folde
             short_name[position + 1] = '1';
         }
 
-        read_short_name(short_name, text);
+        fat_read_short_name(short_name, text);
         enum FatResult result = find_in_folder(volume, folder, text, &entry);
         if (result != FAT_OK) {
             return result == FAT_NOT_FOUND ? FAT_OK : result;
@@ -1023,7 +1089,7 @@ static enum FatResult add_entry(struct FatVolume* volume, struct NewName* name, 
     memset(entry->name, 0, sizeof(entry->name));
     memset(entry->short_name, 0, sizeof(entry->short_name));
     if (!volume->is_exfat) {
-        read_short_name(name->short_name, entry->short_name);
+        fat_read_short_name(name->short_name, entry->short_name);
     }
     if (name->long_name != NULL) {
         memcpy(entry->name, name->long_name, strlen(name->long_name));
@@ -1783,7 +1849,9 @@ bool fat_mount(struct FatVolume* volume, struct BlockDevice* device, uint64_t st
 
     memset(volume, 0, sizeof(*volume));
     volume->device = device;
+    volume->start = start;
     volume->is_fat32 = num_clusters >= 65525;
+    volume->stays_dirty = *find_flag(volume, boot) & flag_of(volume);
     volume->sectors_per_cluster = sectors_per_cluster;
     volume->num_clusters = num_clusters;
     volume->num_fats = num_fats;

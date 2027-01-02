@@ -5,12 +5,14 @@
 #include "timer.h"
 #include "usb_drivers.h"
 #include "usb_keys.h"
+#include "usb_mouse.h"
 #include "usb_controller.h"
 
 #include <stddef.h>
 
 // Keyboards and mice. Each has its own way to say what happens, but nearly all also know a
-// simple one that is the same everywhere, made for a BIOS. We ask for that.
+// simple one that is the same everywhere, made for a BIOS. We ask for that, except from a mouse
+// that we understand: the simple way has no wheel.
 
 #define MOST_INPUTS 8
 #define MOST_PROBLEMS 10 // in a row, and then we stop listening
@@ -25,6 +27,12 @@
 #define SET_REPORT 9
 #define SET_IDLE 10
 #define SET_PROTOCOL 11
+#define PROTOCOL_SIMPLE 0
+#define PROTOCOL_OWN 1
+#define GET_DESCRIPTOR 6
+#define FROM_INTERFACE 0x81
+#define ABOUT_INPUT 0x21
+#define ABOUT_MESSAGES 0x22
 #define REPORT_LIGHTS 0x0200
 
 #define LIGHT_NUM_LOCK (1 << 0) // the number pad always types numbers
@@ -40,14 +48,46 @@ struct Input {
     volatile bool is_stuck;
     int problems;
     struct UsbKeys keys;
+    struct MouseReport report; // size 0 for the simple way
     uint8_t lights;
 };
 
 static struct Input inputs[MOST_INPUTS];
 
+static int set_protocol(struct UsbDevice* device, uint8_t interface, uint16_t protocol) {
+    return controller_control(device, (struct UsbRequest) { .type = TO_INTERFACE, .request = SET_PROTOCOL, .value = protocol, .index = interface });
+}
+
+// How long is the description of its messages? 0 if there is none.
+static uint16_t find_description(const struct UsbInterface* interface) {
+    for (uint32_t place = 0; place + 9 <= interface->size && interface->details[place] >= 2; place += interface->details[place]) {
+        const uint8_t* part = interface->details + place;
+
+        if (part[1] == ABOUT_INPUT && part[0] >= 9 && part[6] == ABOUT_MESSAGES) {
+            return part[7] | part[8] << 8;
+        }
+    }
+    return 0;
+}
+
+// Let a mouse use its own messages, if we understand them.
+static bool start_own_messages(struct UsbDevice* device, const struct UsbInterface* interface, uint16_t most, struct MouseReport* report) {
+    uint16_t length = find_description(interface);
+
+    if (length == 0 || length > USB_CONTROL_SIZE) {
+        return false;
+    }
+    int size = controller_control(device, (struct UsbRequest) {
+        .type = FROM_INTERFACE, .request = GET_DESCRIPTOR, .value = ABOUT_MESSAGES << 8, .index = interface->number, .length = length,
+    });
+    return size == length && usb_mouse_understand(device->buffer, size, report) && report->size <= most
+        && set_protocol(device, interface->number, PROTOCOL_OWN) >= 0;
+}
+
 bool usb_input_start(struct UsbDevice* device, const struct UsbInterface* interface) {
     struct UsbEndpoint endpoint;
     struct Input* input = NULL;
+    struct MouseReport report;
     bool is_mouse = interface->protocol == PROTOCOL_MOUSE;
 
     for (int i = 0; i < MOST_INPUTS && input == NULL; i++) {
@@ -57,8 +97,11 @@ bool usb_input_start(struct UsbDevice* device, const struct UsbInterface* interf
         || !usb_find_endpoint(interface, USB_INTERRUPT, true, &endpoint) || endpoint.packet_size > USB_PIPE_BUFFER) {
         return false;
     }
-    if (controller_control(device, (struct UsbRequest) { .type = TO_INTERFACE, .request = SET_PROTOCOL, .index = interface->number }) < 0) {
-        return false;
+    if (!is_mouse || !start_own_messages(device, interface, endpoint.packet_size, &report)) {
+        report.size = 0;
+        if (set_protocol(device, interface->number, PROTOCOL_SIMPLE) < 0) {
+            return false;
+        }
     }
     // only when something changes. Not every device knows this.
     controller_control(device, (struct UsbRequest) { .type = TO_INTERFACE, .request = SET_IDLE, .index = interface->number });
@@ -69,6 +112,7 @@ bool usb_input_start(struct UsbDevice* device, const struct UsbInterface* interf
     }
     *input = (struct Input) {
         .pipe = pipe, .interface = interface->number, .is_mouse = is_mouse, .size = endpoint.packet_size,
+        .report = report,
         .data = device->buffer + USB_DRIVER_BUFFER + (pipe - device->pipes) * USB_PIPE_BUFFER,
     };
 
@@ -113,6 +157,20 @@ void usb_input_remove(struct UsbDevice* device) {
     }
 }
 
+static void handle_mouse(const struct Input* input, int length) {
+    const uint8_t* data = input->data;
+    struct MouseMessage message;
+
+    if (input->report.size > 0) {
+        if (usb_mouse_read(&input->report, data, length, &message)) {
+            mouse_move(MOUSE_USB, message.x, message.y, message.buttons);
+            mouse_turn(message.wheel);
+        }
+    } else if (length >= 3) {
+        mouse_move(MOUSE_USB, (int8_t) data[1], (int8_t) data[2], data[0]);
+    }
+}
+
 void usb_input_tick() {
     uint64_t now = timer_ms();
 
@@ -130,9 +188,9 @@ void usb_input_tick() {
                 continue;
             }
             input->problems = 0;
-            if (length >= 3 && input->is_mouse) {
-                mouse_move(MOUSE_USB, (int8_t) input->data[1], (int8_t) input->data[2], input->data[0]);
-            } else if (length > 0 && !input->is_mouse) {
+            if (input->is_mouse) {
+                handle_mouse(input, length);
+            } else if (length > 0) {
                 usb_keys_handle(&input->keys, input->data, length, now);
             }
             controller_listen(input->pipe, input->data, input->size);

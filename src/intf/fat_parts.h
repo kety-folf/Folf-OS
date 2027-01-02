@@ -11,11 +11,13 @@
 #define MOST_CLUSTERS 0x0FFFFFF5
 
 #define ENTRY_END 0x00
+#define ENTRY_DELETED 0xE5
 
 #define ATTRIBUTE_READ_ONLY 0x01
 #define ATTRIBUTE_LABEL 0x08
 #define ATTRIBUTE_FOLDER 0x10
 #define ATTRIBUTE_ARCHIVE 0x20
+#define ATTRIBUTE_LONG_NAME 0x0F
 
 // What to change about a name that is there already. Someone's FatEntry can be older than
 // the drive, so nothing else may change.
@@ -69,6 +71,18 @@ uint64_t fat_cluster_sector(const struct FatVolume* volume, FatPlace place);
 
 // The cluster after this one: 0 means free, END_OF_CHAIN means the end.
 bool fat_get_next(struct FatVolume* volume, FatPlace place, FatPlace* next);
+
+// Say on the drive that it is being changed, before the first change to a table or folder.
+bool fat_set_dirty(struct FatVolume* volume);
+
+// For drive_check.c: change the cluster after this one, only in memory. Save before another
+// part of the table is needed.
+bool fat_change_next(struct FatVolume* volume, uint32_t cluster, FatPlace next);
+bool fat_save_table(struct FatVolume* volume);
+
+// The name of a FAT entry, and one piece of a long name. Only for room of FAT_NAME_SIZE.
+void fat_read_short_name(const uint8_t* data, char* name);
+void fat_read_long_name_piece(const uint8_t* data, char* name);
 
 // Fill sectors with zeros.
 bool fat_clear(struct BlockDevice* device, uint64_t sector, uint64_t count);

@@ -24,6 +24,7 @@
 #include "program.h"
 #include "screen_size.h"
 #include "shell.h"
+#include "startup_check.h"
 #include "startup_drive.h"
 #include "string.h"
 #include "system_update.h"
@@ -49,6 +50,12 @@ static void run_installed() {
         timer_rest();
     }
 
+    if (drive != NULL) {
+        startup_check(startup);
+    }
+    if (drive != NULL && drive != startup) {
+        startup_check(drive);
+    }
     const char* problem = drive != NULL ? accounts_load(&drive->volume) : "can't find the disk Folf-OS started from";
 
     if (problem != NULL) {

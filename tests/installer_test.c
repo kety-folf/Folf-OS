@@ -96,6 +96,7 @@ uint64_t pages_total() { return 100000; }
 uint64_t pages_available_for_kernel() { return 2000; }
 void random_bytes(uint8_t* data, size_t size) { while (size-- > 0) *data++ = rand(); }
 void tasks_yield() {}
+struct Task* tasks_current() { return NULL; }
 bool user_memory_check(uint64_t address, uint64_t size, bool is_written) { (void) size; (void) is_written; return address != 0; }
 bool shared_files_is_drive_used(const struct Drive* drive) { (void) drive; return false; }
 bool open_files_is_drive_used(const struct Drive* drive) { (void) drive; return false; }

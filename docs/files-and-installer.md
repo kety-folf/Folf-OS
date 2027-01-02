@@ -111,22 +111,22 @@ Type names with spaces in quotes: `cat "My long note.text"`.
 - A file appears in its folder only after all its data is written. If the drive
   fills up, the partial copy is removed.
 - Damaged disks give an error; they must not hang or crash the kernel.
-- An exFAT drive says when it is being changed, with its "dirty" flag. See below.
+- A drive says when it is being changed, with its "dirty" flag. See below.
 
-## The dirty flag of exFAT
+## The dirty flag
 
-exFAT has no journal. Instead, one bit at the start of the drive says that tables or folders are
+FAT and exFAT have no journal. Instead, one bit at the start of the drive says that tables or folders are
 being changed. If the power goes off then, the bit stays, and Windows and Linux know that the
 drive needs a check.
 
-- It is set, and really on the disk, before the first change (`exfat_set_dirty`).
+- It is set, and really on the disk, before the first change (`fat_set_dirty`, `exfat_set_dirty`).
 - It is cleared one to two seconds after the last change, and at shutdown (`clean_drives.c`). Not
   while a file is being written, and not if something couldn't be written. So wait two seconds
   before you pull out a flash drive.
-- If it was set already when Folf-OS found the drive, it stays. Folf-OS can't check drives yet,
-  so let Windows (`chkdsk /f`) or Linux (`fsck.exfat`) do that. You can use the drive meanwhile.
+- If it was set already when Folf-OS found the drive, it stays until the drive
+  [was checked](disks.md#checking-a-drive). The one that Folf-OS runs from is checked when it starts.
+  You can use other drives meanwhile.
 - New data in the same place of a file doesn't count, because that can't damage the drive.
-- FAT drives have a flag like this too, but Folf-OS doesn't use it.
 
 ## Steps
 

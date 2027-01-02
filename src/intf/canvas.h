@@ -49,6 +49,7 @@ enum PointerShape {
     POINTER_UP_DOWN,
     POINTER_FALLING, // from left top to right bottom
     POINTER_RISING,
+    POINTER_FILES, // an arrow that holds something
 };
 
 // These also show the change.

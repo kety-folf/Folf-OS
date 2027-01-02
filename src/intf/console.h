@@ -69,6 +69,9 @@ struct Console {
     uint64_t click;
     uint64_t click_time;
     bool is_click_waiting;
+    bool is_release_waiting;
+    int turned; // steps of the wheel that the program hasn't read yet, down is positive
+    bool is_close_waiting; // it should ask about changes that aren't saved
 
     // A picture on top of the text, or NULL. It covers whole cells, and belongs to
     // one task.

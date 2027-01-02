@@ -1,4 +1,5 @@
 #include "exfat.h"
+#include "exfat_parts.h"
 #include "fat_parts.h"
 #include "string.h"
 
@@ -9,21 +10,6 @@
 #define FLAG_DIRTY 2
 #define BOOT_PERCENT_USED 112
 #define PERCENT_UNKNOWN 0xFF
-
-// Entries in folders. The top bit says that it is used.
-#define ENTRY_USED 0x80
-#define ENTRY_BITMAP 0x81
-#define ENTRY_CAPITALS 0x82
-#define ENTRY_FILE 0x85
-#define ENTRY_PLACE 0xC0
-#define ENTRY_NAME 0xC1
-
-#define HAS_PLACE 0x01
-#define HAS_NO_CHAIN 0x02
-
-#define LETTERS_PER_ENTRY 15
-#define MOST_ENTRIES 19 // for one name
-#define SET_SIZE (MOST_ENTRIES * ENTRY_SIZE)
 
 // ---- Clusters ----
 
@@ -53,43 +39,8 @@ bool exfat_is_used(struct FatVolume* volume, uint32_t cluster, bool* is_used) {
     return true;
 }
 
-bool exfat_set_dirty(struct FatVolume* volume) {
-    struct BlockDevice* device = volume->device;
-    uint8_t boot[SECTOR_SIZE];
-
-    volume->is_quiet = false;
-    if (volume->is_dirty) {
-        return true;
-    }
-    if (!device->read(device, volume->start, boot)) {
-        return false;
-    }
-    boot[BOOT_FLAGS] |= FLAG_DIRTY;
-    boot[BOOT_PERCENT_USED] = PERCENT_UNKNOWN; // how full it is, which we don't keep up to date
-
-    // it must be there before anything else is
-    volume->is_dirty = device->write(device, volume->start, boot) && device->flush(device);
-    return volume->is_dirty;
-}
-
-bool exfat_set_clean(struct FatVolume* volume) {
-    struct BlockDevice* device = volume->device;
-    uint8_t boot[SECTOR_SIZE];
-
-    // first everything else
-    if (!device->flush(device) || !device->read(device, volume->start, boot)) {
-        return false;
-    }
-    boot[BOOT_FLAGS] &= ~FLAG_DIRTY;
-    if (!device->write(device, volume->start, boot)) {
-        return false;
-    }
-    volume->is_dirty = false;
-    return device->flush(device);
-}
-
 bool exfat_mark(struct FatVolume* volume, uint32_t first, uint32_t count, bool is_used) {
-    if (!exfat_set_dirty(volume)) {
+    if (!fat_set_dirty(volume)) {
         return false;
     }
 
@@ -141,7 +92,7 @@ static uint16_t add_to_checksum(uint16_t sum, uint8_t byte) {
     return (uint16_t) (sum << 15 | sum >> 1) + byte;
 }
 
-static uint16_t set_checksum(const uint8_t* set, uint32_t count) {
+uint16_t exfat_checksum(const uint8_t* set, uint32_t count) {
     uint16_t sum = 0;
 
     for (uint32_t i = 0; i < count * ENTRY_SIZE; i++) {
@@ -212,7 +163,7 @@ static enum FatResult write_set(struct FatVolume* volume, FatPlace folder, uint3
     return FAT_OK;
 }
 
-static bool is_good_set(const uint8_t* set, uint32_t count) {
+bool exfat_is_good_set(const uint8_t* set, uint32_t count) {
     uint32_t length = set[ENTRY_SIZE + 3];
     uint32_t num_names = count_name_entries(length);
 
@@ -280,7 +231,7 @@ enum FatResult exfat_next_entry(struct FatVolume* volume, FatPlace folder, uint3
         if (result == FAT_DEVICE_ERROR) {
             return result;
         }
-        if (result != FAT_OK || !is_good_set(set, count)) {
+        if (result != FAT_OK || !exfat_is_good_set(set, count)) {
             continue;
         }
 
@@ -314,7 +265,7 @@ static void fill_set(uint8_t* set, uint32_t count, const struct FatEntry* entry,
         set32(place + 20, first_of(entry->cluster));
         set64(place + 24, size);
     }
-    set16(set + 2, set_checksum(set, count));
+    set16(set + 2, exfat_checksum(set, count));
 }
 
 enum FatResult exfat_add_entry(struct FatVolume* volume, const struct FatEntry* entry) {
@@ -347,7 +298,7 @@ static enum FatResult read_old(struct FatVolume* volume, const struct FatEntry* 
     }
 
     enum FatResult result = read_set(volume, entry->folder, entry->first_index, *count, set);
-    if (result == FAT_OK && (set[0] != ENTRY_FILE || set[1] != *count - 1 || !is_good_set(set, *count))) {
+    if (result == FAT_OK && (set[0] != ENTRY_FILE || set[1] != *count - 1 || !exfat_is_good_set(set, *count))) {
         result = FAT_DAMAGED;
     }
     return result;

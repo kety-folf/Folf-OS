@@ -77,8 +77,21 @@ static int64_t read_key(uint64_t end) {
         } else if (was_hidden || (task->screen_size != 0 && task->screen_size != get_size())) {
             return KEY_CHANGED;
         } else if (console_current()->is_click_waiting) {
+            uint64_t click = console_current()->click;
+
             console_current()->is_click_waiting = false;
-            return KEY_CLICK;
+            return click & CLICK_DROP ? KEY_DROP : click & CLICK_HELD ? KEY_HELD : KEY_CLICK;
+        } else if (task->wants_held && console_current()->is_release_waiting) {
+            console_current()->is_release_waiting = false;
+            return KEY_LET_GO;
+        } else if (task->wants_to_close && console_current()->is_close_waiting) {
+            console_current()->is_close_waiting = false;
+            return KEY_ASK_CLOSE;
+        } else if (task->wants_wheel && console_current()->turned != 0) {
+            bool is_down = console_current()->turned > 0;
+
+            console_current()->turned -= is_down ? 1 : -1;
+            return is_down ? KEY_WHEEL_DOWN : KEY_WHEEL_UP;
         } else if (keyboard_has_typed()) {
             return (uint8_t) keyboard_read_char();
         }
@@ -106,12 +119,18 @@ int64_t app_screen_click() {
 int64_t app_screen_ask_for(uint64_t what) {
     struct Task* task = tasks_current();
 
-    if (what & ~(uint64_t) (ASK_RIGHT_CLICKS | ASK_CONTROL_KEYS)) {
+    if (what & ~(uint64_t) (ASK_RIGHT_CLICKS | ASK_CONTROL_KEYS | ASK_WHEEL | ASK_DROPS | ASK_HELD | ASK_CLOSE)) {
         return PROBLEM_BAD_CALL;
     }
     task->wants_right_clicks = what & ASK_RIGHT_CLICKS;
     task->wants_control_keys = what & ASK_CONTROL_KEYS;
     task->wants_stop_keys = what & ASK_CONTROL_KEYS;
+    console_current()->turned = task->wants_wheel ? console_current()->turned : 0;
+    task->wants_wheel = what & ASK_WHEEL;
+    task->wants_drops = what & ASK_DROPS;
+    task->wants_held = what & ASK_HELD;
+    console_current()->is_close_waiting &= task->wants_to_close;
+    task->wants_to_close = what & ASK_CLOSE;
     return 0;
 }
 

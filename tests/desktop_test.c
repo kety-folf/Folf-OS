@@ -11,7 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int answers[20], num_answers, config = 0x61, next_is, mouse_exists = 1, commands[20], num_commands;
+static int has_wheel = 0, rates[3];
+static int answers[20], num_answers, config = 0x61, next_is, mouse_exists = 1, commands[40], num_commands;
 static uint64_t now = 1000;
 
 static void answer(int value, int from_mouse) { answers[num_answers++] = value | (from_mouse ? 0x2000 : 0); }
@@ -32,8 +33,11 @@ static void port_write(uint16_t port, uint8_t value) {
     } else if (next_is == 0x60) {
         config = value;
     } else if (next_is == 0xD4 && mouse_exists) {
+        int last = num_commands > 0 ? commands[num_commands - 1] : 0;
         commands[num_commands++] = value;
         answer(0xFA, 1);
+        if (last == 0xF3) { rates[0] = rates[1]; rates[1] = rates[2]; rates[2] = value; }
+        if (value == 0xF2 && last != 0xF3) answer(has_wheel && rates[0] == 200 && rates[1] == 100 && rates[2] == 80 ? 3 : 0, 1);
     }
 }
 
@@ -82,7 +86,7 @@ static void draw(int x, int y, uint32_t color) {
 static int pick(int size) { return rand() % (size + 60) - 30; }
 
 static void test_shapes() {
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         CHECK(shapes[i].height <= MAX_POINTER_HEIGHT);
         for (int row = 0; row < shapes[i].height; row++) CHECK((int) strlen(shapes[i].rows[row]) == shapes[i].width);
     }
@@ -145,7 +149,7 @@ static void test_canvas() {
                 break;
             }
             case 2: canvas_hide_pointer(); break;
-            default: canvas_move_pointer(rand() % WIDTH, rand() % HEIGHT, rand() % 5);
+            default: canvas_move_pointer(rand() % WIDTH, rand() % HEIGHT, rand() % 6);
         }
         if (round % 10 == 0) check_screen();
     }
@@ -177,7 +181,7 @@ static void test_mouse() {
     answer(8, 1); // and a movement
     num_commands = 0;
     config = 0x61;
-    CHECK(mouse_start() && config == 0x43 && num_commands == 2 && commands[0] == 0xF6 && commands[1] == 0xF4 && num_answers == 0);
+    CHECK(mouse_start() && config == 0x43 && commands[0] == 0xF6 && commands[num_commands - 1] == 0xF4 && rates[2] == 100 && num_answers == 0);
     CHECK(!mouse_take_change(&change));
 
     // everything that fits in a packet, and several before anyone looks
@@ -229,6 +233,19 @@ static void test_mouse() {
     mouse_move(MOUSE_USB, 3, 2, 1);
     send_packet(1, 1, 0);
     CHECK(!mouse_take_change(&change));
+
+    // one with a wheel, which sends 4 bytes
+    has_wheel = 1;
+    CHECK(mouse_start() && packet_size == 4);
+    send_packet(3, 0, 0); CHECK(!mouse_take_change(&change)); mouse_handle_byte(1);
+    CHECK(mouse_take_change(&change) && change.x == 3 && change.wheel == 1);
+    send_packet(0, 0, 0); mouse_handle_byte(0xFF); send_packet(0, 0, 0); mouse_handle_byte(0xFE);
+    CHECK(mouse_take_change(&change) && change.wheel == -3 && change.x == 0);
+    send_packet(1, 0, 0); mouse_handle_byte(0);
+    CHECK(mouse_take_change(&change) && change.wheel == 0);
+    mouse_stop(); mouse_turn(5); has_wheel = 0;
+    CHECK(mouse_start() && packet_size == 3 && !mouse_take_change(&change));
+    mouse_stop();
 
     // only one with USB
     mouse_exists = 0;

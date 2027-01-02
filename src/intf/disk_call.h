@@ -38,6 +38,7 @@ struct DiskDetails {
     uint32_t room; // for how many more partitions the table has room
     uint32_t num_parts;
     struct DiskPart parts[DISK_MOST_PARTS];
+    uint8_t needs_check[DISK_MOST_PARTS]; // 1 for each part that nobody has closed properly
 };
 
 enum DiskAction {
@@ -45,6 +46,9 @@ enum DiskAction {
     DISK_ADD, // a new partition, in a free place
     DISK_FORMAT,
     DISK_REMOVE,
+    DISK_CHECK, // these three only for disk_call_check: look for mistakes, without changing anything
+    DISK_REPAIR, // and repair them
+    DISK_CHECK_LATER, // at the next start. For the partition that Folf-OS runs from.
 };
 
 enum DiskFiles {
@@ -66,3 +70,7 @@ int64_t disk_call_get(uint64_t number, uint64_t address, uint64_t size);
 
 // Returns 0 or a problem. Formatting a big disk can take a minute.
 int64_t disk_call_change(uint64_t address, uint64_t size);
+
+// The same rules, for DISK_CHECK and what comes after it. The report is the one in
+// drive_check.h.
+int64_t disk_call_check(uint64_t change_address, uint64_t report_address, uint64_t report_size);
