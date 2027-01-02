@@ -1,4 +1,5 @@
 #include "connections.h"
+#include "firewall.h"
 #include "bytes.h"
 #include "memory.h"
 #include "string.h"
@@ -705,7 +706,12 @@ void connections_packet(struct NetAddress from, struct NetAddress to, const uint
             return;
         }
         struct Connection* listener = find_listener(to, get16(packet + 2));
-        if (listener != NULL) {
+        if (!firewall_lets_in(FIREWALL_TCP, from, get16(packet), get16(packet + 2))) {
+            // no answer, so they don't even learn that we are here
+            if (listener != NULL) {
+                firewall_was_blocked(false, FIREWALL_TCP, from, get16(packet + 2));
+            }
+        } else if (listener != NULL) {
             receive_visitor(listener, from, to, packet, header);
         } else {
             refuse(from, to, packet);
@@ -761,6 +767,10 @@ struct Connection* connection_start(struct NetAddress address, uint16_t port, ui
         connection->their_address = address;
         connection->their_port = port;
         connection->our_port = our_port != 0 ? our_port : connection_choose_port();
+        if (!firewall_lets_out(FIREWALL_TCP, address, port)) {
+            firewall_was_blocked(true, FIREWALL_TCP, address, port);
+            lose(connection, NET_BLOCKED);
+        }
     }
     return connection;
 }

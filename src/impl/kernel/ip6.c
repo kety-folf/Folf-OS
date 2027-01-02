@@ -1,6 +1,7 @@
 #include "ip6.h"
 #include "bytes.h"
 #include "connections.h"
+#include "firewall.h"
 #include "net_frames.h"
 #include "sha256.h"
 #include "string.h"
@@ -747,7 +748,7 @@ static void receive_icmp(const uint8_t* from_mac, struct NetAddress from, struct
     }
     switch (data[0]) {
         case ICMP_ECHO_REQUEST:
-            if (data[1] == 0 && length <= mtu - IP6_SIZE) {
+            if (data[1] == 0 && length <= mtu - IP6_SIZE && (from_mac == NULL || firewall_answers_ping())) {
                 memcpy(body, data, length);
                 body[0] = ICMP_ECHO_REPLY;
                 send_icmp(from_mac, to, from, length, hops);

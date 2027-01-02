@@ -1,9 +1,13 @@
 #include "udp.h"
 #include "bytes.h"
+#include "firewall.h"
 #include "string.h"
 #include "timer.h"
 
 #include <stddef.h>
+
+#define DHCP_OURS 68
+#define DHCP_THEIRS 67
 
 static struct UdpPort* ports = NULL;
 static struct UdpPort one; // for the simple functions in net.h
@@ -64,6 +68,12 @@ enum NetResult udp_port_send(const struct UdpPort* port, struct NetAddress addre
     if (length > UDP_MAX_DATA) {
         return NET_SEND_FAILED;
     }
+    // without an address, nothing else would work
+    if (!firewall_lets_out(FIREWALL_UDP, address, their_port) && (port->our_port != DHCP_OURS || their_port != DHCP_THEIRS)) {
+        firewall_was_blocked(true, FIREWALL_UDP, address, their_port);
+        return NET_BLOCKED;
+    }
+    firewall_expect_answer(address, their_port, port->our_port);
 
     set16(packet, port->our_port);
     set16(packet + 2, their_port);
@@ -81,6 +91,10 @@ void udp_packet(struct NetAddress from, struct NetAddress to, const uint8_t* pac
             || (!net_is_none(port->our_address) && !net_is_same(port->our_address, to)) || (port->their_port != 0 && port->their_port != from_port)
             || (!net_is_none(port->their_address) && !net_is_same(port->their_address, from))) {
             continue;
+        }
+        if (!firewall_lets_in(FIREWALL_UDP, from, from_port, port->our_port)) {
+            firewall_was_blocked(false, FIREWALL_UDP, from, port->our_port);
+            return;
         }
 
         // There is room for a few, so that a fake answer can't push out the real one.

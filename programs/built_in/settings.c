@@ -1,6 +1,7 @@
 #include "background.h"
 #include "computer.h"
 #include "files.h"
+#include "firewall.h"
 #include "folder.h"
 #include "mouse_options.h"
 #include "network.h"
@@ -32,6 +33,12 @@ static void add_network(char* value) {
     } else {
         network_write_address(network.address, value);
     }
+}
+
+static void add_firewall(char* value) {
+    static struct FirewallDetails details;
+
+    add_text(value, VALUE_SIZE, !firewall_details(&details) ? "" : details.firewall.is_on ? "On" : "Off");
 }
 
 static void add_background(char* value) {
@@ -80,6 +87,7 @@ static const struct {
     void (*show)();
 } pages[] = {
     { "Network", 'n', add_network, network_show },
+    { "Firewall", 'f', add_firewall, firewall_show },
     { "Background", 'b', add_background, background_show },
     { "Screen size", 's', add_screen, screen_show },
     { "Mouse", 'm', add_mouse, mouse_show },

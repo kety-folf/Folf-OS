@@ -1,7 +1,7 @@
 // Tests for the window of Fluffchat, with a pretend computer and server. Runs on the build machine: make test
 // With the name of a folder, it also saves pictures of the window there.
 #define main fluffchat_main
-#include "../programs/packages/fluffchat.c"
+#include "../programs/packages/fluff.c"
 #undef main
 
 #include "../programs/lib/room.h"

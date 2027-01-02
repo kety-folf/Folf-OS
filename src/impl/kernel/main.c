@@ -15,6 +15,7 @@
 #include "login.h"
 #include "net.h"
 #include "network_drivers.h"
+#include "firewall.h"
 #include "network_setup.h"
 #include "pages.h"
 #include "paging.h"
@@ -77,6 +78,7 @@ static void run_installed() {
     clean_drives_start();
     screen_size_start(&startup->volume);
     network_setup_start(&startup->volume);
+    firewall_start(&startup->volume);
     system_update_started(startup);
     services_begin(drive);
     while (1) {
