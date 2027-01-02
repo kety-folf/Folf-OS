@@ -57,7 +57,7 @@ static uint64_t* get_large_page(uint64_t address) {
     static int num_early = 0;
     uint64_t number = address / TABLE_COVERS;
 
-    if (number >= TABLE_SIZE) {
+    if (address >= PAGING_MOST_MEMORY) {
         return NULL;
     }
     if (!(page_table_l3[number] & PAGE_PRESENT)) {

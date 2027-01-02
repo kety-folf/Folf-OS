@@ -191,8 +191,9 @@ static void stop_program(struct CpuState* state, const char* name, uint64_t addr
 
     interrupts_enable();
     kernel_lock();
+    // the last one is when somebody else was faster
     if (state->exception == EXCEPTION_PAGE_FAULT && (user_memory_keep_promise(address, state->error_code)
-        || (program->num_threads > 0 && user_memory_is_fine(address, state->error_code)))) {
+        || user_memory_is_fine(address, state->error_code))) {
         kernel_unlock();
         return;
     }
@@ -231,6 +232,9 @@ static void stop_program(struct CpuState* state, const char* name, uint64_t addr
 static bool is_lost_memory(const struct CpuState* state, uint64_t address) {
     if (state->exception != EXCEPTION_PAGE_FAULT || is_from_program(state->cs)) {
         return false;
+    }
+    if (state->rflags & FLAG_INTERRUPTS) {
+        interrupts_enable(); // as before this, because a disk may be needed
     }
     // the last one is when another thread has just changed it
     if (tasks_current() != NULL && (user_memory_keep_promise(address, state->error_code & 2) || user_memory_is_fine(address, state->error_code))) {

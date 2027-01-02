@@ -90,6 +90,8 @@ int nvme_find_disks(struct BlockDevice* disks, int room) { (void) disks; (void) 
 void crash(const char* text) { printf("%s\n", text); exit(1); }
 uint64_t clock_ms() { return 1234567890000; }
 uint64_t timer_ms() { return 0; }
+bool user_memory_hold(uint64_t address, uint64_t size, bool can_write) { (void) address; (void) size; (void) can_write; return true; }
+void user_memory_let_go() { }
 void* memory_alloc(size_t size) { return calloc(1, size); }
 void memory_free(void* memory) { free(memory); }
 void* pages_alloc(uint64_t count) { return calloc(count, 4096); }

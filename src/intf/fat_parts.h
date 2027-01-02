@@ -27,6 +27,7 @@
 #define CHANGE_ALL 7 // of what every file system has
 #define CHANGE_MODE 8
 #define CHANGE_OWNER 16
+#define CHANGE_NO_SUMS 32 // Btrfs only
 
 static inline uint16_t get16(const uint8_t* data) {
     return data[0] | data[1] << 8;

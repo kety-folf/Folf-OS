@@ -5,6 +5,7 @@
 #include "pages.h"
 #include "print.h"
 #include "string.h"
+#include "swap.h"
 
 static void print_kilobytes(const char* name, uint64_t bytes) {
     print_str(name);
@@ -18,6 +19,9 @@ void command_memory(char* unused1, char* unused2) {
 
     print_kilobytes("Free:            ", pages_available() * PAGE_SIZE);
     print_kilobytes("Used:            ", (pages_total() - pages_available()) * PAGE_SIZE);
+    if (swap_is_on()) {
+        print_kilobytes("In the swap file: ", swap_used() * PAGE_SIZE);
+    }
     print_kilobytes("Kernel itself:   ", kernel_end - kernel_start);
     print_kilobytes("In memory_alloc: ", memory_used());
     print_str("Pieces in use:   ");

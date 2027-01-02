@@ -11,6 +11,10 @@
 // it from then on. False if that isn't possible; then use the real one.
 bool disk_cache_init(struct BlockDevice* cached, struct BlockDevice* real);
 
+// The real one, or NULL if this one doesn't remember. It is for what would only waste the memory
+// here, and nothing else may use the same sectors meanwhile.
+struct BlockDevice* disk_cache_real(const struct BlockDevice* cached);
+
 // The real disk was pulled out. From now on, using the other one always fails.
 void disk_cache_remove(struct BlockDevice* cached);
 

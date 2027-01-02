@@ -110,6 +110,7 @@ int64_t system_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
     }
     if (number == 53) { CHECK(strcmp((char*) a, "edit") == 0); strcpy(opened, (char*) b); return 0; }
     if (number == 64 || number == 65) return 0; // the clipboard
+    if (number == 85) return -60; // the swap file
     if (number == 72) {
         CHECK(c == sizeof(struct ServiceInfo));
         if (a >= (uint64_t) num_services) return 0;

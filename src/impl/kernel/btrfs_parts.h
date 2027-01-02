@@ -93,6 +93,7 @@
 #define TYPE_LINK 7
 
 #define FLAG_NO_SUMS 1
+#define FLAG_NO_COPY 2 // Linux may write to the same place again
 #define FLAGS_FIXED (4 | 64 | 128) // nobody may change it
 
 #define DATA_INSIDE 0

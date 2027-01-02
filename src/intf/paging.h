@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define PAGING_MOST_MEMORY 0x8000000000ull // 512 GB. Programs are above that.
+#define PAGING_MOST_MEMORY 0x7FC0000000ull // 511 GB. Then there is 1 GB for picture_memory.h, and then programs.
 
 // Make mistakes crash straight away instead of damaging memory: the first page
 // (NULL pointers) and the page below the stack can't be used, and the kernel's

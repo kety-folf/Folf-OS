@@ -53,9 +53,9 @@ $(library_object_files): build/lib/%.o : programs/lib/%.c $(wildcard programs/li
 	$(CC) -c $(PROGRAM_FLAGS) $< -o $@
 
 # Programs can use the font, icons, hash and network addresses of the kernel
-shared_object_files := build/lib/font.o build/lib/file_icons.o build/lib/sha256.o build/lib/net_address.o build/lib/firewall_text.o
+shared_object_files := build/lib/font.o build/lib/file_icons.o build/lib/sha256.o build/lib/net_address.o build/lib/firewall_text.o build/lib/swap_text.o
 
-$(shared_object_files): build/lib/%.o : src/impl/kernel/%.c src/intf/file_icons.h src/intf/sha256.h src/intf/net_address.h src/intf/firewall_text.h
+$(shared_object_files): build/lib/%.o : src/impl/kernel/%.c src/intf/file_icons.h src/intf/sha256.h src/intf/net_address.h src/intf/firewall_text.h src/intf/swap_text.h
 	mkdir -p build/lib && \
 	$(CC) -c -I src/intf $(PROGRAM_FLAGS) $< -o $@
 
@@ -156,7 +156,7 @@ test:
 	$(TEST_CC) -O1 -I programs/lib tests/picture_test.c programs/lib/settings_file.c programs/lib/mouse_options.c programs/lib/png.c programs/lib/jpeg.c programs/lib/bmp.c programs/lib/inflate.c -o build/tests/picture_test && \
 	$(TEST_CC) -O1 tests/files_test.c tests/files_test_kernel.c $(wildcard programs/built_in/files/*.c) programs/lib/files.c programs/lib/file_size.c programs/lib/links.c programs/lib/dialog.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/folder.c programs/lib/picture.c programs/lib/png.c programs/lib/jpeg.c programs/lib/bmp.c programs/lib/room.c programs/lib/words.c src/impl/kernel/folder_call.c src/impl/kernel/labels.c src/impl/kernel/open_files.c src/impl/kernel/shared_files.c src/impl/kernel/location.c src/impl/kernel/permissions.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) src/impl/kernel/font.c src/impl/kernel/file_icons.c src/impl/kernel/desktop_icons.c src/impl/kernel/clipboard.c programs/lib/clipboard.c -o build/tests/files_test -lpthread && \
 	$(TEST_CC) -O1 -pthread tests/edit_test.c programs/built_in/edit/buffer.c programs/lib/files.c programs/lib/clipboard.c programs/lib/dialog.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/folder.c programs/lib/room.c programs/lib/words.c src/impl/kernel/font.c src/impl/kernel/clipboard.c -o build/tests/edit_test && \
-	$(TEST_CC) -O1 tests/computer_test.c programs/built_in/taskmanager/services_tab.c programs/lib/services.c programs/lib/dialog.c programs/lib/clipboard.c programs/lib/files.c programs/lib/computer.c programs/lib/words.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/room.c src/impl/kernel/font.c -o build/tests/computer_test && \
+	$(TEST_CC) -O1 tests/computer_test.c programs/lib/swap.c src/impl/kernel/swap_text.c programs/built_in/taskmanager/services_tab.c programs/lib/services.c programs/lib/dialog.c programs/lib/clipboard.c programs/lib/files.c programs/lib/computer.c programs/lib/words.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/room.c src/impl/kernel/font.c -o build/tests/computer_test && \
 	$(TEST_CC) -O1 -I programs/lib tests/fluffchat_message_test.c $(wildcard programs/packages/fluff/*.c) programs/lib/words.c -o build/tests/fluffchat_message_test && \
 	$(TEST_CC) -O1 -I programs/lib tests/fluffchat_test.c $(wildcard programs/packages/fluff/*.c) programs/lib/dialog.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/folder.c programs/lib/files.c programs/lib/room.c programs/lib/clipboard.c programs/lib/settings_file.c programs/lib/words.c programs/lib/date.c programs/lib/connect.c src/impl/kernel/font.c -o build/tests/fluffchat_test && \
 	$(TEST_CC) -O1 tests/disks_window_test.c programs/lib/disks.c programs/lib/dialog.c programs/lib/clipboard.c programs/lib/files.c programs/lib/words.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/room.c src/impl/kernel/font.c -o build/tests/disks_window_test && \
@@ -173,6 +173,8 @@ test:
 	$(TEST_CC) -O1 tests/disks_test.c src/impl/kernel/disk_call.c src/impl/kernel/drive_check.c src/impl/kernel/partition_table.c src/impl/kernel/drives.c src/impl/kernel/disk_cache.c src/impl/kernel/partitions.c src/impl/kernel/ram_disk.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/disks_test && \
 	$(TEST_CC) -O1 -DPASSWORD_ROUNDS=100 tests/installer_test.c src/impl/kernel/installer.c src/impl/kernel/startup_drive.c src/impl/kernel/boot_state.c src/impl/kernel/accounts.c src/impl/kernel/sha256.c src/impl/kernel/permissions.c src/impl/kernel/disk_call.c src/impl/kernel/drive_check.c src/impl/kernel/partition_table.c src/impl/kernel/drives.c src/impl/kernel/disk_cache.c src/impl/kernel/partitions.c src/impl/kernel/ram_disk.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/installer_test && \
 	$(TEST_CC) -O1 tests/big_file_test.c src/impl/kernel/shared_files.c src/impl/kernel/new_file.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c -o build/tests/big_file_test && \
+	$(TEST_CC) -O1 tests/swap_test.c src/impl/kernel/swap.c src/impl/kernel/swap_file.c src/impl/kernel/swap_text.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c -o build/tests/swap_test && \
+	$(TEST_CC) -O1 tests/buffers_test.c src/impl/kernel/file_buffers.c -o build/tests/buffers_test && \
 	$(TEST_CC) -O1 tests/cache_test.c src/impl/kernel/disk_cache.c -o build/tests/cache_test && \
 	$(TEST_CC) tests/memory_test.c src/impl/kernel/pages.c src/impl/kernel/memory.c -o build/tests/memory_test && \
 	$(TEST_CC) -O1 tests/uefi_test.c src/uefi/memory_map.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c src/impl/kernel/boot_state.c src/impl/kernel/screen_size_file.c -o build/tests/uefi_test && \
@@ -218,6 +220,8 @@ test:
 	build/tests/disks_test && \
 	build/tests/installer_test && \
 	build/tests/big_file_test && \
+	build/tests/swap_test && \
+	build/tests/buffers_test && \
 	build/tests/cache_test && \
 	build/tests/memory_test && \
 	build/tests/uefi_test && \

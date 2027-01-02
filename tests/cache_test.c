@@ -20,6 +20,8 @@ static uint64_t sectors_read = 0;
 static bool is_broken = false;
 static uint64_t pages_left = 1000000;
 
+bool user_memory_hold(uint64_t address, uint64_t size, bool can_write) { (void) address; (void) size; (void) can_write; return true; }
+void user_memory_let_go() { }
 void* memory_alloc(size_t size) { return calloc(1, size); }
 void* pages_alloc(size_t count) { CHECK(count == 1 && pages_left > 0); pages_left--; return malloc(PAGE_SIZE); }
 uint64_t pages_available_for_kernel() { return pages_left; }

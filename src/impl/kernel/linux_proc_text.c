@@ -8,6 +8,7 @@
 #include "pages.h"
 #include "processors.h"
 #include "string.h"
+#include "swap.h"
 #include "timer.h"
 #include "user_memory.h"
 #include "version.h"
@@ -159,7 +160,19 @@ static void write_memory(struct Text* text) {
     text_add_line(text, "MemTotal: ", pages_total() * size, " kB\n");
     text_add_line(text, "MemFree: ", pages_available() * size, " kB\n");
     text_add_line(text, "MemAvailable: ", pages_available() * size, " kB\n");
-    text_add(text, "Buffers: 0 kB\nCached: 0 kB\nSwapCached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\nShmem: 0 kB\nSReclaimable: 0 kB\n");
+    text_add(text, "Buffers: 0 kB\nCached: 0 kB\nSwapCached: 0 kB\nShmem: 0 kB\nSReclaimable: 0 kB\n");
+    text_add_line(text, "SwapTotal: ", swap_total() * size, " kB\n");
+    text_add_line(text, "SwapFree: ", (swap_total() - swap_used()) * size, " kB\n");
+}
+
+static void write_swap(struct Text* text) {
+    uint64_t size = PAGE_SIZE / 1024;
+
+    text_add(text, "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n");
+    if (swap_is_on()) {
+        text_add_line(text, SWAP_PATH "                               file\t\t", swap_total() * size, "\t\t");
+        text_add_line(text, "", swap_used() * size, "\t\t-2\n");
+    }
 }
 
 static void write_mounts(struct Text* text) {
@@ -226,6 +239,7 @@ const struct SystemFile system_files[NUM_SYSTEM_FILES] = {
     { "cpuinfo", write_processors },
     { "loadavg", write_load },
     { "meminfo", write_memory },
+    { "swaps", write_swap },
     { "mounts", write_mounts },
     { "stat", write_times },
     { "sys/kernel/hostname", write_system_name },

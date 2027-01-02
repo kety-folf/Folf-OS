@@ -2,8 +2,8 @@
 
 // Raise both for every version that goes on the web. "update" only installs a
 // higher number; the version is what people see.
-#define SYSTEM_NUMBER 29
-#define SYSTEM_VERSION "3.8"
+#define SYSTEM_NUMBER 30
+#define SYSTEM_VERSION "3.9"
 
 #define VERSION_TEXT(number) VERSION_TEXT_OF(number)
 #define VERSION_TEXT_OF(number) #number

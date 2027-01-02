@@ -2,6 +2,7 @@
 #include "memory.h"
 #include "pages.h"
 #include "string.h"
+#include "user_memory.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -50,7 +51,7 @@ static void remember(uint32_t disk, uint64_t sector, const uint8_t* data) {
     slot->known |= 1 << sector % SECTORS_PER_PAGE;
 }
 
-static bool read_real(struct BlockDevice* real, uint64_t sector, uint32_t count, uint8_t* data) {
+static bool read_disk(struct BlockDevice* real, uint64_t sector, uint32_t count, uint8_t* data) {
     if (count > 1 && real->read_many != NULL) {
         return real->read_many(real, sector, count, data);
     }
@@ -60,6 +61,15 @@ static bool read_real(struct BlockDevice* real, uint64_t sector, uint32_t count,
         }
     }
     return true;
+}
+
+// Memory of a program must be there and stay there meanwhile. Bringing it back from the swap file
+// would use the same disk in the middle of this.
+static bool read_real(struct BlockDevice* real, uint64_t sector, uint32_t count, uint8_t* data) {
+    bool is_read = user_memory_hold((uint64_t) data, (uint64_t) count * SECTOR_SIZE, true) && read_disk(real, sector, count, data);
+
+    user_memory_let_go();
+    return is_read;
 }
 
 static bool cache_read_many(struct BlockDevice* device, uint64_t sector, uint32_t count, void* data) {
@@ -96,7 +106,7 @@ static bool cache_read(struct BlockDevice* device, uint64_t sector, void* data) 
     return cache_read_many(device, sector, 1, data);
 }
 
-static bool write_real(struct BlockDevice* real, uint64_t sector, uint32_t count, const uint8_t* data) {
+static bool write_disk(struct BlockDevice* real, uint64_t sector, uint32_t count, const uint8_t* data) {
     if (count > 1 && real->write_many != NULL) {
         return real->write_many(real, sector, count, data);
     }
@@ -106,6 +116,13 @@ static bool write_real(struct BlockDevice* real, uint64_t sector, uint32_t count
         }
     }
     return true;
+}
+
+static bool write_real(struct BlockDevice* real, uint64_t sector, uint32_t count, const uint8_t* data) {
+    bool is_written = user_memory_hold((uint64_t) data, (uint64_t) count * SECTOR_SIZE, false) && write_disk(real, sector, count, data);
+
+    user_memory_let_go();
+    return is_written;
 }
 
 static bool cache_write_many(struct BlockDevice* device, uint64_t sector, uint32_t count, const void* data) {
@@ -152,6 +169,10 @@ bool disk_cache_init(struct BlockDevice* cached, struct BlockDevice* real) {
     cached->flush = cache_flush;
     real_disks[number] = real;
     return true;
+}
+
+struct BlockDevice* disk_cache_real(const struct BlockDevice* cached) {
+    return cached->read == cache_read ? real_disks[cached->id] : NULL;
 }
 
 static bool fail_read(struct BlockDevice* device, uint64_t sector, void* data) {

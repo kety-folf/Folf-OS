@@ -29,6 +29,7 @@
 #include "services.h"
 #include "streams.h"
 #include "string.h"
+#include "swap_call.h"
 #include "system_update.h"
 #include "tasks.h"
 #include "timer.h"
@@ -766,6 +767,7 @@ static const struct Command commands[] = {
     { "update", "[back]", "get a newer Folf-OS, or the old one back", 0, command_update, true },
     { "hardware", "", "list PCI devices", 0, command_hardware, false },
     { "memory", "", "show how much memory is used", 0, command_memory, false },
+    { "swap", "[on|off]", "use the disk when the memory is full", 0, command_swap, false },
     { "crash", "<how>", "test the crash screen", 0, command_crash, false },
     { "clear", "", "clear the screen", 0, command_clear, false },
     { "exit", "", "close this window", 0, command_exit, false },

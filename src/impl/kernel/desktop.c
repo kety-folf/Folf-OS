@@ -21,6 +21,7 @@
 #include "shell.h"
 #include "speaker.h"
 #include "pages.h"
+#include "picture_memory.h"
 #include "string.h"
 #include "tasks.h"
 #include "text_screen.h"
@@ -869,7 +870,7 @@ static uint64_t count_pages(int width, int height) {
 
 static void free_pixels(struct Window* window) {
     if (window->pixels != NULL) {
-        pages_free(window->pixels, count_pages(window->pixels_width, window->pixels_height));
+        picture_memory_free(window->pixels, count_pages(window->pixels_width, window->pixels_height));
         window->pixels = NULL;
     }
 }
@@ -885,7 +886,7 @@ static bool resize_pixels(struct Window* window) {
     if (old != NULL && window->width == window->pixels_width && window->height == window->pixels_height) {
         return true;
     }
-    uint32_t* pixels = pages_available_for_kernel() > count + KEEP_FREE_PAGES ? pages_alloc(count) : NULL;
+    uint32_t* pixels = picture_memory_alloc(count, KEEP_FREE_PAGES);
     if (pixels == NULL) {
         return false;
     }

@@ -114,6 +114,9 @@ void random_bytes(uint8_t* data, size_t size) { for (size_t i = 0; i < size; i++
 void* memory_alloc(size_t size) { memory_count_now++; return calloc(1, size); }
 void memory_free(void* memory) { memory_count_now -= memory != NULL; free(memory); }
 // small numbers are bad addresses
+bool swap_is_on() { return true; }
+uint64_t swap_total() { return 300; }
+uint64_t swap_used() { return 100; }
 bool user_memory_check(uint64_t address, uint64_t size, bool can_write) { (void) can_write; return size == 0 || address > 4096; }
 bool user_memory_copy_text(uint64_t address, char* text, size_t size) {
     if (address <= 4096) return false;
@@ -169,6 +172,12 @@ int64_t linux_use_segment(int32_t a, uint64_t b, int c) { return a + b + c; }
 int64_t linux_leave_segment(uint64_t a) { return a; }
 int64_t linux_change_segment(int32_t a, int b, uint64_t c) { return a + b + c; }
 void* pages_alloc_for_program(uint64_t keep) { (void) keep; return aligned_alloc(4096, 4096); }
+void* user_memory_take_page() { return pages_alloc_for_program(0); }
+void* user_memory_take_page_back() { return pages_alloc_for_program(0); }
+bool user_memory_has_room_back() { return true; }
+bool swap_read(uint32_t first, uint32_t count) { (void) first; (void) count; return false; }
+uint8_t* swap_buffer() { return NULL; }
+void swap_give_back(uint32_t place) { (void) place; }
 void pages_free(void* page, uint64_t count) { (void) count; free(page); }
 uint8_t* user_memory_reach(uint64_t page) { return (uint8_t*) page; }
 int64_t linux_get_time(int a, uint64_t b) { return a + b; }

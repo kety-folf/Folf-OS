@@ -52,6 +52,7 @@ int64_t linux_fork(uint64_t flags, uint64_t stack, uint64_t parent_number, uint6
         if (child != NULL) {
             tasks_free(child);
         }
+        user_memory_copy_done();
         uint64_t old = user_memory_switch(memory);
         user_memory_destroy();
         user_memory_switch(old);
@@ -83,6 +84,7 @@ int64_t linux_fork(uint64_t flags, uint64_t stack, uint64_t parent_number, uint6
 
     child->user_memory = memory;
     tasks_start(child, linux_run_copy);
+    user_memory_copy_done();
     child->color = task->color;
     floats_save(child->float_registers);
     return number;

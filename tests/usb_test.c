@@ -422,6 +422,8 @@ void tasks_rest_for(uint32_t ms) { (void) ms; }
 void crash(const char* reason) { printf("crash: %s\n", reason); exit(1); }
 static int pieces = 0;
 uint64_t clock_ms() { return 0; }
+bool user_memory_hold(uint64_t address, uint64_t size, bool can_write) { (void) address; (void) size; (void) can_write; return true; }
+void user_memory_let_go() { }
 void* memory_alloc(size_t size) { pieces++; return calloc(1, size); }
 void memory_free(void* memory) { pieces -= memory != NULL; free(memory); }
 void* pages_alloc(uint64_t count) { return calloc(count, PAGE_SIZE); }

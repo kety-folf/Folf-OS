@@ -38,6 +38,36 @@ void shared_memory_add_user(uint64_t page);
 void shared_memory_remove_user(uint64_t page);
 void shared_memory_clean();
 
+// ---- The swap file ----
+//
+// What programs loaded never changes, so those pages can go there. Each program lets go of such a
+// page by itself, and remembers it as a SharedPage. When nobody has it in its tables, it can leave.
+struct SharedPage;
+
+struct SharedPage* shared_memory_let_go(uint64_t page); // it still counts as a user
+bool shared_memory_is_loose(const struct SharedPage* page); // nobody has it in its tables
+uint64_t shared_memory_address(const struct SharedPage* page);
+int shared_memory_find_loose(struct SharedPage** pages, int most);
+void shared_memory_left(struct SharedPage* page, uint32_t place); // it is in the swap file now
+
+// This page, if it was loaded and is in the swap file. Otherwise NULL.
+struct SharedPage* shared_memory_find_away(struct SharedMemory* memory, uint64_t number);
+
+// Get the first one back in memory, and those of the others that left together with it. False if
+// that isn't possible for the first one.
+bool shared_memory_get_back(struct SharedPage** pages, int count);
+
+// Use one that is in memory. Returns its real address.
+uint64_t shared_memory_use_again(struct SharedPage* page);
+
+// For a program that has let go of it: one more of those, or one less
+void shared_memory_add_far_user(struct SharedPage* page);
+void shared_memory_remove_far_user(struct SharedPage* page);
+
+// Get some of what is left in the swap file. True if there was any, and is_fine is false if there
+// isn't enough memory.
+bool shared_memory_bring_back(bool* is_fine);
+
 // A program may write to this page from now on.
 void shared_memory_will_change(uint64_t page);
 

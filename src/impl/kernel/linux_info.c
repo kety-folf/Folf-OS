@@ -5,6 +5,7 @@
 #include "permissions.h"
 #include "random.h"
 #include "string.h"
+#include "swap.h"
 #include "tasks.h"
 #include "timer.h"
 #include "user_memory.h"
@@ -178,11 +179,11 @@ int64_t linux_get_system(uint64_t address) {
     struct {
         uint64_t seconds;
         uint64_t loads[3]; // in parts of 65536
-        uint64_t memory, memory_free, unused1[4];
+        uint64_t memory, memory_free, unused1[2], swap, swap_free;
         uint16_t programs;
         uint64_t unused2[2];
         uint32_t unit;
-    } info = { .seconds = timer_ms() / 1000, .memory = pages_total(), .memory_free = pages_available(), .unit = PAGE_SIZE };
+    } info = { .seconds = timer_ms() / 1000, .memory = pages_total(), .memory_free = pages_available(), .swap = swap_total(), .swap_free = swap_total() - swap_used(), .unit = PAGE_SIZE };
 
     for (int i = 0; i < 3; i++) {
         info.loads[i] = tasks_load(i) * 65536ull / 100;

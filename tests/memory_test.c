@@ -119,9 +119,20 @@ static void test_kept_pages() {
     CHECK(pages_alloc(1) == NULL && pages_available_for_kernel() == 0);
     CHECK(pages_alloc_for_program(9) == (void*) (START + 4 * MB + 3 * 4096) && pages_alloc_for_program(9) == (void*) (START + 4 * MB + 5 * 4096));
     pages_free((void*) START, 10);
-    CHECK(pages_alloc_for_program(9) == (void*) START && pages_alloc_for_program(9) == NULL); // 9 are left
+    CHECK(pages_alloc_for_program(9) == (void*) (START + 9 * 4096) && pages_alloc_for_program(9) == NULL); // 9 are left
+    CHECK(pages_alloc(9) == (void*) START); // in a row
+    pages_free((void*) START, 9);
     pages_free((void*) (START + 4 * MB), 1024);
     CHECK(pages_available_for_kernel() == 9 && pages_available() == 1033);
+
+    // programs get the last ones, and the newest free one is used first if it is after them
+    pages_init();
+    pages_add(START, START + 4 * MB);
+    for (int i = 1; i <= 1000; i++) CHECK(pages_alloc_for_program(24) == (void*) (START + 4 * MB - i * 4096));
+    CHECK(pages_alloc_for_program(24) == NULL);
+    for (int i = 0; i < 8; i++) pages_free((void*) (START + 4 * MB - (i * 100 + 1) * 4096), 1);
+    for (int i = 0; i < 8; i++) CHECK(pages_alloc_for_program(24) == (void*) (START + 4 * MB - (i * 100 + 1) * 4096));
+    CHECK(pages_alloc(24) == (void*) START && pages_alloc_single() == NULL);
     pages_init();
 }
 

@@ -222,6 +222,9 @@ enum FatResult permissions_check(const struct Location* location, enum Access ac
         return FAT_OK;
     }
 
+    if (same_name(names[0], "swapfile") || same_name(names[0], "swapfile.new")) {
+        return access == ACCESS_SEE ? FAT_OK : FAT_NOT_ALLOWED; // it has memory of others
+    }
     if (same_name(names[0], "home") && count >= 2) {
         if (!same_name(names[1], permissions_user())) {
             return FAT_NOT_ALLOWED;

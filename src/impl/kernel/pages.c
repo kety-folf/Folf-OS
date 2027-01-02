@@ -18,6 +18,7 @@ static uint64_t num_pages = FIRST_PAGES; // in the lists
 static uint64_t total = 0;
 static uint64_t available = 0;
 static uint64_t search_start = FIRST_PAGE;
+static uint64_t single_search_end = FIRST_PAGES; // pages_alloc_single looks below this
 
 // How many more programs have each page. Only made when it is needed.
 #define MOST_SHARED 255
@@ -52,6 +53,7 @@ void pages_init() {
     total = 0;
     available = 0;
     search_start = FIRST_PAGE;
+    single_search_end = FIRST_PAGES;
     kept_start = kept_end = kept_search_start = 0;
     kept_available = 0;
     num_shared = NULL;
@@ -81,6 +83,7 @@ bool pages_grow(uint64_t end) {
     is_free = (uint64_t*) lists;
     is_ram = (uint64_t*) (lists + list_pages * PAGE_SIZE);
     num_pages = count;
+    single_search_end = num_pages;
     return true;
 }
 
@@ -187,6 +190,24 @@ void* pages_alloc_low(uint64_t count) {
     return pages;
 }
 
+void* pages_alloc_single() {
+    for (uint64_t page = single_search_end; page > FIRST_PAGE && pages_available_for_kernel() > 0;) {
+        page--;
+        if (is_kept(page)) {
+            page = kept_start;
+        } else if (page % 64 == 63 && is_free[page / 64] == 0) {
+            page -= 63;
+        } else if (get_bit(is_free, page)) {
+            set_bit(is_free, page, false);
+            available--;
+            single_search_end = page;
+            return (void*) (page * PAGE_SIZE);
+        }
+    }
+
+    return NULL;
+}
+
 void* pages_alloc_for_program(uint64_t keep_free) {
     for (uint64_t page = kept_search_start; kept_available > 0 && page < kept_end; page++) {
         if (get_bit(is_free, page)) {
@@ -198,7 +219,7 @@ void* pages_alloc_for_program(uint64_t keep_free) {
         }
     }
 
-    return pages_available_for_kernel() > keep_free ? pages_alloc(1) : NULL;
+    return pages_available_for_kernel() > keep_free ? pages_alloc_single() : NULL;
 }
 
 void pages_free(void* start, uint64_t count) {
@@ -219,9 +240,10 @@ void pages_free(void* start, uint64_t count) {
     available += count;
     if (is_kept(first)) {
         kept_search_start = first < kept_search_start ? first : kept_search_start;
-    } else if (first < search_start) {
-        search_start = first;
+        return;
     }
+    search_start = first < search_start ? first : search_start;
+    single_search_end = first + count > single_search_end ? first + count : single_search_end;
 }
 
 static bool make_shared_list() {

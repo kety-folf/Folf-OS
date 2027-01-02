@@ -2,6 +2,7 @@
 #include "canvas.h"
 #include "boot_info.h"
 #include "pages.h"
+#include "picture_memory.h"
 #include "paging.h"
 #include "print.h"
 #include "string.h"
@@ -107,7 +108,7 @@ static uint64_t count_pixel_pages(const struct ConsoleBox* box) {
 
 void console_remove_pixels(struct Console* console) {
     if (console->pixels != NULL) {
-        pages_free(console->pixels, count_pixel_pages(&console->pixels_box));
+        picture_memory_free(console->pixels, count_pixel_pages(&console->pixels_box));
         console->pixels = NULL;
     }
 }
@@ -117,10 +118,7 @@ bool console_show_pixels(const struct ConsoleBox* box, const uint32_t* pixels) {
     uint64_t num_pages = count_pixel_pages(box);
 
     console_remove_pixels(console);
-    if (pages_available_for_kernel() < num_pages + KEEP_FREE_PAGES) {
-        return false;
-    }
-    console->pixels = pages_alloc(num_pages);
+    console->pixels = picture_memory_alloc(num_pages, KEEP_FREE_PAGES);
     if (console->pixels == NULL) {
         return false;
     }

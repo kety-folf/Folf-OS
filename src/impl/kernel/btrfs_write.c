@@ -1465,6 +1465,9 @@ static enum FatResult btrfs_set_details(struct FatVolume* volume, const struct F
     if (changes & CHANGE_DATE) {
         set_times(details, entry->changed);
     }
+    if (changes & CHANGE_NO_SUMS) {
+        set64(details + 64, get64(details + 64) | FLAG_NO_SUMS | FLAG_NO_COPY);
+    }
     return end(volume, put_file(volume, root, file_of(entry->cluster), details));
 }
 

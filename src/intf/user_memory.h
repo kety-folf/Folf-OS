@@ -48,7 +48,31 @@ void user_memory_destroy();
 // Make a copy of all memory of the current program. Returns its number, as below, or 0
 // if there isn't enough. Others can run meanwhile. Both have the same pages until one of them
 // writes to a page: then it gets its own.
+//
+// After it, call user_memory_copy_done when the new program has its memory, or before it is freed.
+// Until then the kernel remembers that there are two, for pages that go to the swap file.
 uint64_t user_memory_copy();
+void user_memory_copy_done();
+
+// The same when a task uses other memory for a while: this is its own. 0 when it has that again.
+void user_memory_put_aside(uint64_t memory);
+
+// ---- When there isn't enough memory (see swap.h) ----
+
+// Get a page for programs. If there is none left, pages that weren't used lately go to the swap
+// file first. NULL if that isn't possible either.
+void* user_memory_take_page();
+void* user_memory_take_page_back(); // the same for something that is in the swap file already
+bool user_memory_has_room_back(); // is there memory for that when nothing else leaves?
+uint64_t user_memory_room(); // pages that programs can still get, with the swap file
+
+// Bring all of it back from the swap file. False if there isn't enough memory for that.
+bool user_memory_bring_back();
+
+// Before a disk reads or writes memory of the current program: get all of it, and keep it where
+// it is. False if the program can't use it. Anything else than memory of the program is fine.
+bool user_memory_hold(uint64_t address, uint64_t size, bool can_write);
+void user_memory_let_go();
 
 // Use the memory of another task. Returns a number for the old memory, to
 // switch back to it later. 0 is no memory at all.
@@ -108,6 +132,10 @@ bool user_memory_set_shared(uint64_t address, uint64_t page, bool can_read, bool
 
 // The same, but others never see what this program writes: then it gets its own page.
 bool user_memory_set_loaded(uint64_t address, uint64_t page, bool can_read, bool can_write, bool can_run);
+
+// The same for one that is in the swap file, which stays there until the program touches it
+struct SharedPage;
+bool user_memory_set_loaded_away(uint64_t address, struct SharedPage* page, bool can_read, bool can_write, bool can_run);
 
 // The real address of something in shared memory, or 0 if it isn't shared.
 uint64_t user_memory_find_shared(uint64_t address);
