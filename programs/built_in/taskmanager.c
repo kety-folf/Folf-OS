@@ -1,16 +1,20 @@
 #include "../lib/computer.h"
 #include "../lib/paint.h"
 #include "../lib/words.h"
+#include "../lib/dialog.h"
+#include "taskmanager/services_tab.h"
 
 // Shows which programs run and what they use, and ends them. A part of Folf-OS.
 
 #define KEY_END_PROGRAM 1000
 #define KEY_FIRST_ORDER 1010
 #define KEY_FIRST_ROW 1100
+#define KEY_FIRST_TAB 1400
 
 #define SHOW_TIME 1000 // ms between measuring
 #define GRAPH_ROWS 5
-#define LIST_ROW 9 // where the names of the columns are
+#define TAB_ROWS 2
+#define LIST_ROW (9 + TAB_ROWS) // where the names of the columns are
 #define MOST_PAST 160 // as many as the widest window has room for
 #define GRAPH_STEP 4 // pixels for each time
 #define TEXT_SIZE 120
@@ -54,6 +58,7 @@ static uint32_t chosen_id;
 static uint32_t ending_id; // one that was asked to end
 static int top;
 static char message[TEXT_SIZE];
+static bool is_services; // the tab
 
 // ---- Measuring ----
 
@@ -219,10 +224,10 @@ static void add_share(char* text, size_t size, uint32_t share) {
 }
 
 static void draw_graph(int x, int width, const char* text, const uint16_t past[MOST_PAST]) {
-    int y = 2 * CELL_HEIGHT;
+    int y = (2 + TAB_ROWS) * CELL_HEIGHT;
     int height = GRAPH_ROWS * CELL_HEIGHT;
 
-    paint_text_in(x, CELL_HEIGHT - 4, width, text, PAINT_TEXT);
+    paint_text_in(x, (1 + TAB_ROWS) * CELL_HEIGHT - 4, width, text, PAINT_TEXT);
     paint_box(x, y, width, height, true);
     paint_fill(x + 1, y + 1, width - 2, height - 2, PAINT_TEXT);
     for (int i = 1; i < 4; i++) {
@@ -320,14 +325,32 @@ static void draw_list() {
     }
 }
 
-static void draw() {
+static void draw_tabs() {
+    static const char* const names[2] = { "Programs", "Services" };
+    int column = 1;
+
+    paint_fill(0, TAB_ROWS * CELL_HEIGHT - 4, paint_width, 1, PAINT_SHADOW);
+    for (int i = 0; i < 2; i++) {
+        bool is_open = is_services == (i == 1);
+        int columns = strlen(names[i]) + 2;
+        int y = is_open ? 4 : 7;
+
+        paint_box(column * CELL_WIDTH, y, columns * CELL_WIDTH, TAB_ROWS * CELL_HEIGHT - 3 - y, false);
+        if (is_open) { // nothing is between it and what is below
+            paint_fill(column * CELL_WIDTH + 1, TAB_ROWS * CELL_HEIGHT - 5, columns * CELL_WIDTH - 2, 2, PAINT_FACE);
+        }
+        paint_text((column + 1) * CELL_WIDTH, y + 4, names[i], PAINT_TEXT);
+        paint_spot(column, 0, columns, TAB_ROWS, KEY_FIRST_TAB + i);
+        column += columns;
+    }
+}
+
+static void draw_programs() {
     int last = num_rows - rows_shown();
     char text[TEXT_SIZE] = "";
 
     top = top > last ? last : top;
     top = top < 0 ? 0 : top;
-    paint_forget_spots();
-    paint_fill(0, 0, paint_width, paint_height, PAINT_FACE);
     draw_graphs();
     draw_list();
 
@@ -341,6 +364,22 @@ static void draw() {
         add_time(text, sizeof(text), computer.time_on);
     }
     paint_text_in((column + 2) * CELL_WIDTH, window_rows * CELL_HEIGHT - 24, paint_width - (column + 3) * CELL_WIDTH, text, PAINT_TEXT);
+}
+
+// Everything, but without showing it
+static void draw_window() {
+    paint_forget_spots();
+    paint_fill(0, 0, paint_width, paint_height, PAINT_FACE);
+    draw_tabs();
+    if (is_services) {
+        services_tab_draw(TAB_ROWS + 1);
+    } else {
+        draw_programs();
+    }
+}
+
+static void draw() {
+    draw_window();
     paint_show();
 }
 
@@ -386,17 +425,34 @@ static void update() {
     }
 }
 
-static void handle_key(int key) {
-    int row = find_row(chosen_id);
+static void open_tab(bool wants_services) {
+    is_services = wants_services;
+    message[0] = '\0';
+    if (is_services) {
+        services_tab_open(computer.is_admin && computer.user[0] != '\0');
+    }
+}
 
-    row = chosen_id == 0 ? 0 : row;
+// Returns true if it was one of the keys that work in both tabs.
+static bool handle_common_key(int key) {
     switch (key) {
         case KEY_ESCAPE: case 'q': exit(0);
         case KEY_CHANGED:
             if (!paint_start()) {
                 exit(1);
             }
-            return;
+            return true;
+        case KEY_LEFT: case KEY_FIRST_TAB: open_tab(false); return true;
+        case KEY_RIGHT: case KEY_FIRST_TAB + 1: open_tab(true); return true;
+        default: return false;
+    }
+}
+
+static void handle_key(int key) {
+    int row = find_row(chosen_id);
+
+    row = chosen_id == 0 ? 0 : row;
+    switch (key) {
         case KEY_END_PROGRAM: case KEY_DELETE: end_chosen(); return;
         case KEY_UP: choose(row - 1); break;
         case KEY_DOWN: choose(row + 1); break;
@@ -429,6 +485,7 @@ int main() {
         print("The task manager only works on the desktop. Here, type: tasks\n");
         return 1;
     }
+    dialog_start(draw_window);
     update();
     sleep_ms(100);
     update();
@@ -438,12 +495,20 @@ int main() {
 
         if (now >= next) {
             update();
+            if (is_services) {
+                services_tab_update();
+            }
             next = now + SHOW_TIME;
         }
         draw();
         now = time_ms();
         int key = now < next ? paint_read_key_within(next - now) : 0;
-        if (key != 0) {
+        if (key == 0 || handle_common_key(key)) {
+            continue;
+        }
+        if (is_services) {
+            services_tab_handle_key(key);
+        } else {
             handle_key(key);
         }
     }

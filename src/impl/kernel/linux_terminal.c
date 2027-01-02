@@ -2,6 +2,7 @@
 #include "console.h"
 #include "input.h"
 #include "keyboard.h"
+#include "memory.h"
 #include "program.h"
 #include "string.h"
 #include "tasks.h"
@@ -21,7 +22,51 @@
 #define BACKSPACE "\x7F" // what Linux programs expect
 
 static struct LinuxInput* get_input() {
-    return tasks_current()->linux_program->input;
+    return tasks_current()->linux_thread->input;
+}
+
+static bool exists(const struct LinuxInput* input) {
+    return input->console != NULL && input->console->is_used && input->console->id == input->console_id && !input->console->is_closing && input->console != console_background();
+}
+
+bool linux_terminal_exists(const struct LinuxFile* file) {
+    return exists(file->input);
+}
+
+// A program with its own session, or in another window, can get one of these from another
+// program. Then it uses that window until leave(), and can read no matter who is in the
+// foreground. That is how a server can have its clients in several windows.
+static void enter(const struct LinuxFile* file) {
+    struct Task* task = tasks_current();
+
+    task->linux_thread->input = file->input;
+    if (tasks_program(task)->is_detached || task->console != file->input->console) {
+        task->own_console = task->console;
+        task->console = file->input->console;
+    }
+}
+
+static void leave() {
+    struct Task* task = tasks_current();
+
+    task->linux_thread->input = NULL;
+    if (task->own_console != NULL) {
+        task->console = task->own_console;
+        task->own_console = NULL;
+    }
+}
+
+void linux_release_input(struct LinuxInput* input) {
+    struct Task* task = tasks_current();
+    struct Console* console = task->console;
+
+    if (input == NULL || --input->users > 0) {
+        return;
+    }
+    task->console = exists(input) ? input->console : console_background();
+    linux_screen_end(&input->screen);
+    task->console = console;
+    memory_free(input);
 }
 
 void linux_terminal_init(struct LinuxTerminal* terminal) {
@@ -36,7 +81,7 @@ void linux_terminal_init(struct LinuxTerminal* terminal) {
 
 // ---- Writing ----
 
-int64_t linux_terminal_write(const uint8_t* data, uint64_t size) {
+static int64_t write(const uint8_t* data, uint64_t size) {
     for (uint64_t i = 0; i < size && !tasks_current()->is_stop_wanted; i++) {
         if (i % LETTERS_PER_TURN == LETTERS_PER_TURN - 1) {
             tasks_yield();
@@ -49,6 +94,16 @@ int64_t linux_terminal_write(const uint8_t* data, uint64_t size) {
 
     linux_screen_use_color(&get_input()->screen);
     return size;
+}
+
+int64_t linux_terminal_write(const struct LinuxFile* file, const uint8_t* data, uint64_t size) {
+    if (!linux_terminal_exists(file)) {
+        return LINUX_DEVICE_ERROR;
+    }
+    enter(file);
+    int64_t result = write(data, size);
+    leave();
+    return result;
 }
 
 // ---- Reading ----
@@ -86,13 +141,15 @@ static void add_key(uint8_t key) {
     }
 }
 
+static bool has_keys();
+
 static void read_keys() {
     struct LinuxTerminal* terminal = &get_input()->terminal;
 
     if (terminal->characters[CHARACTER_MINIMUM] == 0) {
         uint64_t until = timer_ms() + terminal->characters[CHARACTER_TIME] * 100;
 
-        while (!linux_terminal_has_keys()) {
+        while (!has_keys()) {
             if (timer_ms() >= until || tasks_is_interrupted()) {
                 return; // the program doesn't want to wait for longer
             }
@@ -117,20 +174,39 @@ static void read_keys() {
 static void choose_keys() {
     uint32_t flags = get_input()->terminal.local_flags;
 
-    tasks_program(tasks_current())->wants_all_keys = !(flags & LOCAL_LINES);
-    tasks_program(tasks_current())->wants_stop_keys = !(flags & (LOCAL_LINES | LOCAL_SIGNALS));
+    struct Task* reader = tasks_current()->own_console != NULL ? tasks_foreground() : tasks_program(tasks_current());
+
+    if (reader->is_system) {
+        return; // the one that had this window has ended
+    }
+    reader->wants_all_keys = !(flags & LOCAL_LINES);
+    reader->wants_stop_keys = !(flags & (LOCAL_LINES | LOCAL_SIGNALS));
 }
 
-bool linux_terminal_has_keys() {
+static bool may_read() {
+    return tasks_current()->own_console != NULL ? !tasks_foreground()->is_system : program_take_foreground();
+}
+
+static bool has_keys() {
     choose_keys();
-    return get_input()->typed_start != get_input()->typed_end || (program_take_foreground() && keyboard_has_typed());
+    return get_input()->typed_start != get_input()->typed_end || (may_read() && keyboard_has_typed());
 }
 
-uint64_t linux_terminal_news() {
-    return console_current()->typed_end;
+bool linux_terminal_has_keys(const struct LinuxFile* file) {
+    if (!linux_terminal_exists(file)) {
+        return true; // to find out that it is gone
+    }
+    enter(file);
+    bool result = has_keys();
+    leave();
+    return result;
 }
 
-int64_t linux_terminal_read(uint8_t* data, uint64_t size) {
+uint64_t linux_terminal_news(const struct LinuxFile* file) {
+    return linux_terminal_exists(file) ? file->input->console->typed_end : UINT64_MAX;
+}
+
+static int64_t read(uint8_t* data, uint64_t size) {
     struct LinuxInput* input = get_input();
 
     choose_keys();
@@ -155,6 +231,16 @@ int64_t linux_terminal_read(uint8_t* data, uint64_t size) {
     return length == 0 && tasks_is_interrupted() ? LINUX_INTERRUPTED : (int64_t) length;
 }
 
+int64_t linux_terminal_read(const struct LinuxFile* file, uint8_t* data, uint64_t size) {
+    if (!linux_terminal_exists(file)) {
+        return LINUX_DEVICE_ERROR;
+    }
+    enter(file);
+    int64_t result = read(data, size);
+    leave();
+    return result;
+}
+
 // ---- Settings ----
 
 #define GET_SETTINGS 0x5401
@@ -163,8 +249,12 @@ int64_t linux_terminal_read(uint8_t* data, uint64_t size) {
 #define SET_GROUP 0x5410
 #define GET_SIZE 0x5413
 #define GET_WAITING 0x541B
+#define SEND_BREAK 0x5409
+#define HOLD 0x540A
+#define FORGET 0x540B
+#define GET_SESSION 0x5429
 
-int64_t linux_terminal_settings(uint64_t command, uint64_t address) {
+static int64_t change_settings(uint64_t command, uint64_t address) {
     struct LinuxTerminal* terminal = &get_input()->terminal;
     const struct Console* console = console_current();
     uint32_t number = 0;
@@ -199,7 +289,7 @@ int64_t linux_terminal_settings(uint64_t command, uint64_t address) {
         }
         case GET_WAITING:
             number = get_input()->typed_end - get_input()->typed_start;
-            number += number == 0 && linux_terminal_has_keys() ? 1 : 0;
+            number += number == 0 && has_keys() ? 1 : 0;
             // fall through
         case GET_GROUP:
             number = command == GET_GROUP ? (uint32_t) tasks_foreground()->group : number;
@@ -208,6 +298,21 @@ int64_t linux_terminal_settings(uint64_t command, uint64_t address) {
             }
             memcpy((void*) address, &number, sizeof(number));
             return 0;
+        case GET_SESSION:
+            number = linux_get_session(0);
+            if (!user_memory_check(address, sizeof(number), true)) {
+                return LINUX_BAD_ADDRESS;
+            }
+            memcpy((void*) address, &number, sizeof(number));
+            return 0;
+        case FORGET:
+            if (address != 1 && (tasks_current()->own_console != NULL || tasks_is_foreground())) {
+                keyboard_forget_typed();
+                get_input()->typed_start = get_input()->typed_end;
+            }
+            return 0;
+        case SEND_BREAK:
+        case HOLD: return 0;
         case SET_GROUP:
             if (!user_memory_check(address, sizeof(number), false)) {
                 return LINUX_BAD_ADDRESS;
@@ -217,6 +322,16 @@ int64_t linux_terminal_settings(uint64_t command, uint64_t address) {
         default:
             return LINUX_BAD_VALUE;
     }
+}
+
+int64_t linux_terminal_settings(const struct LinuxFile* file, uint64_t command, uint64_t address) {
+    if (!linux_terminal_exists(file)) {
+        return LINUX_DEVICE_ERROR;
+    }
+    enter(file);
+    int64_t result = change_settings(command, address);
+    leave();
+    return result;
 }
 
 bool linux_terminal_uses_window(const struct Task* task) {

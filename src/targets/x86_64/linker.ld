@@ -1,5 +1,13 @@
 ENTRY(start)
 
+/* GRUB only looks for the header in the first 32 KB of the file. Some of .bss needs a big
+   alignment, which would move everything if it were in the same part. */
+PHDRS
+{
+	file PT_LOAD;
+	empty PT_LOAD;
+}
+
 SECTIONS
 {
 	. = 1M;
@@ -8,7 +16,7 @@ SECTIONS
 	.boot :
 	{
 		KEEP(*(.multiboot_header))
-	}
+	} :file
 
 	.text :
 	{
@@ -38,7 +46,7 @@ SECTIONS
 	.bss :
 	{
 		*(.bss .bss.* COMMON)
-	}
+	} :empty
 
 	. = ALIGN(4096);
 	kernel_end = .;

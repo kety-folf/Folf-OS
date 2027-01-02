@@ -53,7 +53,7 @@ void command_tasks(char* unused1, char* unused2) {
                 print_str("  running on processor ");
                 print_number(running->processor + 1);
             } else {
-                print_str("  waiting");
+                print_str(task->is_paused ? "  paused" : "  waiting");
             }
             if (task->num_threads > 0) {
                 print_str(", ");
@@ -76,21 +76,59 @@ void command_stop(char* number, char* unused) {
     (void) unused;
     struct Task* task = find_task(number);
 
-    if (task != NULL) {
+    if (task != NULL && task->identity != NULL) {
+        print_str("That is a service. To stop it, type: service stop <name>\n");
+    } else if (task != NULL) {
         program_stop_task(task);
     }
 }
 
-void command_fg(char* number, char* unused) {
-    (void) unused;
-    struct Task* task = find_task(number);
+// The program that the user means for fg and bg: the newest one if there is no number. NULL
+// if there is none, which the user knows by then.
+static struct Task* find_job(const char* number) {
+    struct Task* task = NULL;
+
+    if (number != NULL && number[0] != '\0') {
+        task = find_task(number);
+    } else {
+        for (int i = 1; i < MAX_TASKS; i++) {
+            struct Task* other = tasks_get(i);
+
+            if (other->state != TASK_FREE && !other->is_system && other->program == NULL && other->parent == NULL && other->console == console_current()
+                && !other->is_quiet && (task == NULL || other->id > task->id)) {
+                task = other;
+            }
+        }
+        if (task == NULL) {
+            print_str("No programs are running\n");
+        }
+    }
 
     while (task != NULL && task->parent != NULL) {
         task = task->parent; // the command line can only wait for what it started
     }
     if (task != NULL && task->console != console_current()) {
         print_str("That program is in another window\n");
-    } else if (task != NULL) {
+        return NULL;
+    }
+    return task;
+}
+
+void command_fg(char* number, char* unused) {
+    (void) unused;
+    struct Task* task = find_job(number);
+
+    if (task != NULL) {
         program_wait(task);
+    }
+}
+
+void command_bg(char* number, char* unused) {
+    (void) unused;
+    struct Task* task = find_job(number);
+
+    if (task != NULL) {
+        program_continue(task);
+        program_print_background(task);
     }
 }

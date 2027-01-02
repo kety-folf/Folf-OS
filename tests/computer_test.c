@@ -18,6 +18,8 @@
 #include "../programs/built_in/taskmanager.c"
 #undef main
 
+#include "../programs/lib/services.h"
+
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,6 +53,11 @@ static jmp_buf over;
 static void (*next_step)();
 static int next_key_to_give;
 static const char* picture_folder;
+
+static struct ServiceInfo real_services[SERVICES_MOST];
+static int num_services;
+static int last_action;
+static char last_name[24], last_line[256], opened[200];
 
 static uint8_t memory[32 << 20];
 static size_t memory_used;
@@ -95,12 +102,30 @@ int64_t system_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
                 if (running[i].id == a && !running[i].is_system) { CHECK(num_ended < 10); was_forced[num_ended] = b; ended[num_ended++] = a; return 0; }
             }
             return -60;
-        case 58:
-            CHECK(a > 0 && a <= 1000);
+        case 22: case 58: // 22 is for a box
+            CHECK(number == 22 || (a > 0 && a <= 1000));
             next_key_to_give = 0;
             next_step();
             return next_key_to_give;
     }
+    if (number == 53) { CHECK(strcmp((char*) a, "edit") == 0); strcpy(opened, (char*) b); return 0; }
+    if (number == 64 || number == 65) return 0; // the clipboard
+    if (number == 72) {
+        CHECK(c == sizeof(struct ServiceInfo));
+        if (a >= (uint64_t) num_services) return 0;
+        memcpy((void*) b, &real_services[a], c);
+        return 1;
+    }
+    if (number == 73) {
+        struct { uint32_t action; char name[24]; char line[256]; char problem[64]; }* request = (void*) a;
+        CHECK(b == sizeof(*request));
+        last_action = request->action;
+        strcpy(last_name, request->name);
+        strcpy(last_line, request->line);
+        if (last_action == SERVICE_START) { strcpy(request->problem, "it has no luck"); return 1; }
+        return 0;
+    }
+    printf("call %d\n", (int) number);
     CHECK(!"a system call");
     return 0;
 }
@@ -307,7 +332,7 @@ static void manager_step() {
         case 15: CHECK(chosen_id == rows[1].id && top == 0); return;
     }
     num_ended = 0;
-    if (step == 3000) { press(KEY_ESCAPE); return; }
+    if (step >= 3000) { press(KEY_ESCAPE); return; } // once more if there is a box
     if (rand() % 5 == 0) {
         int place = rand() % num_running;
         wait_a_second();
@@ -330,11 +355,66 @@ static void test_manager() {
     next_step = manager_step;
     int result = setjmp(over);
     if (result == 0) taskmanager_main();
-    CHECK(result == 1 && step == 3000);
+    CHECK(result == 1 && step >= 3000);
 
     has_desktop = false;
     printed[0] = '\0';
     CHECK(taskmanager_main() == 1 && strstr(printed, "tasks"));
+}
+
+// ---- Services ----
+
+static void add_service(const char* name, enum ServiceState state, bool is_on, const char* text) {
+    struct ServiceInfo* service = &real_services[num_services++];
+    memset(service, 0, sizeof(*service));
+    strcpy(service->name, name); strcpy(service->message, text); strcpy(service->run, "/programs/x 80");
+    service->state = state; service->starts_at_boot = is_on;
+}
+
+static void services_step() {
+    int row = TAB_ROWS + 2, buttons = window_rows - 2;
+
+    switch (step++) {
+        case 0: click_at(13, 1); return;
+        case 1: CHECK(is_services); save("services"); click_at(2, buttons); return; // none is chosen
+        case 2: CHECK(last_action == 0); click_at(5, row + 1); return;
+        case 3: save("services-chosen"); click_at(2, buttons); return;
+        case 4: CHECK(last_action == SERVICE_STOP && strcmp(last_name, "db") == 0); press(KEY_UP); return;
+        case 5: click_at(2, buttons); return;
+        case 6: CHECK(last_action == SERVICE_START && strcmp(last_name, "bad") == 0); save("services-problem"); click_at(11, buttons); return;
+        case 7: CHECK(last_action == SERVICE_TURN_ON); click_at(22, buttons); return;
+        case 8: CHECK(strcmp(opened, "/boot/services/bad.log") == 0); press(KEY_DELETE); last_action = 0; return;
+        case 9: CHECK(last_action == 0); press(KEY_ESCAPE); return; // it asks first
+        case 10: CHECK(last_action == 0 && is_services); press(KEY_LEFT); return;
+        case 11: CHECK(!is_services); press(KEY_RIGHT); return;
+        case 12: real.is_admin = 0; press(KEY_LEFT); wait_a_second(); return;
+        case 13: press(KEY_RIGHT); return;
+        case 14: press(KEY_DOWN); return;
+        case 15: click_at(2, buttons); return;
+        case 16: press(KEY_DELETE); return;
+        case 17: CHECK(last_action == 0); num_services = 0; wait_a_second(); return;
+    }
+    num_ended = 0;
+    if (step >= 800) { press(KEY_ESCAPE); return; }
+    if (step % 9 == 0) { num_services = rand() % SERVICES_MOST; wait_a_second(); real_services[rand() % 5].state = rand() % 9; }
+    give_any_key();
+    if (next_key_to_give == 'q' || next_key_to_give == KEY_ESCAPE) next_key_to_give = KEY_DOWN;
+}
+
+static void test_services() {
+    has_desktop = true;
+    columns_now = 80; rows_now = 25;
+    reset();
+    is_services = false;
+    step = 0;
+    add_service("bad", SERVICE_FAILED, false, "gave up, because it ended too often");
+    add_service("db", SERVICE_RUNNING, true, "");
+    add_service("web", SERVICE_WAITING, true, "waits for db");
+    for (int i = 3; i < SERVICES_MOST; i++) { add_service("a-service-with-long-nam", i % 5, i % 2, "a message with many words in it"); real_services[i].name[0] = 'a' + i; }
+    next_step = services_step;
+    int result = setjmp(over);
+    if (result == 0) taskmanager_main();
+    CHECK(result == 1 && step >= 800);
 }
 
 int main(int argc, char** argv) {
@@ -343,6 +423,7 @@ int main(int argc, char** argv) {
     test_words();
     test_pcinfo();
     test_manager();
+    test_services();
     printf("All computer tests passed\n");
     return 0;
 }

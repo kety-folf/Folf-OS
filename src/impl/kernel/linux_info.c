@@ -204,6 +204,11 @@ int64_t linux_get_random(uint64_t address, uint64_t size) {
 }
 
 int64_t linux_get_user() {
+    const struct Identity* identity = tasks_current()->identity;
+
+    if (identity != NULL) {
+        return USER_NORMAL + identity->service; // so they can't use each other's shared memory
+    }
     return !permissions_is_portable() && permissions_is_admin() ? USER_ADMIN : USER_NORMAL;
 }
 

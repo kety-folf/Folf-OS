@@ -10,15 +10,23 @@
 
 #define TEXT_SCREEN ((uint16_t*) 0xB8000ull)
 
-static struct Console consoles[MAX_CONSOLES];
-static struct Console* volatile focused = &consoles[0];
+static struct Console main_console;
+static struct Console background;
+static struct Console* others[MAX_CONSOLES]; // they get their memory when they are first needed
+static struct Console* volatile focused = &main_console;
 static bool is_crashing = false;
 
 #define EMPTY_CELL (' ' | PRINT_COLOR_WHITE << 8)
 
 void console_init() {
-    struct Console* console = &consoles[0];
+    struct Console* console = &main_console;
     struct Graphics graphics;
+
+    background.is_used = true;
+    background.cells = background.memory;
+    background.stride = VGA_WIDTH;
+    background.columns = VGA_WIDTH;
+    background.rows = VGA_HEIGHT;
 
     console->is_used = true;
     console->cells = TEXT_SCREEN;
@@ -36,22 +44,36 @@ void console_init() {
 }
 
 struct Console* console_main() {
-    return &consoles[0];
+    return &main_console;
+}
+
+struct Console* console_background() {
+    return &background;
 }
 
 struct Console* console_current() {
     const struct Task* task = tasks_current();
 
-    return is_crashing || task == NULL || task->console == NULL ? &consoles[0] : task->console;
+    return is_crashing || task == NULL || task->console == NULL ? &main_console : task->console;
 }
 
 struct Console* console_open() {
+    static uint32_t last_id = 0;
+
     for (int i = 1; i < MAX_CONSOLES; i++) {
-        struct Console* console = &consoles[i];
+        if (others[i] == NULL) {
+            others[i] = pages_alloc((sizeof(struct Console) + PAGE_SIZE - 1) / PAGE_SIZE);
+            if (others[i] == NULL) {
+                return NULL;
+            }
+            others[i]->is_used = false;
+        }
+        struct Console* console = others[i];
 
         if (!console->is_used) {
             memset(console, 0, sizeof(*console));
             console->is_used = true;
+            console->id = ++last_id;
             console->cells = console->memory;
             console->stride = CONSOLE_MAX_COLUMNS;
             console->columns = VGA_WIDTH;
@@ -67,7 +89,12 @@ struct Console* console_open() {
 }
 
 int console_number(const struct Console* console) {
-    return console != NULL ? console - consoles : 0;
+    for (int i = 1; i < MAX_CONSOLES; i++) {
+        if (console != NULL && others[i] == console) {
+            return i;
+        }
+    }
+    return console == &background ? MAX_CONSOLES : 0;
 }
 
 #define KEEP_FREE_PAGES 256 // 1 MB for everything else
@@ -170,7 +197,7 @@ static bool is_on_video_card(const struct Console* console) {
 }
 
 void console_move_main(bool to_memory) {
-    struct Console* console = &consoles[0];
+    struct Console* console = &main_console;
     uint16_t* old = console->cells;
 
     if (text_screen_exists()) {
@@ -186,7 +213,7 @@ void console_move_main(bool to_memory) {
 
 void console_start_crash() {
     is_crashing = true;
-    consoles[0].is_game_shown = false;
+    main_console.is_game_shown = false;
 }
 
 bool console_is_crashing() {

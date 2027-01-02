@@ -2,6 +2,7 @@
 #include "layout.h"
 #include "pages.h"
 #include "processors.h"
+#include "shared_memory.h"
 #include "program.h"
 #include "string.h"
 #include "tasks.h"
@@ -11,6 +12,8 @@
 #define PAGE_USER (1ull << 2)
 #define PAGE_KEPT_FREE (1ull << 9) // the CPU ignores this; there is no page
 #define PAGE_LEAVING (1ull << 10) // ignored too: taken away, but not freed yet
+#define PAGE_SHARED (1ull << 11) // ignored: other programs may have it too
+#define PAGE_PROTECTED (1ull << 52) // ignored: shared, and must never become writable
 #define PAGE_NO_RUN (1ull << 63)
 #define ADDRESS_MASK 0x000FFFFFFFFFF000ull
 
@@ -41,6 +44,10 @@ static uint64_t* low_tables[MAX_LOW]; // the first ones, or NULL
 
 static void* reach(uint64_t entry) {
     return (void*) (REAL_MEMORY + (entry & ADDRESS_MASK));
+}
+
+uint8_t* user_memory_reach(uint64_t page) {
+    return reach(page);
 }
 
 // Make the CPU forget pages it remembered.
@@ -178,6 +185,10 @@ void user_memory_create() {
 static void free_table(uint64_t entry, int level) {
     uint64_t* table = (uint64_t*) (entry & ADDRESS_MASK);
 
+    if (level == 0 && (entry & PAGE_SHARED)) {
+        shared_memory_remove_user((uint64_t) table);
+        return;
+    }
     for (int i = 0; level > 0 && i < TABLE_SIZE; i++) {
         if (table[i] & PAGE_PRESENT) {
             free_table(table[i], level - 1);
@@ -195,10 +206,16 @@ void user_memory_destroy() {
     if (entry & PAGE_PRESENT) {
         free_table(entry, 3);
     }
+    shared_memory_clean();
 }
 
 // Copy a table and everything in it. Returns 0 if there isn't enough memory.
 static uint64_t copy_table(uint64_t entry, int level) {
+    if (level == 0 && (entry & PAGE_SHARED)) {
+        shared_memory_add_user(entry & ADDRESS_MASK);
+        return entry;
+    }
+
     const uint64_t* from = (const uint64_t*) (entry & ADDRESS_MASK);
     uint64_t* to = tasks_current()->is_stop_wanted ? NULL : level == 0 ? pages_alloc_for_program(PROGRAM_KEEP_FREE_PAGES)
         : pages_available_for_kernel() > PROGRAM_KEEP_FREE_PAGES ? pages_alloc(1) : NULL;
@@ -420,11 +437,45 @@ bool user_memory_set_page(uint64_t address, bool can_read, bool can_write, bool 
         }
     }
 
+    if (can_write && (*entry & PAGE_SHARED)) {
+        if (*entry & PAGE_PROTECTED) {
+            return false;
+        }
+        shared_memory_will_change(*entry & ADDRESS_MASK);
+    }
+
     // a page that the program can't use keeps what is in it
-    *entry &= ADDRESS_MASK;
+    *entry &= ADDRESS_MASK | PAGE_SHARED | PAGE_PROTECTED;
     *entry |= PAGE_PRESENT | (is_usable ? PAGE_USER : 0) | (can_write ? PAGE_WRITABLE : 0);
     *entry |= has_no_run && !can_run ? PAGE_NO_RUN : 0;
     return true;
+}
+
+bool user_memory_set_shared(uint64_t address, uint64_t page, bool can_read, bool can_write, bool can_run, bool is_protected) {
+    uint64_t* entry = is_user_address(address) ? find_page(address, true) : NULL;
+
+    if (entry == NULL || *entry != 0) {
+        return false;
+    }
+    *entry = page | PAGE_PRESENT | PAGE_SHARED | (is_protected ? PAGE_PROTECTED : 0);
+    shared_memory_add_user(page);
+    return user_memory_set_page(address, can_read, can_write, can_run);
+}
+
+static uint64_t find_shared_entry(uint64_t address) {
+    uint64_t* entry = is_user_address(address) ? find_page(address, false) : NULL;
+
+    return entry != NULL && (*entry & PAGE_PRESENT) && (*entry & PAGE_SHARED) ? *entry : 0;
+}
+
+uint64_t user_memory_find_shared(uint64_t address) {
+    uint64_t entry = find_shared_entry(address);
+
+    return entry != 0 ? (entry & ADDRESS_MASK) + address % PAGE_SIZE : 0;
+}
+
+bool user_memory_is_protected(uint64_t address) {
+    return find_shared_entry(address) & PAGE_PROTECTED;
 }
 
 bool user_memory_is_taken(uint64_t address) {
@@ -464,11 +515,15 @@ static bool remove_pages(uint64_t start, uint64_t end, bool is_freeing) {
             continue;
         }
         if (is_freeing && (*entry & PAGE_LEAVING)) {
-            pages_free((void*) (*entry & ADDRESS_MASK), 1);
+            if (*entry & PAGE_SHARED) {
+                shared_memory_remove_user(*entry & ADDRESS_MASK);
+            } else {
+                pages_free((void*) (*entry & ADDRESS_MASK), 1);
+            }
             *entry = 0;
         } else if (!is_freeing) {
             is_any |= *entry & PAGE_PRESENT;
-            *entry = *entry & PAGE_PRESENT ? (*entry & ADDRESS_MASK) | PAGE_LEAVING : 0;
+            *entry = *entry & PAGE_PRESENT ? (*entry & (ADDRESS_MASK | PAGE_SHARED)) | PAGE_LEAVING : 0;
         }
         address += PAGE_SIZE;
     }
@@ -481,6 +536,7 @@ void user_memory_remove(uint64_t start, uint64_t end) {
     if (remove_pages(start, end, false)) {
         user_memory_changed();
         remove_pages(start, end, true);
+        shared_memory_clean();
     }
 }
 

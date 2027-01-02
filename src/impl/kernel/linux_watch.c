@@ -209,7 +209,7 @@ static uint64_t get_news(const struct LinuxFile* file, uint32_t wanted) {
     if (linux_is_event(file)) {
         return linux_event_news(file, wanted);
     }
-    return file->stream != NULL ? stream_news(file->stream) : linux_terminal_news();
+    return file->stream != NULL ? stream_news(file->stream) : linux_terminal_news(file);
 }
 
 // What to tell the program about one file now. 0 is nothing.

@@ -16,6 +16,7 @@ enum LinuxProblem {
     LINUX_NO_PROGRAM = -3,
     LINUX_INTERRUPTED = -4,
     LINUX_DEVICE_ERROR = -5,
+    LINUX_NO_ADDRESS = -6, // nothing is there, such as no terminal
     LINUX_TOO_LONG = -7,
     LINUX_NOT_A_PROGRAM = -8,
     LINUX_BAD_FILE = -9,
@@ -40,10 +41,13 @@ enum LinuxProblem {
     LINUX_NO_READER = -32,
     LINUX_OUT_OF_RANGE = -33,
     LINUX_RESULT_TOO_BIG = -34,
+    LINUX_DEADLOCK = -35,
     LINUX_NAME_TOO_LONG = -36,
+    LINUX_NO_LOCKS = -37,
     LINUX_UNKNOWN_CALL = -38,
     LINUX_NOT_EMPTY = -39,
     LINUX_LOOP = -40,
+    LINUX_NUMBER_TOO_BIG = -75,
     LINUX_NOT_A_SOCKET = -88,
     LINUX_NO_RECEIVER = -89,
     LINUX_TOO_LONG_MESSAGE = -90,
@@ -59,6 +63,7 @@ enum LinuxProblem {
     LINUX_CUT = -104,
     LINUX_IS_CONNECTED = -106,
     LINUX_NOT_CONNECTED = -107,
+    LINUX_TOO_MANY_INSIDE = -109, // files in files that are on their way
     LINUX_TIME_IS_UP = -110,
     LINUX_REFUSED = -111,
     LINUX_UNREACHABLE = -113,
@@ -96,12 +101,19 @@ int64_t linux_file_settings(uint64_t number, int command, uint64_t value);
 int64_t linux_device_settings(uint64_t number, uint64_t command, uint64_t address);
 
 int64_t linux_make_pipe(uint64_t address, int flags);
+int64_t linux_make_memory_file(uint64_t name, int flags);
 
 // Get a number for a socket, or close it if that doesn't work.
 int64_t linux_add_socket(struct Socket* socket, int flags);
+int64_t linux_add_stream(enum LinuxFileKind kind, struct Stream* stream, int flags);
 
 // Get a number for something else. data belongs to the kind, and stays the caller's if it fails.
 int64_t linux_add_file(enum LinuxFileKind kind, void* data, int flags);
+
+// Send a file to another program: keep it, and there give it a number, or release it.
+void linux_keep_file(struct LinuxFile* file);
+int64_t linux_release_file(struct LinuxFile* file);
+int64_t linux_give_number(struct LinuxFile* file, bool close_on_start);
 
 // Something happened to an open folder, see fat.h.
 void linux_tell_folder(const struct LinuxFile* file, enum FatChange change);
@@ -131,6 +143,20 @@ void linux_release_files(struct LinuxThread* thread);
 
 // The same, but only until this call waits. For calls that ask again after that.
 struct LinuxFile* linux_look_at_file(uint64_t number);
+
+// ---- linux_locks.c ----
+
+int64_t linux_lock_part(uint64_t number, int command, uint64_t address);
+int64_t linux_lock_file(uint64_t number, int how);
+
+// Nobody has this open any more.
+void linux_forget_locks(const struct LinuxFile* file);
+
+// The program closed one of its numbers for this file.
+void linux_forget_program_locks(const struct LinuxProgram* program, const struct LinuxFile* file);
+
+// The program became another one.
+void linux_move_locks(const struct LinuxProgram* to, const struct LinuxProgram* from);
 
 // ---- linux_sockets.c ----
 
@@ -182,6 +208,13 @@ int64_t linux_set_times(int folder, uint64_t path, uint64_t times);
 int64_t linux_list_folder(uint64_t number, uint64_t address, uint64_t size);
 int64_t linux_make_folder(int folder, uint64_t path);
 int64_t linux_remove(int folder, uint64_t path, bool is_folder);
+// A second name for a file. These drives can't do that, except for shared memory, where the
+// C library gives a new one its real name like this. Then it only gets another name.
+int64_t linux_add_name(int old_folder, uint64_t old_path, int new_folder, uint64_t new_path);
+
+// The place for something in /dev/shm.
+bool linux_find_shared_name(const char* path, struct Location* location);
+
 int64_t linux_rename(int old_folder, uint64_t old_path, int new_folder, uint64_t new_path, uint32_t flags);
 int64_t linux_get_folder(uint64_t address, uint64_t size);
 int64_t linux_change_folder(uint64_t path);
@@ -194,20 +227,35 @@ int64_t linux_map(uint64_t address, uint64_t size, int access, int flags, uint64
 int64_t linux_unmap(uint64_t address, uint64_t size);
 int64_t linux_protect(uint64_t address, uint64_t size, int access);
 int64_t linux_check_memory(uint64_t address, uint64_t size, uint64_t answer);
+int64_t linux_save_memory(uint64_t address, uint64_t size, int flags);
+
+// Give the program all of this, at any address if it is 0. access is as for linux_map.
+struct SharedMemory;
+int64_t linux_map_shared(struct SharedMemory* memory, uint64_t address, uint64_t size, int access, bool is_protected);
+
+// ---- linux_segments.c ----
+
+int64_t linux_find_segment(int32_t key, uint64_t size, int flags);
+int64_t linux_use_segment(int32_t number, uint64_t address, int flags);
+int64_t linux_leave_segment(uint64_t address);
+int64_t linux_change_segment(int32_t number, int command, uint64_t address);
 
 // ---- linux_terminal.c ----
 
 #define LINUX_TERMINAL_NUMBER 0x8800 // of the device, plus the number of the console
 
 void linux_terminal_init(struct LinuxTerminal* terminal);
-int64_t linux_terminal_read(uint8_t* data, uint64_t size);
-int64_t linux_terminal_write(const uint8_t* data, uint64_t size);
-int64_t linux_terminal_settings(uint64_t command, uint64_t address);
+// These are for open files that are a window. It may be gone.
+bool linux_terminal_exists(const struct LinuxFile* file);
+int64_t linux_terminal_read(const struct LinuxFile* file, uint8_t* data, uint64_t size);
+int64_t linux_terminal_write(const struct LinuxFile* file, const uint8_t* data, uint64_t size);
+int64_t linux_terminal_settings(const struct LinuxFile* file, uint64_t command, uint64_t address);
+void linux_release_input(struct LinuxInput* input);
 
 // True if something was typed that the program hasn't read.
-bool linux_terminal_has_keys();
+bool linux_terminal_has_keys(const struct LinuxFile* file);
 bool linux_terminal_uses_window(const struct Task* task); // all of it, like an editor does
-uint64_t linux_terminal_news(); // changes with every key
+uint64_t linux_terminal_news(const struct LinuxFile* file); // changes with every key
 
 // ---- linux_watch.c ----
 
@@ -291,6 +339,18 @@ int64_t linux_wait_time(uint64_t address, uint64_t count, uint64_t time_address)
 // urgent. In the older call, the time is in millionths and is replaced by what is left.
 int64_t linux_select(int count, const uint64_t sets[3], uint64_t time_address, bool is_old);
 
+// ---- linux_terminals.c ----
+
+// Open a file in /dev that is a terminal. stream stays NULL for the window.
+struct Stream;
+int64_t linux_open_terminal(const char* name, int flags, struct Stream** stream);
+int linux_terminal_number(const char* name); // from /dev/pts/12, or -1
+int64_t linux_made_terminal_settings(struct Stream* stream, uint64_t command, uint64_t address);
+
+// The program with this number ends, or wants no terminal any more.
+void linux_terminal_leave(struct LinuxProgram* leaving, int number);
+int64_t linux_get_session(int64_t number);
+
 // ---- linux_threads.c ----
 
 int64_t linux_start_thread(uint64_t flags, uint64_t stack, uint64_t parent_number, uint64_t own_number, uint64_t pointer);
@@ -335,11 +395,18 @@ int64_t linux_send_thread_signal(int64_t program_number, int64_t number, uint64_
 void linux_run_signals(struct CpuState* state, int64_t call);
 int64_t linux_end_signal(struct CpuState* state);
 
+// Another stack for the functions of signals, such as for when the normal one is full
+int64_t linux_set_signal_stack(const struct CpuState* state, uint64_t address, uint64_t old);
+
+// The program did something that the CPU doesn't allow. False if it has no function for that.
+bool linux_catch_problem(struct CpuState* state, int signal, int reason, uint64_t address);
+
 // ---- linux_start.c ----
 
 int64_t linux_fork(uint64_t flags, uint64_t stack, uint64_t parent_number, uint64_t child_number, uint64_t pointer);
 void linux_run_copy(); // where a new task starts, with the registers from start_state
 int64_t linux_replace(uint64_t path, uint64_t arguments, uint64_t settings);
+int64_t linux_wait_any_child(int kind, int64_t which, uint64_t address, int options, uint64_t usage); // waitid
 int64_t linux_wait_child(int64_t which, uint64_t address, int options, uint64_t usage);
 
 int64_t linux_get_group(int64_t number);

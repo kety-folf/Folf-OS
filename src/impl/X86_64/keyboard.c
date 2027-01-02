@@ -311,7 +311,11 @@ void keyboard_handle_key(uint8_t key, bool was_extended, bool pressed) {
                 tasks_interrupt_group(task, SIGNAL_INTERRUPT);
             }
         } else if (key == KEY_Z) {
-            console->is_background_wanted = true;
+            struct Task* task = console->foreground;
+
+            if (task != console->owner) {
+                tasks_interrupt_group(task, SIGNAL_PAUSE_KEY);
+            }
         } else if (console->foreground->wants_control_keys && get_control_key(keyboard_map[key]) != 0) {
             add_typed(get_control_key(keyboard_map[key])); // the same numbers as on Linux
         }
@@ -444,11 +448,6 @@ void keyboard_forget() {
     }
 }
 
-bool keyboard_take_background_key() {
-    // in one step, so that a key pressed right now isn't lost
-    return __atomic_exchange_n(&console_current()->is_background_wanted, false, __ATOMIC_SEQ_CST);
-}
-
 bool keyboard_take_stop_key() {
     struct Console* console = console_current();
     bool was_pressed = __atomic_exchange_n(&console->is_stop_pressed, false, __ATOMIC_SEQ_CST);
@@ -518,13 +517,17 @@ char keyboard_read_char() {
     struct Console* console = console_current();
     bool is_owner = task == console->owner;
 
+    if (console == console_background()) {
+        return KEY_END_OF_INPUT; // nobody can type there
+    }
+
     while (1) {
-        if (tasks_is_interrupted() || (is_owner && console->is_closing)) {
+        if (tasks_is_interrupted() || ((is_owner || task->own_console != NULL) && console->is_closing)) {
             return KEY_STOP;
         }
         // whoever reads in a group also decides which keys there are
         program_take_foreground();
-        if (console->foreground == task && keyboard_has_typed()) {
+        if ((console->foreground == task || task->own_console != NULL) && keyboard_has_typed()) {
             break;
         }
         if (idle_function != NULL && is_owner) {

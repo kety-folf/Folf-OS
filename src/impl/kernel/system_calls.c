@@ -16,6 +16,7 @@
 #include "program.h"
 #include "program_call.h"
 #include "screen_size.h"
+#include "services.h"
 #include "socket_call.h"
 #include "streams.h"
 #include "string.h"
@@ -98,6 +99,10 @@ enum SystemCall {
     CALL_NETWORK_CONNECT = 68,
     CALL_MOUSE = 69,
     CALL_WHO_EXACTLY = 70,
+    // 71 is used by a version that isn't finished
+    CALL_SERVICE = 72,
+    CALL_SERVICE_CHANGE = 73,
+    CALL_IS_STOP_WANTED = 74,
 };
 
 // Let others run after this much work
@@ -117,7 +122,7 @@ static int64_t print_problem(int64_t problem) {
 static int64_t call_sleep(uint64_t time) {
     uint64_t start = timer_ms();
 
-    while (timer_ms() - start < time && !tasks_current()->is_stop_wanted) {
+    while (timer_ms() - start < time && !tasks_is_interrupted()) {
         timer_rest();
     }
 
@@ -195,8 +200,47 @@ static int64_t call_write(uint64_t file, uint64_t address, uint64_t size) {
     }
 }
 
+// A service has no window, and nobody has to be there to look at it. So it can't do anything
+// to the screen, the keyboard or the clipboard.
+static bool needs_person(uint64_t number) {
+    switch (number) {
+        case CALL_SHOW:
+        case CALL_SET_CHARACTERS:
+        case CALL_NEXT_KEY:
+        case CALL_IS_KEY_DOWN:
+        case CALL_BEEP:
+        case CALL_SCREEN_SHOW:
+        case CALL_ANY_KEY:
+        case CALL_SCREEN_PIXELS:
+        case CALL_CLICK:
+        case CALL_BACKGROUND_SET:
+        case CALL_SCREEN_CHOOSE:
+        case CALL_OPEN_WINDOW:
+        case CALL_ASK_FOR:
+        case CALL_KEY_WITHIN:
+        case CALL_CLIPBOARD_PUT:
+        case CALL_CLIPBOARD_GET:
+        case CALL_MOUSE:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Once a program has asked this, it has to end itself when someone stops it. If that takes
+// too long, it is stopped anyway.
+static int64_t is_stop_wanted() {
+    struct Task* program = tasks_program(tasks_current());
+
+    __atomic_or_fetch(&program->signals_caught, SIGNAL_BIT(SIGNAL_TERMINATE), __ATOMIC_SEQ_CST);
+    return ((tasks_current()->signals_waiting | program->signals_waiting | program->signals_for_any) & SIGNAL_BIT(SIGNAL_TERMINATE)) != 0;
+}
+
 // Nothing from a program can be trusted. Every address is checked before use.
 static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
+    if (tasks_current()->identity != NULL && needs_person(number)) {
+        return -(int64_t) FAT_NOT_ALLOWED;
+    }
     switch (number) {
         case CALL_EXIT:
             program_exit((int) a);
@@ -342,6 +386,12 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return network_call_connect();
         case CALL_MOUSE:
             return mouse_call_change(a, b, c);
+        case CALL_SERVICE:
+            return service_call_get(a, b, c);
+        case CALL_SERVICE_CHANGE:
+            return service_call_do(a, b);
+        case CALL_IS_STOP_WANTED:
+            return is_stop_wanted();
         case CALL_WHO_EXACTLY:
             return socket_call_who_exactly(a, b);
         default:
@@ -357,6 +407,7 @@ void system_call(struct CpuState* state) {
     // Linux programs have their own calls (see linux_calls.c)
     state->rax = tasks_current()->linux_program == NULL
         ? run_call(state->rax, state->rdi, state->rsi, state->rdx) : PROBLEM_BAD_CALL;
+    tasks_wait_if_paused();
     if (tasks_current()->is_stop_wanted) {
         program_stop();
     }

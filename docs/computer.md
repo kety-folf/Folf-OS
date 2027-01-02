@@ -24,6 +24,7 @@ Press Ctrl+Shift+Esc, or type `taskmanager`. It measures once a second.
 | Choose a program | Click it | Arrow keys |
 | End it | **End program** | Del |
 | Sort | Click the name of a column | Tab |
+| See the [services](services.md) | The tab **Services** | Left and right arrow |
 | Close | The X | Esc |
 
 - **Processor** is the part of the whole computer. With four threads, a program that is
@@ -45,6 +46,7 @@ asks for it.
 |---|---|
 | `programs/built_in/pcinfo.c` | PC info |
 | `programs/built_in/taskmanager.c` | The task manager |
+| `programs/built_in/taskmanager/services_tab.c` | Its list of services |
 | `programs/lib/computer.h` | What other programs can use too |
 | `kernel/computer_call.c` | Collects everything |
 | `kernel/tasks.c` | Measures how long programs run |

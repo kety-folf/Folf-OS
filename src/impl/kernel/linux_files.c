@@ -7,6 +7,7 @@
 #include "permissions.h"
 #include "random.h"
 #include "shared_files.h"
+#include "shared_memory.h"
 #include "sockets.h"
 #include "streams.h"
 #include "string.h"
@@ -64,7 +65,7 @@ bool linux_can_write(const struct LinuxFile* file) {
 
 // Something that comes from another program or computer, so it has no positions
 static bool is_flow(const struct LinuxFile* file) {
-    return file->kind == LINUX_PIPE || file->kind == LINUX_SOCKET;
+    return file->kind == LINUX_PIPE || file->kind == LINUX_SOCKET || (file->kind == LINUX_TERMINAL && file->stream != NULL);
 }
 
 // ---- Opening and closing ----
@@ -80,10 +81,7 @@ static int find_number(uint64_t lowest) {
 }
 
 static bool is_terminal(const char* name) {
-    static const char start[] = "/dev/pts/";
-
-    return strcmp(name, "/dev/tty") == 0 || (memcmp(name, start, sizeof(start) - 1) == 0
-        && name[sizeof(start) - 1] == '0' + console_number(console_current()) && name[sizeof(start)] == '\0');
+    return strcmp(name, "/dev/tty") == 0 || strcmp(name, "/dev/ptmx") == 0 || strcmp(name, "/dev/pts/ptmx") == 0 || linux_terminal_number(name) >= 0;
 }
 
 static enum LinuxFileKind find_device(const char* name) {
@@ -151,6 +149,7 @@ static int64_t open_location(struct LinuxFile* file, const struct Location* loca
     }
     if (file->flags & FLAG_EMPTY) {
         result = shared_file_cut(file->file, 0);
+        shared_memory_cut(file->file, 0);
         if (!is_new) {
             fat_tell(volume, shared_file_entry(file->file), FAT_WAS_WRITTEN);
         }
@@ -186,6 +185,11 @@ static struct LinuxFile* make_file(enum LinuxFileKind kind, int flags) {
 }
 
 // Where programs look for the certificates to trust. Each Linux has its own place.
+static void use_window(struct LinuxFile* file, struct LinuxInput* input) {
+    file->input = input;
+    input->users++;
+}
+
 static bool is_certificate_list(const char* name) {
     return strcmp(name, "/etc/ssl/certs/ca-certificates.crt") == 0 || strcmp(name, "/usr/lib/ssl/cert.pem") == 0
         || strcmp(name, "/etc/ssl/cert.pem") == 0 || strcmp(name, "/etc/pki/tls/certs/ca-bundle.crt") == 0;
@@ -237,11 +241,12 @@ void linux_tell_folder(const struct LinuxFile* file, enum FatChange change) {
     }
 }
 
-static int64_t release(struct LinuxFile* file) {
+int64_t linux_release_file(struct LinuxFile* file) {
     if (--file->users > 0) {
         return 0;
     }
     linux_forget_watched(file);
+    linux_forget_locks(file);
     if (file->kind == LINUX_WATCH) {
         linux_close_watch(file->watch);
     } else if (linux_is_event(file)) {
@@ -250,9 +255,25 @@ static int64_t release(struct LinuxFile* file) {
         linux_tell_folder(file, FAT_READER_CLOSED);
     }
     enum FatResult result = stream_release(file->stream);
+    linux_release_input(file->input);
     memory_free(file->made);
     memory_free(file);
     return linux_problem(result);
+}
+
+void linux_keep_file(struct LinuxFile* file) {
+    file->users++;
+}
+
+int64_t linux_give_number(struct LinuxFile* file, bool close_on_start) {
+    int number = find_number(0);
+
+    if (number >= 0) {
+        linux_keep_file(file);
+        program()->numbers[number] = file;
+        program()->close_on_start[number] = close_on_start;
+    }
+    return number;
 }
 
 // Open something in /proc that isn't on a disk. If that is an open file, it gets one more
@@ -321,13 +342,60 @@ int64_t linux_open(int folder, uint64_t path, int flags) {
             memory_free(file);
             return result;
         }
+    } else if (device == LINUX_TERMINAL) {
+        int64_t result = linux_open_terminal(start, flags, &file->stream);
+        if (result != 0) {
+            memory_free(file);
+            return result;
+        }
+        if (file->stream == NULL) {
+            use_window(file, program()->input);
+        }
     }
 
     // another thread may have taken the one that was free
     int number = find_number(0);
     if (number < 0) {
-        release(file);
+        linux_release_file(file);
         return number;
+    }
+    set_number(number, file);
+    return number;
+}
+
+// A file without a name, which is gone when nobody has it any more.
+int64_t linux_make_memory_file(uint64_t name, int flags) {
+    int number = find_number(0);
+    char text[250];
+    uint32_t random;
+    struct Location location;
+    struct FatEntry entry;
+
+    if (flags & ~(1 | 2)) { // close on start, and allow seals, which we don't have
+        return LINUX_BAD_VALUE;
+    }
+    if (!user_memory_copy_text(name, text, sizeof(text))) {
+        return user_memory_check(name, 1, false) ? LINUX_BAD_VALUE : LINUX_BAD_ADDRESS;
+    }
+    struct LinuxFile* file = number < 0 ? NULL : make_file(LINUX_NOTHING, FLAG_BOTH | FLAG_CREATE | FLAG_NEW | (flags & 1 ? FLAG_CLOSE_ON_START : 0));
+    if (file == NULL) {
+        return number < 0 ? number : LINUX_NO_MEMORY;
+    }
+
+    random_bytes((uint8_t*) &random, sizeof(random));
+    static const char start[] = "/memory-";
+    memcpy(text, start, sizeof(start));
+    for (int i = 0; i < 8; i++) {
+        text[sizeof(start) - 1 + i] = "0123456789abcdef"[random >> (4 * i) & 15];
+    }
+    text[sizeof(start) + 7] = '\0';
+    int64_t result = linux_find_shared_name(text, &location) ? open_location(file, &location) : LINUX_NOT_FOUND;
+    if (result < 0) {
+        memory_free(file);
+        return result;
+    }
+    if (fat_find(&location.drive->volume, location.path, &entry) == FAT_OK) {
+        shared_files_remove(location.drive, &entry);
     }
     set_number(number, file);
     return number;
@@ -397,10 +465,23 @@ int64_t linux_add_socket(struct Socket* socket, int flags) {
     return number;
 }
 
+int64_t linux_add_stream(enum LinuxFileKind kind, struct Stream* stream, int flags) {
+    int number = find_number(0);
+    struct LinuxFile* file = number < 0 ? NULL : make_file(kind, flags);
+
+    if (file == NULL) {
+        stream_release(stream);
+        return number < 0 ? number : LINUX_NO_MEMORY;
+    }
+    file->stream = stream;
+    set_number(number, file);
+    return number;
+}
+
 // What the command line gave a program, as an open file.
 static struct LinuxFile* make_first(struct Stream* stream, int flags) {
     enum LinuxFileKind kind = stream == NULL ? LINUX_TERMINAL : stream->kind == STREAM_FILE ? LINUX_FILE
-        : stream->kind == STREAM_NOTHING ? LINUX_NULL : stream->kind == STREAM_SOCKET ? LINUX_SOCKET : LINUX_PIPE;
+        : stream->kind == STREAM_NOTHING ? LINUX_NULL : stream->kind == STREAM_SOCKET ? LINUX_SOCKET : stream->kind == STREAM_TERMINAL ? LINUX_TERMINAL : LINUX_PIPE;
     struct LinuxFile* file = make_file(kind, stream != NULL && stream->is_adding ? flags | FLAG_APPEND : flags);
 
     if (file != NULL && stream != NULL) {
@@ -411,10 +492,14 @@ static struct LinuxFile* make_first(struct Stream* stream, int flags) {
 }
 
 bool linux_open_first(struct LinuxProgram* new_program, const struct Task* task) {
-    struct LinuxFile* terminal = make_file(LINUX_TERMINAL, FLAG_BOTH);
+    bool has_window = task->identity == NULL; // what a service prints goes to its log, also problems
+    struct LinuxFile* terminal = has_window ? make_file(LINUX_TERMINAL, FLAG_BOTH) : make_first(task->output, FLAG_WRITE_ONLY);
 
     if (terminal == NULL) {
         return false;
+    }
+    if (terminal->stream == NULL) {
+        use_window(terminal, new_program->input);
     }
     new_program->numbers[2] = terminal;
     for (int i = 0; i < 2; i++) {
@@ -437,7 +522,8 @@ int64_t linux_close(uint64_t number) {
         return LINUX_BAD_FILE;
     }
     program()->numbers[number] = NULL;
-    return release(file);
+    linux_forget_program_locks(program(), file);
+    return linux_release_file(file);
 }
 
 #define RANGE_OWN_LIST 2 // nobody else has the same one here
@@ -463,7 +549,7 @@ void linux_release_files(struct LinuxThread* thread) {
 
         if (file != NULL) {
             thread->used[i] = NULL;
-            release(file);
+            linux_release_file(file);
         }
     }
 }
@@ -471,7 +557,8 @@ void linux_release_files(struct LinuxThread* thread) {
 void linux_close_all(struct LinuxProgram* ending) {
     for (int i = 0; i < LINUX_FILES; i++) {
         if (ending->numbers[i] != NULL) {
-            release(ending->numbers[i]);
+            linux_forget_program_locks(ending, ending->numbers[i]);
+            linux_release_file(ending->numbers[i]);
             ending->numbers[i] = NULL;
         }
     }
@@ -480,7 +567,8 @@ void linux_close_all(struct LinuxProgram* ending) {
 void linux_close_on_start(struct LinuxProgram* old) {
     for (int i = 0; i < LINUX_FILES; i++) {
         if (old->numbers[i] != NULL && old->close_on_start[i]) {
-            release(old->numbers[i]);
+            linux_forget_program_locks(old, old->numbers[i]);
+            linux_release_file(old->numbers[i]);
             old->numbers[i] = NULL;
         }
     }
@@ -517,7 +605,8 @@ int64_t linux_set_number(uint64_t number, uint64_t wanted, bool close_on_start) 
     program()->numbers[wanted] = file;
     program()->close_on_start[wanted] = close_on_start;
     if (old != NULL) {
-        release(old);
+        linux_forget_program_locks(program(), old);
+        linux_release_file(old);
     }
     return wanted;
 }
@@ -539,6 +628,7 @@ static int64_t read_file(struct LinuxFile* file, uint64_t position, uint8_t* dat
         if (result != FAT_OK) {
             return total > 0 ? (int64_t) total : linux_problem(result);
         }
+        shared_memory_read(file->file, position + total, data + total, done);
         total += done;
         if (must_stop()) {
             break;
@@ -593,6 +683,7 @@ static int64_t write_file(struct LinuxFile* file, uint64_t position, const uint8
 
         if (problem == 0) {
             problem = linux_problem(shared_file_write(file->file, position + total, data + total, length, &done));
+            shared_memory_write(file->file, position + total, data + total, done);
         }
         total += done;
         if (problem != 0) {
@@ -620,10 +711,10 @@ static int64_t read_text(const struct LinuxFile* file, uint64_t position, uint8_
 
 static int64_t read_device(struct LinuxFile* file, uint8_t* data, uint64_t size) {
     if (file->kind == LINUX_TERMINAL) {
-        if ((file->flags & FLAG_DONT_WAIT) && !linux_terminal_has_keys()) {
+        if ((file->flags & FLAG_DONT_WAIT) && !linux_terminal_has_keys(file)) {
             return LINUX_TRY_AGAIN;
         }
-        return linux_terminal_read(data, size);
+        return linux_terminal_read(file, data, size);
     }
     if (file->kind == LINUX_NULL) {
         return 0;
@@ -664,6 +755,7 @@ int64_t linux_stream_result(int64_t result, bool has_signal) {
         case SOCKET_BUSY: return LINUX_IS_CONNECTING;
         case SOCKET_STARTED: return LINUX_STARTED;
         case STREAM_MUST_WAIT: return LINUX_TRY_AGAIN;
+        case TERMINAL_NOT_YOURS: return LINUX_DEVICE_ERROR;
         case STREAM_INTERRUPTED: return LINUX_INTERRUPTED;
         case STREAM_NO_READER:
             if (has_signal) {
@@ -745,8 +837,8 @@ static int64_t write_any(uint64_t number, uint64_t address, uint64_t size, const
     if (position != NULL && (file->kind == LINUX_TERMINAL || is_flow(file))) {
         return LINUX_CANT_SEEK;
     }
-    if (file->kind == LINUX_TERMINAL) {
-        return linux_terminal_write((const uint8_t*) address, size);
+    if (file->kind == LINUX_TERMINAL && file->stream == NULL) {
+        return linux_terminal_write(file, (const uint8_t*) address, size);
     }
     if (is_flow(file)) {
         return linux_stream_result(stream_write(file->stream, (const uint8_t*) address, size, !(file->flags & FLAG_DONT_WAIT)), true);
@@ -866,6 +958,7 @@ static int64_t set_size(struct LinuxFile* file, int64_t size) {
     if (open_files_is_read(&place, shared_file_entry(file->file))) {
         return LINUX_FILE_IN_USE;
     }
+    shared_memory_cut(file->file, size);
     return linux_problem(shared_file_cut(file->file, size));
 }
 
@@ -930,7 +1023,11 @@ int64_t linux_save(uint64_t number) {
     if (file->kind == LINUX_FOLDER) {
         return 0; // those are never kept back
     }
-    return file->kind == LINUX_FILE ? linux_problem(shared_file_save(file->file)) : LINUX_BAD_VALUE;
+    if (file->kind != LINUX_FILE) {
+        return LINUX_BAD_VALUE;
+    }
+    enum FatResult result = shared_memory_save(file->file);
+    return linux_problem(result != FAT_OK ? result : shared_file_save(file->file));
 }
 
 #define SETTING_COPY 0
@@ -939,6 +1036,10 @@ int64_t linux_save(uint64_t number) {
 #define SETTING_GET_FLAGS 3
 #define SETTING_SET_FLAGS 4
 #define SETTING_COPY_CLOSE 1030
+#define SETTING_LOCK_FIRST 5 // three, to ask, lock and wait
+#define SETTING_LOCK_LAST 7
+#define SETTING_NEW_LOCK_FIRST 36
+#define SETTING_NEW_LOCK_LAST 38
 
 int64_t linux_file_settings(uint64_t number, int command, uint64_t value) {
     struct LinuxFile* file = linux_get_file(number);
@@ -961,7 +1062,12 @@ int64_t linux_file_settings(uint64_t number, int command, uint64_t value) {
                 file->stream->is_adding = value & FLAG_APPEND;
             }
             return 0;
-        default: return LINUX_BAD_VALUE;
+        default:
+            if ((command >= SETTING_LOCK_FIRST && command <= SETTING_LOCK_LAST)
+                || (command >= SETTING_NEW_LOCK_FIRST && command <= SETTING_NEW_LOCK_LAST)) {
+                return linux_lock_part(number, command, value);
+            }
+            return LINUX_BAD_VALUE;
     }
 }
 
@@ -988,5 +1094,8 @@ int64_t linux_device_settings(uint64_t number, uint64_t command, uint64_t addres
         *(uint32_t*) address = is_flow(file) ? stream_waiting(file->stream) : linux_changes_size(file->changes);
         return 0;
     }
-    return file->kind == LINUX_TERMINAL ? linux_terminal_settings(command, address) : LINUX_NOT_A_TERMINAL;
+    if (file->kind != LINUX_TERMINAL) {
+        return LINUX_NOT_A_TERMINAL;
+    }
+    return file->stream != NULL ? linux_made_terminal_settings(file->stream, command, address) : linux_terminal_settings(file, command, address);
 }

@@ -24,6 +24,7 @@
 #include "print.h"
 #include "program.h"
 #include "shared_files.h"
+#include "services.h"
 #include "streams.h"
 #include "string.h"
 #include "system_update.h"
@@ -498,6 +499,8 @@ static bool is_logged_out = false;
 // Save everything, and end what is running.
 static void stop_everything() {
     program_stop_all();
+    program_stop_detached();
+    services_end();
     clean_drives_now();
     for (int i = 0; i < drives_disk_count(); i++) {
         struct BlockDevice* disk = drives_get_disk(i);
@@ -521,6 +524,7 @@ void shell_leave(enum DesktopEnd end) {
     if (end == DESKTOP_SIGN_OUT) {
         // or they would keep this person's permissions
         program_stop_all();
+        program_stop_detached();
         is_logged_out = true;
     } else if (end == DESKTOP_RESTART) {
         stop_everything();
@@ -627,7 +631,9 @@ static const struct Command commands[] = {
     { "desktop", "", "start the desktop", 0, command_desktop, false },
     { "tasks", "", "list running programs", 0, command_tasks, false },
     { "stop", "<number>", "stop a program", 1, command_stop, false },
-    { "fg", "<number>", "bring a program to the foreground", 1, command_fg, false },
+    { "fg", "[number]", "go on with a program after Ctrl+Z", 0, command_fg, false },
+    { "bg", "[number]", "the same, but in the background", 0, command_bg, false },
+    { "service", "<what> [name]", "programs that always run (type service help)", 0, command_service, false },
     { "whoami", "", "show who is logged in", 0, command_whoami, false },
     { "logout", "", "let someone else log in", 0, command_logout, false },
     { "passwd", "[name]", "change a password", 0, command_passwd, false },
@@ -682,7 +688,7 @@ static void run_command(const struct Command* command, char* line) {
 
     if (command_line_next_word(&line, &words[0])) {
         num_words++;
-        if (command->run == command_write) {
+        if (command->run == command_write || command->run == command_service) {
             // the text is the whole rest of the line
             while (*line == ' ') {
                 line++;

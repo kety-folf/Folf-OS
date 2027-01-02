@@ -52,6 +52,11 @@ int16_t linux_get_ready(const struct LinuxFile* file, int16_t wanted) {
     if (file->kind == LINUX_SOCKET) {
         return get_socket_ready(file->stream->socket) & (wanted | NO_WRITER | NO_READER);
     }
+    if (file->kind == LINUX_TERMINAL && file->stream != NULL) {
+        bool is_cut = stream_is_cut(file->stream);
+
+        return (wanted & ((stream_can_read(file->stream) ? READY_READ : 0) | (stream_can_write(file->stream) ? READY_WRITE : 0))) | (is_cut ? NO_WRITER : 0);
+    }
     if (file->kind == LINUX_PIPE) {
         bool is_reader = linux_can_read(file);
         int16_t ready = is_reader ? (stream_waiting(file->stream) > 0 ? READY_READ : 0) : stream_can_write(file->stream) ? READY_WRITE : 0;
@@ -59,8 +64,9 @@ int16_t linux_get_ready(const struct LinuxFile* file, int16_t wanted) {
         return (wanted & ready) | (!stream_is_cut(file->stream) ? 0 : is_reader ? NO_WRITER : NO_READER);
     }
 
-    bool can_read = file->kind != LINUX_TERMINAL || linux_terminal_has_keys();
-    return wanted & ((can_read ? READY_READ : 0) | READY_WRITE);
+    bool can_read = file->kind != LINUX_TERMINAL || linux_terminal_has_keys(file);
+    bool is_gone = file->kind == LINUX_TERMINAL && !linux_terminal_exists(file);
+    return (wanted & ((can_read ? READY_READ : 0) | READY_WRITE)) | (is_gone ? NO_WRITER : 0);
 }
 
 static int16_t get_ready(const struct Question* question) {

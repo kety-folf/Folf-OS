@@ -3,10 +3,11 @@
 | Type | What it does |
 |---|---|
 | `primes 5000000 &` | Start a program in the background |
-| Ctrl+Z | Move the current program to the background |
+| Ctrl+Z | Pause the current program |
+| `fg` | Go on with it. `fg 2` does that with program 2. |
+| `bg` | The same, but in the background |
 | Ctrl+C | Stop the current program |
 | `tasks` | List running programs, and which processor each one is on |
-| `fg 2` | Bring program 2 back to the foreground |
 | `stop 2` | Stop program 2 |
 | `ls \| sort` | Give what one program prints to the next one |
 | `ls > list.txt` | Put it in a file instead of on the screen |
@@ -16,12 +17,15 @@
 
 Up to 95 programs can run at once, but each window of the
 [desktop](desktop.md) counts as one, and so does every extra thread of a program. The last 8 places are only for what you start
-yourself, so a program that keeps starting others can't lock you out. `tasks` only shows those of its own window.
+yourself, so a program that keeps starting others can't lock you out. `tasks` shows those of all windows.
+
+Closing a window stops its programs. Those that made a session of their own, such as `tmux`, go
+on until you log out.
 
 Only the one in the foreground gets what you type; others wait if they need the
 keyboard. Ctrl+C, Ctrl+Z, `fg` and `stop` work on everything that was started
 together: all programs of a line with `|`, and what those started. Logging out stops all of them, so that they don't keep running with your
-permissions.
+permissions. For programs that should always run, see [services.md](services.md).
 
 ## Programs that work together
 
@@ -122,5 +126,4 @@ Four copies of `primes 2000000` at once, in VMware:
 - A program without threads uses one processor at a time, so it doesn't get faster.
 - Programs that mostly use files or the screen gain little, because they wait for
   the kernel lock.
-- Ctrl+Z doesn't pause a program: it goes on in the background.
 - Built-in commands, such as `cp` and `ping`, can't run in the background.

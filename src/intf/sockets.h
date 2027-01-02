@@ -41,6 +41,7 @@ struct SocketAddress {
 #define SOCKET_NET_PROBLEM -130
 
 struct Socket; // see sockets.c
+struct Gift; // see streams.h
 
 struct Socket* socket_make(enum SocketKind kind); // NULL if there is no memory
 bool socket_make_pair(struct Socket* pair[2]); // two local ones that are connected
@@ -72,11 +73,33 @@ struct SocketRead {
     bool is_peek; // leave it there
     struct SocketAddress* from;
     uint64_t whole_size;
+
+    // Only local ones have gifts. Without takes_gift they are thrown away.
+    bool takes_gift;
+    struct Gift* gift; // or NULL
+    uint64_t left; // more bytes that belong to it
 };
 int64_t socket_read(struct Socket* socket, uint8_t* data, uint64_t size, struct SocketRead* how);
 
 // Write everything. to is only for packets, and NULL if it is connected.
 int64_t socket_write(struct Socket* socket, const uint8_t* data, uint64_t size, const struct SocketAddress* to, bool can_wait);
+
+// The same for a local one, with something else. If the result is above 0, the socket has it.
+int64_t socket_write_gift(struct Socket* socket, const uint8_t* data, uint64_t size, struct Gift* gift, bool can_wait);
+
+// Will this one, or one that is on its way to it, read what the other one writes? is_inside
+// must ask the same for what is in a gift.
+bool socket_gets(const struct Socket* socket, const struct Socket* writer, bool (*is_inside)(const struct Gift* gift, const struct Socket* writer));
+
+// Who uses a local one, for the other side. 0 if it isn't known.
+struct SocketOwner {
+    int32_t program;
+    int32_t user;
+    int32_t group;
+};
+void socket_set_owner(struct Socket* socket, struct SocketOwner owner);
+void socket_set_their_owner(struct Socket* socket, struct SocketOwner owner); // only needed for a pair
+struct SocketOwner socket_their_owner(const struct Socket* socket);
 
 // Stop reading or writing. The other side notices.
 int64_t socket_end(struct Socket* socket, bool reading, bool writing);

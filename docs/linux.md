@@ -122,6 +122,9 @@ The clock of the PC must be right, because certificates are only valid for some 
 | `top`, `ps`, `free`, `uptime` and `pgrep` from Debian 13 | Work. They show users as numbers. |
 | Python 3.13 from Debian 13 | Works: files, threads, `json`, `zlib`, `hashlib`, `asyncio`, sockets and starting programs. It also needs the folder `/usr/lib/python3.13`. |
 | `git` 2.47 from Debian 13 | Works: `init`, `add`, `commit`, `log` and `clone` with https |
+| `tmux` 3.5 from Debian 13 | Works, also in several windows at once, and goes on when its window closes. It also needs the package `libc-bin`. |
+| SQLite 3.46 from Debian 13 | Works, also with a write-ahead log and several programs at once |
+| `gcc` 14 from Debian 13 | Works, with `make`. The package `libc6-dev` is needed too. |
 | Perl 5.40 from Debian 13 | Works, with its modules for the network |
 | C++ with the standard library | Works: text, files, collections and exceptions, also between libraries |
 | Lua 5.4.9 | Works, with files and when you type commands. The same test gives the same results as on Linux. |
@@ -148,13 +151,15 @@ rustc -O --target x86_64-unknown-linux-musl hello.rs
 |---|---|
 | Text | `printf`, `scanf`, colors, reading single keys, and waiting for one |
 | Screen | What the `linux` terminal can do: moving, colors, lines, and a second screen |
-| Network | Connections, servers and packets (TCP and UDP, IPv4 and IPv6), and connections inside the computer |
+| Network | Connections, servers and packets (TCP and UDP, IPv4 and IPv6), and connections inside the computer, which can also pass on open files |
 | Files | Everything usual, also changing a part, adding to the end, renaming and folders |
-| Memory | `malloc`, `mmap` and `mprotect` |
+| Memory | `malloc`, `mmap` and `mprotect`, and memory or files that several programs share (`mmap`, `shm_open`, `memfd_create`, `shmget`) |
 | Libraries | Shared libraries, also when a program loads one later with `dlopen` |
 | Threads | Everything that `pthread` and Rust usually need |
-| Programs | Starting others (`fork`, `exec`, `wait`), pipes, groups of programs |
-| Signals | Sending them, and functions that are called when one comes |
+| Programs | Starting others (`fork`, `exec`, `wait`), pipes, groups of programs, pausing them, and sessions without a window |
+| Terminals | Those that a program makes itself (`openpty`), as `tmux` does |
+| Locks | `flock` and `fcntl`, for whole files and parts |
+| Signals | Sending them, and functions that are called when one comes, also on a stack of their own |
 | Waiting | `poll`, `select`, `epoll`, and timers such as `alarm` |
 | Things to wait for | `eventfd`, `timerfd`, `signalfd`, and `inotify` for changes in folders |
 | Information | `/proc`, see below |
@@ -166,12 +171,7 @@ windows work as usual. Ctrl+D ends what you type, as on Linux.
 
 ## What doesn't work yet
 
-- Its own stack for signals. They use the normal one.
-- Pausing: Ctrl+Z moves a program to the background, where it goes on. So `bg` of a
-  Linux shell has nothing to do.
 - Anything with its own windows
-- Giving an open file to another program through a connection
-- Terminals made by a program, which `tmux`, `screen` and `ssh` servers need
 - Starting another program in place of this one (`exec`) from a thread that isn't the
   first. From the first one it works.
 - Most letters that aren't in Western Europe: they are shown as `?`.
@@ -200,6 +200,8 @@ Other differences:
 - A list of `epoll` can be in another one, but not deeper.
 - Moving a folder into another one isn't possible, but renaming is. `mv` programs
   copy it instead.
+- Files in `/home` and `/tmp` look as if only their owner can use them, because that is how it
+  is here.
 - `/` is the top of the drive you are on. `hd1:/notes.txt` also works.
 - Files only have the date of their last change, in steps of two seconds.
 - The clock of the PC is taken as it is, without a time zone.
@@ -242,9 +244,12 @@ updated when the last one closes it, or with `fsync`.
 | `kernel/program.c` | Puts programs in memory, and the loader |
 | `kernel/linux_program.c` | Prepares a program to start |
 | `kernel/linux_files.c`, `linux_folders.c` | Files and folders |
+| `kernel/linux_locks.c` | Locks on files |
 | `kernel/linux_memory.c` | Memory |
+| `kernel/shared_memory.c`, `linux_segments.c` | Memory that several programs share |
 | `kernel/linux_terminal.c` | The keyboard, and the settings of the terminal |
 | `kernel/linux_screen.c` | The screen |
+| `kernel/terminals.c`, `linux_terminals.c` | Terminals that programs make, and sessions |
 | `kernel/linux_sockets.c` | The network |
 | `kernel/linux_wait.c` | Waiting until something can be read |
 | `kernel/linux_watch.c` | The same with lists that are kept (`epoll`) |

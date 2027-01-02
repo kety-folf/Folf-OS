@@ -28,6 +28,7 @@
 // What to do with a number (FUTEX_ on Linux). The rest of the command are settings.
 #define NUMBER_COMMAND 0x7F
 #define NUMBER_REAL_CLOCK 0x100
+#define NUMBER_PRIVATE 0x80 // no other program uses it
 #define NUMBER_WAIT 0
 #define NUMBER_WAKE 1
 #define NUMBER_MOVE 3 // wake some, and let the others wait for another number
@@ -38,19 +39,31 @@
 
 // ---- Numbers ----
 
+// Which number it is. In shared memory, each program can have another address for the same
+// one, so that is the real address.
+struct Number {
+    const struct Task* program; // or NULL
+    uint64_t address;
+};
+
+static struct Number get_number(uint64_t address, bool is_private) {
+    uint64_t shared = is_private ? 0 : user_memory_find_shared(address);
+
+    return shared != 0 ? (struct Number) { NULL, shared } : (struct Number) { tasks_program(tasks_current()), address };
+}
+
 // The one that waits for this number for the longest time, or NULL
-static struct Task* find_waiting(uint64_t address, uint32_t bits) {
-    const struct Task* program = tasks_program(tasks_current());
+static struct Task* find_waiting(struct Number number, uint32_t bits) {
     struct Task* found = NULL;
 
     for (int i = 1; i < MAX_TASKS; i++) {
         struct Task* task = tasks_get(i);
 
-        if (task->state == TASK_FREE || tasks_program(task) != program || task->linux_thread == NULL) {
+        if (task->state == TASK_FREE || task->linux_thread == NULL) {
             continue;
         }
         const struct LinuxThread* thread = task->linux_thread;
-        if (thread->waits_for == address && (thread->wait_bits & bits)
+        if (thread->waits_for == number.address && thread->waits_in == number.program && (thread->wait_bits & bits)
             && (found == NULL || thread->wait_turn < found->linux_thread->wait_turn)) {
             found = task;
         }
@@ -58,11 +71,11 @@ static struct Task* find_waiting(uint64_t address, uint32_t bits) {
     return found;
 }
 
-static int64_t wake(uint64_t address, int64_t count, uint32_t bits) {
+static int64_t wake(struct Number number, int64_t count, uint32_t bits) {
     int64_t done = 0;
 
     while (done < count) {
-        struct Task* task = find_waiting(address, bits);
+        struct Task* task = find_waiting(number, bits);
 
         if (task == NULL) {
             break;
@@ -74,23 +87,24 @@ static int64_t wake(uint64_t address, int64_t count, uint32_t bits) {
     return done;
 }
 
-static int64_t move(uint64_t from, uint64_t to, int64_t count) {
+static int64_t move(struct Number from, struct Number to, int64_t count) {
     int64_t done = 0;
 
-    while (done < count && from != to) {
+    while (done < count && (from.address != to.address || from.program != to.program)) {
         struct Task* task = find_waiting(from, ALL_BITS);
 
         if (task == NULL) {
             break;
         }
-        task->linux_thread->waits_for = to;
+        task->linux_thread->waits_for = to.address;
+        task->linux_thread->waits_in = to.program;
         done++;
     }
     return done;
 }
 
 // Nothing else can run between looking at the number and waiting, so no wake is missed.
-static int64_t wait(uint64_t address, uint32_t value, uint64_t ms, uint32_t bits) {
+static int64_t wait(uint64_t address, struct Number number, uint32_t value, uint64_t ms, uint32_t bits) {
     static uint64_t next_turn = 0;
     struct LinuxThread* thread = tasks_current()->linux_thread;
     uint64_t start = timer_ms();
@@ -99,7 +113,8 @@ static int64_t wait(uint64_t address, uint32_t value, uint64_t ms, uint32_t bits
         return LINUX_TRY_AGAIN;
     }
 
-    thread->waits_for = address;
+    thread->waits_for = number.address;
+    thread->waits_in = number.program;
     thread->wait_bits = bits;
     thread->wait_turn = next_turn++;
     while (thread->waits_for != 0) {
@@ -127,6 +142,7 @@ int64_t linux_use_number(uint64_t address, int command, uint32_t value, uint64_t
         return LINUX_BAD_ADDRESS;
     }
 
+    struct Number number = get_number(address, command & NUMBER_PRIVATE);
     switch (kind) {
         case NUMBER_WAIT:
         case NUMBER_WAIT_BITS:
@@ -136,10 +152,10 @@ int64_t linux_use_number(uint64_t address, int command, uint32_t value, uint64_t
                     return problem;
                 }
             }
-            return wait(address, value, ms, bits);
+            return wait(address, number, value, ms, bits);
         case NUMBER_WAKE:
         case NUMBER_WAKE_BITS:
-            return wake(address, (int32_t) value > 0 ? (int32_t) value : 1, bits); // as Linux does
+            return wake(number, (int32_t) value > 0 ? (int32_t) value : 1, bits); // as Linux does
         case NUMBER_MOVE:
         case NUMBER_MOVE_IF: {
             if ((int32_t) value < 0 || (int32_t) time < 0) {
@@ -148,8 +164,8 @@ int64_t linux_use_number(uint64_t address, int command, uint32_t value, uint64_t
             if (kind == NUMBER_MOVE_IF && *(const volatile uint32_t*) address != last) {
                 return LINUX_TRY_AGAIN;
             }
-            int64_t woken = wake(address, value, ALL_BITS);
-            int64_t moved = move(address, other_address, (int32_t) time);
+            int64_t woken = wake(number, value, ALL_BITS);
+            int64_t moved = move(number, get_number(other_address, command & NUMBER_PRIVATE), (int32_t) time);
             return kind == NUMBER_MOVE_IF ? woken + moved : woken;
         }
         default:
@@ -211,7 +227,7 @@ void linux_exit_thread(int code) {
     // doesn't need that any more.
     if (thread->number_address != 0) {
         give_number(thread->number_address, 0);
-        wake(thread->number_address, 1, ALL_BITS);
+        wake(get_number(thread->number_address, false), 1, ALL_BITS);
     }
     program_exit_thread(code);
 }
