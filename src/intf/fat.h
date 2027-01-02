@@ -251,6 +251,18 @@ enum FatResult fat_chain_write(struct FatChain* chain, uint64_t sector, const ui
 enum FatResult fat_chain_write_many(struct FatChain* chain, uint64_t sector, uint32_t count, const uint8_t* data);
 enum FatResult fat_chain_reserve(struct FatChain* chain, uint64_t sector);
 
+// Where the disk has this sector, and how many after it are next to each other, up to count. The
+// start is 0 for a part that isn't on the disk.
+enum FatResult fat_chain_find(struct FatChain* chain, uint64_t sector, uint32_t count, uint64_t* start, uint32_t* length);
+
+// One file can be kept as it is: then it can't be changed, renamed or removed. That is for the
+// swap file, whose sectors are used directly. NULL to stop.
+void fat_keep_file(const struct FatVolume* volume, const struct FatEntry* entry);
+
+// Btrfs has a checksum for every block. Leave them out for an empty file that will be changed
+// without the file system. Others have none anyway.
+enum FatResult fat_leave_out_sums(struct FatVolume* volume, const struct FatEntry* entry);
+
 // Free a file that has no name any more.
 enum FatResult fat_chain_free(struct FatChain* chain);
 

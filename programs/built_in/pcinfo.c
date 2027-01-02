@@ -1,6 +1,7 @@
 #include "../lib/computer.h"
 #include "../lib/paint.h"
 #include "../lib/words.h"
+#include "../lib/swap.h"
 
 // Shows what this computer is made of, a part of Folf-OS. On the text screen it prints the
 // same.
@@ -98,6 +99,7 @@ static void add_network() {
 }
 
 static void make_lines() {
+    struct SwapDetails swap;
     char* text;
 
     num_lines = 0;
@@ -108,6 +110,13 @@ static void make_lines() {
     add_text(text, TEXT_SIZE, " (");
     add_size(text, TEXT_SIZE, computer.memory_free);
     add_text(text, TEXT_SIZE, " free)");
+    if (swap_details(&swap, false) && swap.size != 0) {
+        text = add_line("Swap file");
+        add_size(text, TEXT_SIZE, swap.size);
+        add_text(text, TEXT_SIZE, " (");
+        add_size(text, TEXT_SIZE, swap.size - swap.used);
+        add_text(text, TEXT_SIZE, " free)");
+    }
     add("Firmware", computer.has_uefi ? "UEFI" : "BIOS");
     if (computer.machine[0] != '\0') {
         text = add_line("Virtual machine");

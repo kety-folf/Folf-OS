@@ -24,6 +24,7 @@
 #include "socket_call.h"
 #include "streams.h"
 #include "string.h"
+#include "swap_call.h"
 #include "tasks.h"
 #include "timer.h"
 #include "user_memory.h"
@@ -117,6 +118,8 @@ enum SystemCall {
     CALL_WRITE_NOW = 82,
     CALL_FIREWALL = 83,
     CALL_FIREWALL_CHANGE = 84,
+    CALL_SWAP = 85,
+    CALL_SWAP_CHANGE = 86,
 };
 
 // Let others run after this much work
@@ -457,6 +460,10 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return firewall_call_get(a, b);
         case CALL_FIREWALL_CHANGE:
             return firewall_call_change(a, b);
+        case CALL_SWAP:
+            return swap_call_get(a, b, c);
+        case CALL_SWAP_CHANGE:
+            return swap_call_change(a);
         case CALL_DATE:
             return call_date(a);
         default:

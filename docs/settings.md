@@ -33,6 +33,7 @@ keys and Enter:
 | **Firewall** | What may come in, and where programs can go. See [networking](networking.md#firewall). | Admins |
 | **Background** | A color or a picture | Everyone, for themselves |
 | **Screen size** | | Admins |
+| **Swap file** | Use the disk when the memory is full. See [memory](memory-and-crashes.md#the-swap-file). | Admins |
 | **Mouse** | Speed, direction of the wheel, and left-handed | Everyone, for themselves |
 | **Users** | Accounts and passwords | Everyone for themselves, and admins for all |
 | **Updates** | Look for a new version, or go back to the one before | Admins |

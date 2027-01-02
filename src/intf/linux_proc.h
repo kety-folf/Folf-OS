@@ -26,7 +26,7 @@ struct SystemFile {
     void (*write)(struct Text* text);
 };
 
-#define NUM_SYSTEM_FILES 11
+#define NUM_SYSTEM_FILES 12
 extern const struct SystemFile system_files[NUM_SYSTEM_FILES];
 
 // The files about each program

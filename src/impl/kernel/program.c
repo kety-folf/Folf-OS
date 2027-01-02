@@ -208,7 +208,7 @@ static const char* load_parts(const uint8_t* file, uint64_t base) {
     uint32_t index = 0;
 
     while (elf_next_part(file, &index, &part)) {
-        if (part.size / PAGE_SIZE + PROGRAM_KEEP_FREE_PAGES > pages_available() || !load_part(&part, base)) {
+        if (part.size / PAGE_SIZE + PROGRAM_KEEP_FREE_PAGES > user_memory_room() || !load_part(&part, base)) {
             return "not enough memory";
         }
     }
@@ -517,8 +517,10 @@ struct Task* program_start(const struct ProgramPlan* plan, const char** problem)
     // Fill the program's memory from here, then hand it over to the new task.
     // Nothing in between lets other tasks run.
     uint64_t old_memory = user_memory_switch(0);
+    user_memory_put_aside(old_memory);
     *problem = prepare(task, &normal);
     task->user_memory = user_memory_switch(old_memory);
+    user_memory_put_aside(0);
     if (*problem != NULL) {
         return NULL;
     }
@@ -539,8 +541,10 @@ enum ProgramResult program_replace(const struct ProgramPlan* plan, const char** 
     }
     next->files = task->files;
     uint64_t old_memory = user_memory_switch(0);
+    user_memory_put_aside(old_memory);
     *problem = prepare(next, plan);
     uint64_t new_memory = user_memory_switch(old_memory);
+    user_memory_put_aside(0);
     if (*problem != NULL) {
         memory_free(next);
         return strcmp(*problem, "not enough memory") == 0 ? PROGRAM_NO_MEMORY
@@ -1007,7 +1011,7 @@ uint64_t program_grow(uint64_t size) {
 
     // whole pages, so that each request starts on a new one
     uint64_t num_pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
-    if (num_pages + num_pages / 512 + PROGRAM_KEEP_FREE_PAGES > pages_available()) {
+    if (num_pages + num_pages / 512 + PROGRAM_KEEP_FREE_PAGES > user_memory_room()) {
         return 0;
     }
     for (uint64_t i = 0; i < num_pages; i++) {
@@ -1015,7 +1019,7 @@ uint64_t program_grow(uint64_t size) {
         if (i % 256 == 255) {
             tasks_yield();
         }
-        if (task->is_stop_wanted || pages_available() < PROGRAM_KEEP_FREE_PAGES
+        if (task->is_stop_wanted || user_memory_room() < PROGRAM_KEEP_FREE_PAGES
             || user_memory_add_page(start + i * PAGE_SIZE, true, false) == NULL) {
             return 0;
         }

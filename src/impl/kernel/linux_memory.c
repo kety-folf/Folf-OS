@@ -46,7 +46,7 @@ static bool set_pages(uint64_t start, uint64_t end, int access) {
         if (++done % PAGES_PER_TURN == 0) {
             tasks_yield();
         }
-        if (tasks_current()->is_stop_wanted || pages_available() < PROGRAM_KEEP_FREE_PAGES
+        if (tasks_current()->is_stop_wanted || user_memory_room() < PROGRAM_KEEP_FREE_PAGES
             || !user_memory_set_page(address, access & CAN_READ, access & CAN_WRITE, access & CAN_RUN)) {
             return false;
         }
@@ -96,7 +96,7 @@ static int64_t stop_changing(int64_t result) {
 static bool is_enough_free(uint64_t size) {
     uint64_t num_pages = size / PAGE_SIZE;
 
-    return num_pages + num_pages / 512 + PROGRAM_KEEP_FREE_PAGES <= pages_available();
+    return num_pages + num_pages / 512 + PROGRAM_KEEP_FREE_PAGES <= user_memory_room();
 }
 
 // The result is always where the memory ends now, even if it couldn't be changed.
@@ -191,9 +191,11 @@ static int64_t map_loaded(struct SharedMemory* memory, struct LinuxFile* file, u
     bool is_fine = shared_memory_load(memory, file->file, first, size / PAGE_SIZE);
 
     for (uint64_t done = 0; is_fine && done < size; done += PAGE_SIZE) {
-        uint64_t page = shared_memory_get_page(memory, first + done / PAGE_SIZE, false);
+        struct SharedPage* away = shared_memory_find_away(memory, first + done / PAGE_SIZE);
+        uint64_t page = away == NULL ? shared_memory_get_page(memory, first + done / PAGE_SIZE, false) : 0;
 
-        is_fine = page != 0 && user_memory_set_loaded(address + done, page, access & CAN_READ, access & CAN_WRITE, access & CAN_RUN);
+        is_fine = away != NULL ? user_memory_set_loaded_away(address + done, away, access & CAN_READ, access & CAN_WRITE, access & CAN_RUN)
+            : page != 0 && user_memory_set_loaded(address + done, page, access & CAN_READ, access & CAN_WRITE, access & CAN_RUN);
     }
     user_memory_changed();
     if (!is_fine) {

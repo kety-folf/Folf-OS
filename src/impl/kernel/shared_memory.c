@@ -3,6 +3,7 @@
 #include "pages.h"
 #include "program.h"
 #include "string.h"
+#include "swap.h"
 #include "tasks.h"
 #include "user_memory.h"
 
@@ -11,15 +12,18 @@
 
 #define NUM_LISTS 4096
 #define LOADED_AT_ONCE 8 // pages
+#define BACK_AT_ONCE 256
 
 struct SharedPage {
     struct SharedPage* next_address; // with almost the same address
     struct SharedPage* next_number;
     struct SharedPage* next; // of the same memory
     struct SharedMemory* memory;
-    uint64_t address;
+    uint64_t address; // or 0 if it is in the swap file
     uint64_t number;
     uint32_t users;
+    uint32_t near_users; // those that have it in their tables
+    uint32_t place; // in the swap file
     bool can_change; // some program can write to it, or could before
 };
 
@@ -34,6 +38,7 @@ struct SharedMemory {
     struct SharedMemory* next;
     struct SharedFile* file; // or NULL
     struct LoadedFile* loaded; // or NULL, also if that file has changed since
+    bool is_loaded; // and this stays
     struct SharedPage* pages;
     uint32_t keepers;
     uint64_t users; // of all pages
@@ -43,6 +48,7 @@ static struct SharedPage* by_address[NUM_LISTS];
 static struct SharedPage* by_number[NUM_LISTS];
 static struct SharedMemory* memories = NULL;
 static bool is_cleaning_needed = false;
+static const struct SharedPage* last_page = NULL; // that someone is about to use
 
 static struct SharedPage** address_list(uint64_t address) {
     return &by_address[address / PAGE_SIZE % NUM_LISTS];
@@ -144,6 +150,7 @@ struct SharedMemory* shared_memory_of_loaded(struct SharedFile* file) {
     }
     *loaded = (struct LoadedFile) { .volume = &drive->volume, .drive = drive->id, .entry = *entry };
     memory->loaded = loaded;
+    memory->is_loaded = true;
     return memory;
 }
 
@@ -156,19 +163,35 @@ void shared_memory_release(struct SharedMemory* memory) {
     is_cleaning_needed = true;
 }
 
-static void free_page(struct SharedPage* page) {
+static void remove_address(struct SharedPage* page) {
     struct SharedPage** place = address_list(page->address);
 
     while (*place != page) {
         place = &(*place)->next_address;
     }
     *place = page->next_address;
-    place = number_list(page->memory, page->number);
+    pages_free((void*) page->address, 1);
+    page->address = 0;
+}
+
+static void add_address(struct SharedPage* page, uint64_t address) {
+    page->address = address;
+    page->next_address = *address_list(address);
+    *address_list(address) = page;
+}
+
+static void free_page(struct SharedPage* page) {
+    struct SharedPage** place = number_list(page->memory, page->number);
+
     while (*place != page) {
         place = &(*place)->next_number;
     }
     *place = page->next_number;
-    pages_free((void*) page->address, 1);
+    if (page->address != 0) {
+        remove_address(page);
+    } else {
+        swap_give_back(page->place);
+    }
     memory_free(page);
 }
 
@@ -233,7 +256,7 @@ void shared_memory_clean() {
 // Add a page with nothing in it. NULL if there is no memory left.
 static struct SharedPage* add_page(struct SharedMemory* memory, uint64_t number) {
     struct SharedPage* page = memory_alloc(sizeof(*page));
-    void* address = page != NULL ? pages_alloc_for_program(PROGRAM_KEEP_FREE_PAGES) : NULL;
+    void* address = page != NULL ? user_memory_take_page() : NULL;
 
     if (address == NULL) {
         memory_free(page);
@@ -241,15 +264,53 @@ static struct SharedPage* add_page(struct SharedMemory* memory, uint64_t number)
     }
     memset(user_memory_reach((uint64_t) address), 0, PAGE_SIZE);
     *page = (struct SharedPage) {
-        .next_address = *address_list((uint64_t) address),
         .next_number = *number_list(memory, number),
         .next = memory->pages,
-        .memory = memory, .address = (uint64_t) address, .number = number,
+        .memory = memory, .number = number,
     };
-    *address_list(page->address) = page;
+    add_address(page, (uint64_t) address);
     *number_list(memory, number) = page;
     memory->pages = page;
+    last_page = page;
     return page;
+}
+
+bool shared_memory_get_back(struct SharedPage** pages, int count) {
+    void* addresses[SWAP_MOST_AT_ONCE];
+    uint32_t first = pages[0]->place;
+    int done = 1;
+
+    if (pages[0]->address != 0) {
+        return true;
+    }
+    addresses[0] = user_memory_take_page_back();
+    if (addresses[0] == NULL) {
+        return false;
+    }
+    while (done < count && done < SWAP_MOST_AT_ONCE && pages[done]->address == 0 && pages[done]->place == first + done && user_memory_has_room_back()) {
+        addresses[done] = user_memory_take_page_back();
+        if (addresses[done] == NULL) {
+            break;
+        }
+        done++;
+    }
+    bool is_read = swap_read(first, done);
+    for (int i = 0; i < done; i++) {
+        if (is_read) {
+            memcpy(user_memory_reach((uint64_t) addresses[i]), swap_buffer() + i * PAGE_SIZE, PAGE_SIZE);
+            swap_give_back(first + i);
+            add_address(pages[i], (uint64_t) addresses[i]);
+        } else {
+            pages_free(addresses[i], 1);
+        }
+    }
+    return is_read;
+}
+
+struct SharedPage* shared_memory_find_away(struct SharedMemory* memory, uint64_t number) {
+    struct SharedPage* page = memory->is_loaded ? find_number(memory, number) : NULL;
+
+    return page != NULL && page->address == 0 ? page : NULL;
 }
 
 uint64_t shared_memory_get_page(struct SharedMemory* memory, uint64_t number, bool can_write) {
@@ -267,6 +328,10 @@ uint64_t shared_memory_get_page(struct SharedMemory* memory, uint64_t number, bo
             return 0;
         }
     }
+    if (!shared_memory_get_back(&page, 1)) {
+        return 0;
+    }
+    last_page = page;
     page->can_change |= can_write;
     return page->address;
 }
@@ -304,6 +369,11 @@ bool shared_memory_load(struct SharedMemory* memory, struct SharedFile* file, ui
 void shared_memory_add_user(uint64_t address) {
     struct SharedPage* page = find_address(address);
 
+    page->near_users++;
+    shared_memory_add_far_user(page);
+}
+
+void shared_memory_add_far_user(struct SharedPage* page) {
     page->users++;
     page->memory->users++;
 }
@@ -311,10 +381,70 @@ void shared_memory_add_user(uint64_t address) {
 void shared_memory_remove_user(uint64_t address) {
     struct SharedPage* page = find_address(address);
 
+    page->near_users--;
+    shared_memory_remove_far_user(page);
+}
+
+void shared_memory_remove_far_user(struct SharedPage* page) {
     page->users--;
     if (--page->memory->users == 0) {
         is_cleaning_needed = true;
     }
+}
+
+struct SharedPage* shared_memory_let_go(uint64_t address) {
+    struct SharedPage* page = find_address(address);
+
+    page->near_users--;
+    return page;
+}
+
+bool shared_memory_is_loose(const struct SharedPage* page) {
+    return page->address != 0 && page->near_users == 0 && page->memory->is_loaded && page != last_page;
+}
+
+uint64_t shared_memory_address(const struct SharedPage* page) {
+    return page->address;
+}
+
+int shared_memory_find_loose(struct SharedPage** pages, int most) {
+    int count = 0;
+
+    for (struct SharedMemory* memory = memories; memory != NULL; memory = memory->next) {
+        for (struct SharedPage* page = memory->is_loaded ? memory->pages : NULL; page != NULL && count < most; page = page->next) {
+            if (shared_memory_is_loose(page)) {
+                pages[count++] = page;
+            }
+        }
+    }
+    return count;
+}
+
+void shared_memory_left(struct SharedPage* page, uint32_t place) {
+    remove_address(page);
+    page->place = place;
+}
+
+uint64_t shared_memory_use_again(struct SharedPage* page) {
+    page->near_users++;
+    return page->address;
+}
+
+bool shared_memory_bring_back(bool* is_fine) {
+    int count = 0;
+
+    for (struct SharedMemory* memory = memories; memory != NULL; memory = memory->next) {
+        for (struct SharedPage* page = memory->pages; page != NULL && count < BACK_AT_ONCE; page = page->next) {
+            if (page->address == 0) {
+                count++;
+                *is_fine = user_memory_has_room_back() && shared_memory_get_back(&page, 1);
+                if (!*is_fine) {
+                    return true;
+                }
+            }
+        }
+    }
+    return count > 0;
 }
 
 void shared_memory_will_change(uint64_t address) {

@@ -144,7 +144,7 @@ static bool fill_stack(struct Task* task, const struct LinuxImage* image, const 
 }
 
 static const char* make_stack(struct Task* task, const struct LinuxImage* image, const struct ProgramPlan* plan) {
-    if (USER_LINUX_STACK_SIZE / PAGE_SIZE + PROGRAM_KEEP_FREE_PAGES > pages_available() || !add_stack()) {
+    if (USER_LINUX_STACK_SIZE / PAGE_SIZE + PROGRAM_KEEP_FREE_PAGES > user_memory_room() || !add_stack()) {
         return "not enough memory";
     }
 

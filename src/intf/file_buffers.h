@@ -7,6 +7,7 @@
 
 #define NUM_BUFFERS 3
 #define BUFFER_SIZE (1024 * 1024)
+#define SMALLEST_BUFFER (32 * 1024) // when there isn't enough memory in a row for more
 #define BUFFER_STEP (BUFFER_SIZE / 2) // never add more than this at once
 
 // Data of a file that isn't on the drive yet, in whole blocks
@@ -17,6 +18,7 @@ struct Buffer {
     uint64_t end; // of what was written, which can be in the middle of a block
     uint64_t last_used;
     uint8_t* data;
+    uint32_t room; // in data
 };
 
 struct Buffers {

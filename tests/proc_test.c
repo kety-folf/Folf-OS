@@ -51,6 +51,9 @@ uint32_t tasks_started() { return 12; }
 uint64_t timer_ms() { return 20050; }
 uint64_t clock_ms() { return 1000020050; }
 int processors_count() { return 2; }
+bool swap_is_on() { return true; }
+uint64_t swap_total() { return 300; }
+uint64_t swap_used() { return 100; }
 uint64_t pages_total() { return 1000; }
 uint64_t pages_available() { return 400; }
 uint64_t user_memory_count(uint64_t memory) { return memory; }
@@ -203,7 +206,7 @@ static int list(const char* name, uint64_t size) {
 
 static void test_lists() {
     static const char* const folders[] = { "", "sys", "sys/kernel", "3", "4", "3/fd" };
-    static const int counts[] = { 2 + 8 + 1 + 4, 3, 6, 13, 9, 5 };
+    static const int counts[] = { 2 + 9 + 1 + 4, 3, 6, 13, 9, 5 };
 
     for (int i = 0; i < 6; i++) {
         CHECK(list(folders[i], 32) == counts[i]); // one at a time

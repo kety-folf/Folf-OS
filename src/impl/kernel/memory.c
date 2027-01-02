@@ -65,11 +65,13 @@ static struct Block* find_free_block(size_t size) {
 
 static struct Block* add_region(size_t size) {
     uint64_t num_pages = (sizeof(struct Region) + sizeof(struct Block) + size + PAGE_SIZE - 1) / PAGE_SIZE;
-    if (num_pages < REGION_PAGES) {
-        num_pages = REGION_PAGES;
-    }
+    struct Region* region = num_pages < REGION_PAGES ? pages_alloc(REGION_PAGES) : NULL;
 
-    struct Region* region = pages_alloc(num_pages);
+    if (region != NULL) {
+        num_pages = REGION_PAGES;
+    } else {
+        region = pages_alloc(num_pages); // or only as many as needed
+    }
     if (region == NULL) {
         return NULL;
     }

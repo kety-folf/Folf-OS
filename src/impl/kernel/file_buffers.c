@@ -35,10 +35,15 @@ static enum FatResult start_buffer(struct FatVolume* volume, struct Buffers* buf
     if (buffer->file != 0) {
         result = write(volume, buffer);
     }
-    if (result == FAT_OK && buffer->data == NULL) {
-        buffer->data = memory_alloc(BUFFER_SIZE);
-        result = buffer->data == NULL ? FAT_DEVICE_ERROR : FAT_OK;
+    if (result == FAT_OK && buffer->room < BUFFER_SIZE) {
+        memory_free(buffer->data); // there may be enough for a bigger one now
+        buffer->data = NULL;
     }
+    for (uint32_t room = BUFFER_SIZE; result == FAT_OK && buffer->data == NULL && room >= SMALLEST_BUFFER; room /= 2) {
+        buffer->data = memory_alloc(room);
+        buffer->room = room;
+    }
+    result = result == FAT_OK && buffer->data == NULL ? FAT_DEVICE_ERROR : result;
     if (result == FAT_OK) {
         buffer->file = file;
         buffer->start = start;
@@ -53,12 +58,17 @@ static enum FatResult load_block(struct FatVolume* volume, struct Buffer* buffer
     return other_read(volume, buffer->file, position / SECTOR_SIZE, block_size / SECTOR_SIZE, buffer->data + (position - buffer->start));
 }
 
-enum FatResult buffers_add(struct FatVolume* volume, struct Buffers* buffers, uint32_t block_size, WriteBuffer write,
-    FatPlace file, uint64_t position, uint32_t size, const uint8_t* data) {
+// Add as much as is good for the size of the buffer, and take that away from size.
+static enum FatResult add_part(struct FatVolume* volume, struct Buffers* buffers, uint32_t block_size, WriteBuffer write,
+    FatPlace file, uint64_t position, uint32_t* size_left, const uint8_t* data) {
     struct Buffer* buffer = buffers_find(buffers, file);
     enum FatResult result = FAT_OK;
+    uint32_t size = *size_left;
 
-    if (buffer != NULL && (position < buffer->start || position > buffer->start + buffer->size || position + size > buffer->start + BUFFER_SIZE)) {
+    if (buffer != NULL && size > buffer->room / 2) {
+        size = buffer->room / 2;
+    }
+    if (buffer != NULL && (position < buffer->start || position > buffer->start + buffer->size || position + size > buffer->start + buffer->room)) {
         result = write(volume, buffer);
         buffer = NULL;
     }
@@ -68,6 +78,7 @@ enum FatResult buffers_add(struct FatVolume* volume, struct Buffers* buffers, ui
     if (result != FAT_OK) {
         return result;
     }
+    size = size < buffer->room / 2 ? size : buffer->room / 2;
 
     uint64_t old_end = buffer->start + buffer->size;
     uint64_t new_end = (position + size + block_size - 1) / block_size * block_size;
@@ -87,7 +98,20 @@ enum FatResult buffers_add(struct FatVolume* volume, struct Buffers* buffers, ui
     memcpy(buffer->data + (position - buffer->start), data, size);
     buffer->end = position + size > buffer->end ? position + size : buffer->end;
     buffer->last_used = ++buffers->clock;
+    *size_left -= size;
     return FAT_OK;
+}
+
+enum FatResult buffers_add(struct FatVolume* volume, struct Buffers* buffers, uint32_t block_size, WriteBuffer write,
+    FatPlace file, uint64_t position, uint32_t size, const uint8_t* data) {
+    enum FatResult result = FAT_OK;
+
+    for (uint32_t left = size; left > 0 && result == FAT_OK;) {
+        uint32_t done = size - left;
+
+        result = add_part(volume, buffers, block_size, write, file, position + done, &left, data + done);
+    }
+    return result;
 }
 
 void buffers_show(struct Buffers* buffers, FatPlace file, uint64_t sector, uint32_t count, uint8_t* data) {

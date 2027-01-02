@@ -214,7 +214,7 @@ Other differences:
 
 | | |
 |---|---|
-| The computer | `cpuinfo`, `loadavg`, `meminfo`, `mounts`, `stat`, `uptime`, `version`, and `hostname`, `osrelease`, `ostype` and `pid_max` in `sys/kernel` |
+| The computer | `cpuinfo`, `loadavg`, `meminfo`, `mounts`, `stat`, `swaps`, `uptime`, `version`, and `hostname`, `osrelease`, `ostype` and `pid_max` in `sys/kernel` |
 | Each program, by its number or `self` | `cmdline`, `comm`, `cwd`, `exe`, `fd`, `maps`, `mounts`, `root`, `stat`, `statm` and `status` |
 
 Programs of Folf-OS are there too, without `cwd`, `exe`, `fd` and `root`. Nothing can be changed.

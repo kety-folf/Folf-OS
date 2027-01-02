@@ -17,3 +17,5 @@ struct CpuState {
 static inline bool is_from_program(uint64_t cs) {
     return (cs & 3) == 3;
 }
+
+#define FLAG_INTERRUPTS (1 << 9) // in rflags: they are on

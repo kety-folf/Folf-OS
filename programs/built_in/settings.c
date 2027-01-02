@@ -6,6 +6,7 @@
 #include "mouse_options.h"
 #include "network.h"
 #include "settings/pages.h"
+#include "swap.h"
 #include "words.h"
 
 // Settings, a part of Folf-OS. "settings apply" only uses what was saved: the
@@ -54,6 +55,16 @@ static void add_screen(char* value) {
     add_number(value, VALUE_SIZE, computer.screen_height);
 }
 
+static void add_swap(char* value) {
+    struct SwapDetails details;
+
+    if (swap_details(&details, false) && details.size != 0) {
+        add_size(value, VALUE_SIZE, details.size);
+    } else {
+        add_text(value, VALUE_SIZE, "Off");
+    }
+}
+
 static void add_mouse(char* value) {
     struct MouseOptions options;
 
@@ -90,6 +101,7 @@ static const struct {
     { "Firewall", 'f', add_firewall, firewall_show },
     { "Background", 'b', add_background, background_show },
     { "Screen size", 's', add_screen, screen_show },
+    { "Swap file", 'w', add_swap, swap_show },
     { "Mouse", 'm', add_mouse, mouse_show },
     { "Users", 'u', add_user, users_show },
     { "Updates", 'v', add_version, updates_show },

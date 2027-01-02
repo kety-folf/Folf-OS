@@ -30,6 +30,7 @@
 #include "startup_check.h"
 #include "startup_drive.h"
 #include "string.h"
+#include "swap.h"
 #include "system_update.h"
 #include "tasks.h"
 #include "timer.h"
@@ -76,6 +77,7 @@ static void run_installed() {
         drives_hide(startup); // nobody should change it by mistake
     }
     clean_drives_start();
+    swap_start(drive);
     screen_size_start(&startup->volume);
     network_setup_start(&startup->volume);
     firewall_start(&startup->volume);

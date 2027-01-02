@@ -47,6 +47,18 @@ static bool is_other(const struct FatVolume* volume) {
     return volume->other != NULL;
 }
 
+static const struct FatVolume* kept_volume = NULL;
+static FatPlace kept_place;
+
+void fat_keep_file(const struct FatVolume* volume, const struct FatEntry* entry) {
+    kept_volume = volume;
+    kept_place = entry != NULL ? entry->cluster : 0;
+}
+
+static bool is_kept(const struct FatVolume* volume, FatPlace place) {
+    return volume == kept_volume && place != 0 && (is_other(volume) ? place == kept_place : first_of(place) == first_of(kept_place));
+}
+
 // Capital letters matter there, so names can differ only in those. The one with exactly the
 // right letters wins, or else the first.
 static enum FatResult find_in_other(struct FatVolume* volume, FatPlace folder, const char* name, struct FatEntry* entry) {
@@ -1285,7 +1297,7 @@ enum FatResult fat_make_link(struct FatVolume* volume, const char* path, const c
 enum FatResult fat_add_name(struct FatVolume* volume, const struct FatEntry* entry, const char* path) {
     struct NewName name;
     struct FatEntry made;
-    enum FatResult result = entry->is_folder ? FAT_IS_A_FOLDER : check_labels(volume);
+    enum FatResult result = entry->is_folder ? FAT_IS_A_FOLDER : is_kept(volume, entry->cluster) ? FAT_NOT_ALLOWED : check_labels(volume);
 
     if (result == FAT_OK) {
         result = prepare_create(volume, path, NULL, &name);
@@ -1424,7 +1436,7 @@ static enum FatResult remove_name(struct FatVolume* volume, const struct FatEntr
 }
 
 enum FatResult fat_remove_name(struct FatVolume* volume, const struct FatEntry* entry) {
-    enum FatResult result = remove_name(volume, entry);
+    enum FatResult result = is_kept(volume, entry->cluster) ? FAT_NOT_ALLOWED : remove_name(volume, entry);
 
     if (result == FAT_OK) {
         fat_tell(volume, entry, FAT_WAS_REMOVED);
@@ -1833,7 +1845,8 @@ enum FatResult fat_chain_read(struct FatChain* chain, uint64_t sector, uint8_t d
     return FAT_OK;
 }
 
-// How many sectors are next to each other on the disk from here, up to count.
+// How many sectors are next to each other on the disk from here, up to count and the most that
+// a disk does at once.
 static enum FatResult count_together(struct FatChain* chain, uint64_t sector, uint32_t count, uint64_t* start, uint32_t* length) {
     enum FatResult result = move_to(chain, sector, false);
 
@@ -1853,6 +1866,27 @@ static enum FatResult count_together(struct FatChain* chain, uint64_t sector, ui
         (*length)++;
     }
     return FAT_OK;
+}
+
+enum FatResult fat_chain_find(struct FatChain* chain, uint64_t sector, uint32_t count, uint64_t* start, uint32_t* length) {
+    if (!is_other(chain->volume)) {
+        return count_together(chain, sector, count, start, length);
+    }
+    struct OtherPiece piece = { 0 };
+    enum FatResult result = chain->volume->other->find_piece(chain->volume, chain->first_cluster, sector * SECTOR_SIZE, &piece);
+
+    if (result != FAT_OK) {
+        return result;
+    }
+    uint64_t sectors = piece.length / SECTOR_SIZE;
+    bool is_on_disk = piece.data == NULL && piece.place != 0 && piece.place % SECTOR_SIZE == 0 && sectors > 0;
+    *start = is_on_disk ? chain->volume->start + piece.place / SECTOR_SIZE : 0;
+    *length = sectors == 0 ? 1 : sectors < count ? sectors : count;
+    return FAT_OK;
+}
+
+enum FatResult fat_leave_out_sums(struct FatVolume* volume, const struct FatEntry* entry) {
+    return is_other(volume) ? update_entry(volume, entry, CHANGE_NO_SUMS) : FAT_OK;
 }
 
 enum FatResult fat_chain_read_many(struct FatChain* chain, uint64_t sector, uint32_t count, uint8_t* data) {
@@ -1906,6 +1940,9 @@ static enum FatResult write_sectors(struct FatChain* chain, uint64_t sector, uin
 }
 
 enum FatResult fat_chain_write_many(struct FatChain* chain, uint64_t sector, uint32_t count, const uint8_t* data) {
+    if (is_kept(chain->volume, chain->first_cluster)) {
+        return FAT_NOT_ALLOWED;
+    }
     if (is_only_read(chain->volume)) {
         return FAT_READ_ONLY;
     }
@@ -1934,6 +1971,9 @@ enum FatResult fat_chain_write(struct FatChain* chain, uint64_t sector, const ui
 }
 
 enum FatResult fat_chain_reserve(struct FatChain* chain, uint64_t sector) {
+    if (is_kept(chain->volume, chain->first_cluster)) {
+        return FAT_NOT_ALLOWED;
+    }
     if (is_only_read(chain->volume)) {
         return FAT_READ_ONLY;
     }
@@ -1944,6 +1984,9 @@ enum FatResult fat_chain_reserve(struct FatChain* chain, uint64_t sector) {
 }
 
 enum FatResult fat_chain_free(struct FatChain* chain) {
+    if (is_kept(chain->volume, chain->first_cluster)) {
+        return FAT_NOT_ALLOWED;
+    }
     if (is_only_read(chain->volume)) {
         return FAT_READ_ONLY;
     }
@@ -1951,6 +1994,9 @@ enum FatResult fat_chain_free(struct FatChain* chain) {
 }
 
 enum FatResult fat_chain_cut(struct FatChain* chain, uint64_t num_sectors) {
+    if (is_kept(chain->volume, chain->first_cluster)) {
+        return FAT_NOT_ALLOWED;
+    }
     if (is_only_read(chain->volume)) {
         return FAT_READ_ONLY;
     }
@@ -1997,6 +2043,9 @@ enum FatResult fat_chain_cut(struct FatChain* chain, uint64_t num_sectors) {
 }
 
 enum FatResult fat_save_file(struct FatVolume* volume, struct FatEntry* entry, FatPlace cluster, uint64_t size) {
+    if (is_kept(volume, entry->cluster)) {
+        return FAT_NOT_ALLOWED;
+    }
     if (is_only_read(volume)) {
         return FAT_READ_ONLY;
     }
@@ -2041,6 +2090,9 @@ static enum FatResult rename_in_other(struct FatVolume* volume, struct FatEntry*
 }
 
 enum FatResult fat_rename(struct FatVolume* volume, struct FatEntry* entry, const char* path, const struct FatEntry* replaced) {
+    if (is_kept(volume, entry->cluster) || (replaced != NULL && is_kept(volume, replaced->cluster))) {
+        return FAT_NOT_ALLOWED;
+    }
     if (is_only_read(volume)) {
         return FAT_READ_ONLY;
     }
