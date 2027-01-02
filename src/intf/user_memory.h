@@ -72,6 +72,19 @@ uint8_t* user_memory_add_page(uint64_t address, bool can_write, bool can_run);
 // there is no memory left. Call user_memory_changed() when done.
 bool user_memory_set_page(uint64_t address, bool can_read, bool can_write, bool can_run);
 
+// Give pages these permissions without using memory yet: each one is added when the program
+// touches it, or when user_memory_check looks at it. Pages that are there already keep what is
+// in them. This does at most 2 MB, up to the next multiple of that, and returns where it ended.
+// 0 if there is no memory left.
+uint64_t user_memory_promise(uint64_t start, uint64_t end, bool can_read, bool can_write, bool can_run);
+
+// The program touched this. Add the page if it was promised.
+bool user_memory_keep_promise(uint64_t address, uint64_t error_code);
+
+// Throw away what is in these pages, so that they are full of zeros. Returns where it ended, like
+// above. Shared pages stay as they are.
+uint64_t user_memory_empty(uint64_t start, uint64_t end);
+
 // Is all of this in the parts of memory that the current program can have?
 bool user_memory_is_place(uint64_t address, uint64_t size);
 

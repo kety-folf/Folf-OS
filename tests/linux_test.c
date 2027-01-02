@@ -158,6 +158,7 @@ int64_t linux_set_memory_end(uint64_t a) { return a; }
 int64_t linux_map(uint64_t a, uint64_t b, int c, int d, uint64_t e, uint64_t f) { return a + b + c + d + e + f; }
 int64_t linux_unmap(uint64_t a, uint64_t b) { return a + b; }
 int64_t linux_protect(uint64_t a, uint64_t b, int c) { return a + b + c; }
+int64_t linux_advise_memory(uint64_t a, uint64_t b, int c) { return a + b + c; }
 int64_t linux_check_memory(uint64_t a, uint64_t b, uint64_t c) { return a + b + c; }
 int64_t linux_wait_any_child(int a, int64_t b, uint64_t c, int d, uint64_t e) { return a + b + c + d + e; }
 void tasks_wait_if_paused() {}
@@ -1439,6 +1440,117 @@ static void test_sent_files() {
     end_program();
 }
 
+// Sockets where each message stays in one piece
+static void test_messages() {
+    static uint8_t data[2][9000];
+    for (int round = 0; round < 3000; round++) {
+        int32_t pairs[2][2];
+        int type = round % 2 ? 5 : 2, waiting[2] = { 0 };
+        bool is_ended = false;
+        srand(round);
+        new_disk();
+        snprintf(step, sizeof(step), "messages, round %d", round);
+        same(__LINE__, OURS(53, 1, type | 04000, 0, ADDRESS(pairs[0])), real(53, 1, type | 04000, 0, ADDRESS(pairs[1])));
+        for (int i = 0; i < 60; i++) {
+            union { struct cmsghdr start; uint8_t bytes[64]; } extra[2] = { 0 };
+            struct iovec parts[2][3];
+            struct msghdr message[2] = { 0 };
+            uint64_t size = rand() % 8 == 0 ? 0 : rand() % 3 ? rand() % 30 : rand() % 3000, first = size > 0 ? rand() % size : 0;
+            int what = rand() % 12, end = rand() % 2, flags = 0x4040;
+            int64_t result = 0;
+            snprintf(step, sizeof(step), "messages, type %d, round %d, step %d: %d, end %d, size %ld", type, round, i, what, end, (long) size);
+            for (int j = 0; j < 2; j++) {
+                parts[j][0] = (struct iovec) { data[j], first }; parts[j][1] = (struct iovec) { data[j] + first, 0 }; parts[j][2] = (struct iovec) { data[j] + first, size - first };
+                message[j].msg_iov = parts[j]; message[j].msg_iovlen = 3;
+            }
+            if (what < 5) {
+                if (waiting[end] == 10) continue; // Linux has no more room
+                for (uint64_t j = 0; j < size; j++) data[0][j] = data[1][j] = rand();
+                if (what == 0) { result = OURS(1, pairs[0][end], ADDRESS(data[0]), size); same(__LINE__, result, real(1, pairs[1][end], ADDRESS(data[1]), size, 0)); }
+                if (what == 1) { result = OURS(20, pairs[0][end], ADDRESS(parts[0]), 3); same(__LINE__, result, real(20, pairs[1][end], ADDRESS(parts[1]), 3, 0)); }
+                if (what == 2) { result = OURS(44, pairs[0][end], ADDRESS(data[0]), size, flags, 0, 0); same(__LINE__, result, real6(44, pairs[1][end], ADDRESS(data[1]), size, flags, 0, 0)); }
+                if (what > 2) {
+                    int32_t files[2] = { OURS(290, i + 1, 04000), real(290, i + 1, 04000, 0, 0) };
+                    for (int j = 0; j < 2 && what == 4; j++) {
+                        extra[j].start = (struct cmsghdr) { .cmsg_len = CMSG_LEN(4), .cmsg_level = 1, .cmsg_type = 1 };
+                        memcpy(CMSG_DATA(&extra[j].start), &files[j], 4);
+                        message[j].msg_control = extra[j].bytes; message[j].msg_controllen = CMSG_SPACE(4);
+                    }
+                    result = OURS(46, pairs[0][end], ADDRESS(&message[0]), flags); same(__LINE__, result, real(46, pairs[1][end], ADDRESS(&message[1]), flags, 0));
+                    OURS(3, files[0]); real(3, files[1], 0, 0, 0);
+                }
+                waiting[end] += result >= 0;
+            } else if (what < 9) {
+                if (type == 2 && is_ended) continue; // there, Linux never tells about the end
+                bool was_there = waiting[1 - end] > 0;
+                memset(data, 0, sizeof(data));
+                if (rand() % 4 == 0) flags |= 2;
+                if (rand() % 4 == 0) flags |= 0x20;
+                if (what == 5) { result = OURS(0, pairs[0][end], ADDRESS(data[0]), size); same(__LINE__, result, real(0, pairs[1][end], ADDRESS(data[1]), size, 0)); was_there &= size > 0; }
+                if (what == 6) { result = OURS(19, pairs[0][end], ADDRESS(parts[0]), 3); same(__LINE__, result, real(19, pairs[1][end], ADDRESS(parts[1]), 3, 0)); was_there &= size > 0; }
+                if (what == 7) { result = OURS(45, pairs[0][end], ADDRESS(data[0]), size, flags, 0, 0); same(__LINE__, result, real6(45, pairs[1][end], ADDRESS(data[1]), size, flags, 0, 0)); }
+                if (what == 8) {
+                    for (int j = 0; j < 2; j++) { message[j].msg_control = extra[j].bytes; message[j].msg_controllen = 64; }
+                    result = OURS(47, pairs[0][end], ADDRESS(&message[0]), flags); same(__LINE__, result, real(47, pairs[1][end], ADDRESS(&message[1]), flags, 0));
+                    if (result >= 0) {
+                        same(__LINE__, message[0].msg_flags & ~0x80, message[1].msg_flags & ~0x80);
+                        same(__LINE__, message[0].msg_controllen, message[1].msg_controllen);
+                        if (message[0].msg_controllen > 0) {
+                            uint64_t values[2] = { 0 };
+                            int32_t files[2];
+                            for (int j = 0; j < 2; j++) memcpy(&files[j], CMSG_DATA(&extra[j].start), 4);
+                            same(__LINE__, OURS(0, files[0], ADDRESS(&values[0]), 8), real(0, files[1], ADDRESS(&values[1]), 8, 0));
+                            OURS(3, files[0]); real(3, files[1], 0, 0, 0);
+                        }
+                    }
+                }
+                if (memcmp(data[0], data[1], sizeof(data[0]))) same(__LINE__, 1, 0);
+                if (was_there && (what < 7 || !(flags & 2))) waiting[1 - end]--;
+            } else if (what == 9 && !(type == 2 && is_ended)) {
+                struct pollfd ask[2] = { { pairs[0][end], 5, 0 }, { pairs[1][end], 5, 0 } };
+                same(__LINE__, OURS(7, ADDRESS(&ask[0]), 1, 0), real(7, ADDRESS(&ask[1]), 1, 0, 0)); same(__LINE__, ask[0].revents, ask[1].revents);
+            } else if (what == 10 && type == 2) { // for the other one, Linux adds all messages
+                int32_t values[2] = { 0 };
+                socklen_t sizes[2] = { 4, 4 };
+                same(__LINE__, OURS(16, pairs[0][end], 0x541B, ADDRESS(&values[0])), real(16, pairs[1][end], 0x541B, ADDRESS(&values[1]), 0)); same(__LINE__, values[0], values[1]);
+                OURS(55, pairs[0][end], 1, 3, ADDRESS(&values[0]), ADDRESS(&sizes[0])); CHECK(values[0] == 5);
+            } else if (what == 11 && rand() % 10 == 0 && type == 5 && !is_ended) {
+                int how = rand() % 3;
+                is_ended = true;
+                same(__LINE__, OURS(48, pairs[0][end], how), real(48, pairs[1][end], how, 0, 0));
+                break; // what Linux says after this also depends on what was there
+            }
+        }
+        for (int i = 0; i < 2; i++) real(3, pairs[1][i], 0, 0, 0);
+        linux_close_all(task.linux_program);
+        end_program();
+    }
+
+    // full, too long, the end, and sockets with a name
+    int32_t pair[2];
+    struct sockaddr_un name = { .sun_family = 1, .sun_path = "/m" };
+    static uint8_t large[70000], back[70000];
+    new_disk();
+    snprintf(step, sizeof(step), "long messages");
+    CHECK(OURS(53, 1, 5 | 04000, 0, ADDRESS(pair)) == 0);
+    for (int i = 0; i < 70000; i++) large[i] = i * 7 + i / 256;
+    CHECK(OURS(1, pair[0], ADDRESS(large), 65533) == -90 && OURS(1, pair[0], ADDRESS(large), 65532) == 65532 && OURS(1, pair[0], ADDRESS(large), 0) == -11);
+    CHECK(OURS(0, pair[1], ADDRESS(back), 70000) == 65532 && memcmp(large, back, 65532) == 0 && OURS(0, pair[1], ADDRESS(back), 1) == -11);
+    for (int i = 0; i < 200; i++) {
+        uint64_t size = 20000 + i * 31;
+        CHECK(OURS(1, pair[0], ADDRESS(large + i), size) == (int64_t) size && OURS(1, pair[0], ADDRESS(large), 100) == 100 && OURS(1, pair[0], ADDRESS(large), 50000) == -11);
+        CHECK(OURS(0, pair[1], ADDRESS(back), 70000) == (int64_t) size && memcmp(large + i, back, size) == 0 && OURS(0, pair[1], ADDRESS(back), 70000) == 100);
+    }
+    CHECK(OURS(1, pair[0], ADDRESS("end"), 3) == 3 && OURS(3, pair[0]) == 0 && OURS(0, pair[1], ADDRESS(back), 9) == 3 && OURS(0, pair[1], ADDRESS(back), 9) == 0);
+    int64_t server = OURS(41, 1, 5, 0), other = OURS(41, 1, 1, 0), visitor = OURS(41, 1, 5, 0);
+    CHECK(OURS(41, 1, 2, 0) == -94 && OURS(49, server, ADDRESS(&name), sizeof(name)) == 0 && OURS(50, server, 5) == 0);
+    CHECK(OURS(42, other, ADDRESS(&name), sizeof(name)) == -91 && OURS(42, visitor, ADDRESS(&name), sizeof(name)) == 0);
+    int64_t inside = OURS(43, server, 0, 0);
+    CHECK(inside >= 0 && OURS(1, visitor, ADDRESS("one"), 3) == 3 && OURS(1, visitor, ADDRESS("two"), 3) == 3 && OURS(0, inside, ADDRESS(back), 99) == 3 && back[0] == 'o');
+    linux_close_all(task.linux_program);
+    end_program();
+}
+
 static void test_socket_cases() {
     uint8_t data[2000] = { 0 };
     struct sockaddr_in internet = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK), .sin_port = htons(45671) };
@@ -2523,6 +2635,10 @@ int main(int argc, char** argv) {
         test_links("btrfs", seed);
     }
     if (is_only_links) return 0;
+    if (argc == 2) { // only this, which is much faster
+        test_messages();
+        return 0;
+    }
 
     test_locks();
     test_program_locks();
@@ -2536,6 +2652,7 @@ int main(int argc, char** argv) {
     test_sockets();
     test_socket_cases();
     test_sent_files();
+    test_messages();
     test_both_families();
     test_lists();
     test_list_cases();

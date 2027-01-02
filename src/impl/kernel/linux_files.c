@@ -807,6 +807,7 @@ int64_t linux_stream_result(int64_t result, bool has_signal) {
         case SOCKET_BAD_ADDRESS: return LINUX_NOT_OUR_ADDRESS;
         case SOCKET_NOBODY: return LINUX_NOT_FOUND;
         case SOCKET_TOO_LONG: return LINUX_TOO_LONG_MESSAGE;
+        case SOCKET_OTHER_TYPE: return LINUX_OTHER_TYPE;
         case SOCKET_BUSY: return LINUX_IS_CONNECTING;
         case SOCKET_STARTED: return LINUX_STARTED;
         case STREAM_MUST_WAIT: return LINUX_TRY_AGAIN;
@@ -949,6 +950,9 @@ static int64_t use_list(uint64_t number, uint64_t list, uint64_t count, int64_t 
         return LINUX_BAD_ADDRESS;
     }
 
+    if (linux_list_is_message(number)) {
+        return linux_use_list_message(number, list, count, use == linux_write);
+    }
     for (uint64_t i = 0; i < count; i++) {
         struct ListItem item = ((const struct ListItem*) list)[i];
         int64_t result = item.size == 0 ? 0 : use(number, item.address, item.size);

@@ -586,9 +586,10 @@ enum ProgramResult program_replace(const struct ProgramPlan* plan, const char** 
 }
 
 void program_enter() {
-    static const uint32_t normal_settings = 0x1F80;
+    uint8_t floats[FLOATS_SIZE] __attribute__((aligned(FLOATS_ALIGNMENT)));
 
-    __asm__ volatile ("fninit; ldmxcsr %0" : : "m"(normal_settings));
+    floats_clear(floats);
+    floats_load_unsafe(floats, true);
     run();
     __builtin_unreachable();
 }

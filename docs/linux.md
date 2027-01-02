@@ -153,9 +153,10 @@ rustc -O --target x86_64-unknown-linux-musl hello.rs
 | Text | `printf`, `scanf`, colors, reading single keys, and waiting for one |
 | Windows | Those of X11, see [x11.md](x11.md) |
 | Screen | What the `linux` terminal can do: moving, colors, lines, and a second screen |
-| Network | Connections, servers and packets (TCP and UDP, IPv4 and IPv6), and connections inside the computer, which can also pass on open files |
+| Network | Connections, servers and packets (TCP and UDP, IPv4 and IPv6), and connections inside the computer, with bytes or whole messages (`SOCK_SEQPACKET`), which can also pass on open files |
+| Calculating | SSE, and AVX and AVX2 if the processor has them. Not AVX-512. |
 | Files | Everything usual, also changing a part, adding to the end, renaming and folders |
-| Memory | `malloc`, `mmap` and `mprotect`, and memory or files that several programs share (`mmap`, `shm_open`, `memfd_create`, `shmget`) |
+| Memory | `malloc`, `mmap`, `mprotect` and `madvise`. Large parts only use memory where the program touches them. Also memory or files that several programs share (`mmap`, `shm_open`, `memfd_create`, `shmget`) |
 | Libraries | Shared libraries, also when a program loads one later with `dlopen` |
 | Threads | Everything that `pthread` and Rust usually need |
 | Programs | Starting others (`fork`, `exec`, `wait`), pipes, groups of programs, pausing them, and sessions without a window |

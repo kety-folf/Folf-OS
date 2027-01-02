@@ -28,4 +28,5 @@ int64_t installed_save(const struct Installed* installed);
 int64_t installed_forget(struct Installed* installed); // doesn't touch its files
 
 bool installed_has_path(const struct Installed* installed, const char* path);
+bool installed_has_letters(const struct Installed* installed, const char* path); // also the same capitals
 struct Installed* installed_find_path(const char* path);

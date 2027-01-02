@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cpu_state.h"
+#include "floats.h"
 #include "location.h"
 
 #include <stdbool.h>
@@ -36,7 +37,7 @@ enum TaskState {
 };
 
 struct Task {
-    uint8_t float_registers[512] __attribute__((aligned(16)));
+    uint8_t float_registers[FLOATS_SIZE] __attribute__((aligned(FLOATS_ALIGNMENT)));
     volatile enum TaskState state;
     uint64_t stack_pointer; // while another task runs
     uint64_t stack_bottom;

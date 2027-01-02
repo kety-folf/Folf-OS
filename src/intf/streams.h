@@ -98,6 +98,13 @@ int64_t stream_write(struct Stream* stream, const uint8_t* data, uint64_t size, 
 // The pipe gets this together with the last size bytes that were written.
 void stream_give(struct Stream* stream, struct Gift* gift, uint64_t size);
 
+// Messages stay in one piece, unlike bytes. Use only these for a pipe with messages, which never
+// wait. What doesn't fit in size is lost, and whole_size says how much it was.
+#define MESSAGE_MOST (PIPE_SIZE - 4)
+int64_t stream_write_message(struct Stream* stream, const uint8_t* data, uint64_t size, struct Gift* gift); // gift can be NULL
+int64_t stream_read_message(struct Stream* stream, uint8_t* data, uint64_t size, bool is_peek, struct Gift** gift, uint64_t* whole_size);
+uint32_t stream_message_size(const struct Stream* stream); // of the next one, or 0
+
 // Would these not wait?
 bool stream_can_read(const struct Stream* stream);
 bool stream_can_write(const struct Stream* stream);

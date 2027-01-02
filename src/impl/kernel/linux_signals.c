@@ -23,7 +23,13 @@
 // Those that mean the program itself found a problem
 #define PROBLEM_SIGNALS (SIGNAL_BIT(3) | SIGNAL_BIT(4) | SIGNAL_BIT(5) | SIGNAL_BIT(6) | SIGNAL_BIT(7) | SIGNAL_BIT(8) | SIGNAL_BIT(11))
 
-#define FLOATS_SIZE 512
+// Programs can see from these, which are after the normal registers, that AVX ones follow
+#define MARK_START 464
+#define MARK_BEFORE 0x46505853
+#define MARK_AFTER 0x46505845 // right after all of them
+#define NORMAL_SIZE 512
+#define FLAG_HAS_MORE 1 // in the frame
+
 #define BELOW_STACK 128 // programs may use this much below their stack
 #define HIGHEST_ADDRESS 0x7FFFFFFFF000
 #define SAFE_FLAGS 0xCD5 // those of calculations, and the direction
@@ -39,6 +45,13 @@ struct OtherStack {
     uint32_t flags;
     uint32_t unused;
     uint64_t size;
+};
+
+struct FloatsMark {
+    uint32_t mark;
+    uint32_t whole_size; // with the mark at the end
+    uint64_t parts;
+    uint32_t size;
 };
 
 // What the function finds on the stack. Programs know this layout.
@@ -461,12 +474,50 @@ struct Problem {
     uint64_t exception;
 };
 
+static uint32_t floats_used() {
+    return floats_have_avx() ? FLOATS_SIZE + sizeof(uint32_t) : NORMAL_SIZE;
+}
+
+static void give_floats(uint64_t address) {
+    uint8_t floats[FLOATS_SIZE] __attribute__((aligned(FLOATS_ALIGNMENT)));
+    struct FloatsMark mark = { MARK_BEFORE, floats_used(), 7, FLOATS_SIZE };
+    uint32_t end = MARK_AFTER;
+
+    floats_clear(floats);
+    floats_save(floats);
+    if (floats_have_avx()) {
+        memcpy(floats + MARK_START, &mark, sizeof(mark));
+        memcpy((void*) (address + FLOATS_SIZE), &end, sizeof(end));
+    }
+    memcpy((void*) address, floats, floats_have_avx() ? FLOATS_SIZE : NORMAL_SIZE);
+}
+
+// The program could have changed them, or made its own.
+static bool take_floats(uint64_t address) {
+    uint8_t floats[FLOATS_SIZE] __attribute__((aligned(FLOATS_ALIGNMENT)));
+    bool has_avx = false;
+
+    if (!user_memory_check(address, NORMAL_SIZE, false)) {
+        return false;
+    }
+    floats_clear(floats);
+    memcpy(floats, (const void*) address, NORMAL_SIZE);
+    if (floats_have_avx() && *(uint32_t*) (floats + MARK_START) == MARK_BEFORE) {
+        if (!user_memory_check(address, FLOATS_SIZE, false)) {
+            return false;
+        }
+        memcpy(floats, (const void*) address, FLOATS_SIZE);
+        has_avx = true;
+    }
+    floats_load_unsafe(floats, has_avx);
+    return true;
+}
+
 static bool make_frame(struct CpuState* state, int signal, uint64_t blocked, struct Problem problem) {
     const struct LinuxAction* action = &program()->actions[signal - 1];
-    uint8_t floats[FLOATS_SIZE] __attribute__((aligned(16)));
     bool is_other = (action->flags & FLAG_OTHER_STACK) && thread()->signal_stack_size != 0 && !is_on_other_stack(state->rsp);
     uint64_t top = is_other ? thread()->signal_stack + thread()->signal_stack_size : state->rsp - BELOW_STACK;
-    uint64_t floats_address = (top - FLOATS_SIZE) / 16 * 16;
+    uint64_t floats_address = (top - floats_used()) / FLOATS_ALIGNMENT * FLOATS_ALIGNMENT;
     uint64_t address = (floats_address - sizeof(struct SignalFrame)) / 16 * 16 - 8;
 
     if (top < USER_LOW_START || (is_other && address < thread()->signal_stack) || !user_memory_check(address, top - address, true)
@@ -478,6 +529,7 @@ static bool make_frame(struct CpuState* state, int signal, uint64_t blocked, str
     memset(frame, 0, sizeof(*frame));
     *frame = (struct SignalFrame) {
         .return_address = action->return_address,
+        .flags = floats_have_avx() ? FLAG_HAS_MORE : 0,
         .stack = get_stack(state->rsp),
         .r8 = state->r8, .r9 = state->r9, .r10 = state->r10, .r11 = state->r11,
         .r12 = state->r12, .r13 = state->r13, .r14 = state->r14, .r15 = state->r15,
@@ -497,8 +549,7 @@ static bool make_frame(struct CpuState* state, int signal, uint64_t blocked, str
         thread()->signal_stack_size = 0; // it comes back with the frame
         thread()->signal_stack_flags = 0;
     }
-    __asm__ volatile ("fxsave %0" : "=m"(floats));
-    memcpy((void*) floats_address, floats, sizeof(floats));
+    give_floats(floats_address);
 
     state->rip = action->function;
     state->rsp = address;
@@ -583,7 +634,6 @@ bool linux_catch_problem(struct CpuState* state, int signal, int reason, uint64_
 
 int64_t linux_end_signal(struct CpuState* state) {
     uint64_t address = state->rsp - 8; // the function took the return address
-    uint8_t floats[FLOATS_SIZE] __attribute__((aligned(16)));
     struct SignalFrame frame;
 
     if (!user_memory_check(address, sizeof(frame), false)) {
@@ -591,13 +641,9 @@ int64_t linux_end_signal(struct CpuState* state) {
     }
     memcpy(&frame, (const void*) address, sizeof(frame));
     // the program could have changed all of this
-    if (!user_memory_check(frame.floats, sizeof(floats), false) || frame.rip >= HIGHEST_ADDRESS || frame.rsp >= HIGHEST_ADDRESS) {
+    if (frame.rip >= HIGHEST_ADDRESS || frame.rsp >= HIGHEST_ADDRESS || !take_floats(frame.floats)) {
         give_up(SIGNAL_BAD_ADDRESS);
     }
-
-    memcpy(floats, (const void*) frame.floats, sizeof(floats));
-    *(uint32_t*) (floats + 24) &= 0xFFBF; // the CPU doesn't accept other settings
-    __asm__ volatile ("fxrstor %0" : : "m"(floats));
 
     state->r8 = frame.r8;
     state->r9 = frame.r9;

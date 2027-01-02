@@ -32,6 +32,7 @@ struct Socket {
 
     // A local one that is connected has two pipes.
     bool is_connected;
+    bool has_messages;
     struct Stream* input; // NULL if that direction has ended
     struct Stream* output;
     struct SocketOwner owner;
@@ -133,6 +134,14 @@ enum SocketKind socket_kind(const struct Socket* socket) {
     return socket->kind;
 }
 
+void socket_use_messages(struct Socket* socket) {
+    socket->has_messages = true;
+}
+
+bool socket_has_messages(const struct Socket* socket) {
+    return socket->kind == SOCKET_PACKETS || socket->has_messages;
+}
+
 void socket_set_families(struct Socket* socket, uint8_t families) {
     socket->families = families;
 }
@@ -158,14 +167,18 @@ static bool join(struct Socket* one, struct Socket* other) {
     one->output = streams[3];
     one->their_owner = other->owner;
     other->their_owner = one->owner;
+    other->has_messages = one->has_messages;
     one->is_connected = true;
     other->is_connected = true;
     return true;
 }
 
-bool socket_make_pair(struct Socket* pair[2]) {
+bool socket_make_pair(struct Socket* pair[2], bool has_messages) {
     pair[0] = socket_make(SOCKET_LOCAL);
     pair[1] = socket_make(SOCKET_LOCAL);
+    if (pair[0] != NULL) {
+        pair[0]->has_messages = has_messages;
+    }
     if (pair[0] != NULL && pair[1] != NULL && join(pair[0], pair[1])) {
         return true;
     }
@@ -393,6 +406,9 @@ static int64_t connect_local(struct Socket* socket, const struct SocketAddress* 
         if (server == NULL) {
             return SOCKET_NOBODY;
         }
+        if (server->has_messages != socket->has_messages) {
+            return SOCKET_OTHER_TYPE;
+        }
         if (!server->is_listening) {
             return net_problem(NET_REFUSED);
         }
@@ -600,7 +616,8 @@ static int64_t read_local(struct Socket* socket, uint8_t* data, uint64_t size, s
         return STREAM_MUST_WAIT; // even to read nothing
     }
 
-    int64_t result = stream_read_gift(socket->input, data, size, how->is_peek, &how->gift, &how->left);
+    int64_t result = socket->has_messages ? stream_read_message(socket->input, data, size, how->is_peek, &how->gift, &how->whole_size)
+        : stream_read_gift(socket->input, data, size, how->is_peek, &how->gift, &how->left);
     if (how->gift != NULL && !how->takes_gift) {
         if (!how->is_peek) {
             how->gift->forget(how->gift);
@@ -650,11 +667,22 @@ static int64_t write_connection(struct Socket* socket, const uint8_t* data, uint
     return done > 0 || size == 0 ? (int64_t) done : STREAM_MUST_WAIT;
 }
 
-static int64_t write_local(struct Socket* socket, const uint8_t* data, uint64_t size) {
+static int64_t write_local(struct Socket* socket, const uint8_t* data, uint64_t size, struct Gift* gift) {
     if (!socket->is_connected) {
         return SOCKET_NOT_CONNECTED;
     }
-    return socket->output != NULL ? stream_write(socket->output, data, size, false) : STREAM_NO_READER;
+    if (socket->output == NULL) {
+        return STREAM_NO_READER;
+    }
+    if (socket->has_messages) {
+        return stream_write_message(socket->output, data, size, gift);
+    }
+
+    int64_t result = stream_write(socket->output, data, size, false);
+    if (result > 0 && gift != NULL) {
+        stream_give(socket->output, gift, result);
+    }
+    return result;
 }
 
 static int64_t write_packet(struct Socket* socket, const uint8_t* data, uint64_t size, const struct SocketAddress* address) {
@@ -687,13 +715,9 @@ static int64_t write(struct Socket* socket, const uint8_t* data, uint64_t size, 
         return write_packet(socket, data, size, to);
     }
     while (true) {
-        int64_t result = socket->kind == SOCKET_LOCAL ? write_local(socket, data + done, size - done)
+        int64_t result = socket->kind == SOCKET_LOCAL ? write_local(socket, data + done, size - done, done == 0 ? gift : NULL)
             : write_connection(socket, data + done, size - done);
 
-        if (result > 0 && gift != NULL) {
-            stream_give(socket->output, gift, result);
-            gift = NULL;
-        }
         if (result >= 0) {
             done += result;
             if (done == size) {
@@ -808,8 +832,8 @@ void socket_get_state(const struct Socket* socket, struct SocketState* state) {
         bool is_input_ended = socket->is_connected && (socket->input == NULL || stream_is_cut(socket->input));
         bool is_output_ended = socket->is_connected && (socket->output == NULL || stream_is_cut(socket->output));
 
-        state->waiting = socket->input != NULL ? stream_waiting(socket->input) : 0;
-        state->can_read = socket->num_visitors > 0 || state->waiting > 0 || is_input_ended;
+        state->waiting = socket->input == NULL ? 0 : socket->has_messages ? stream_message_size(socket->input) : stream_waiting(socket->input);
+        state->can_read = socket->num_visitors > 0 || (socket->input != NULL && stream_waiting(socket->input) > 0) || is_input_ended;
         state->can_write = !socket->is_listening && (socket->output == NULL || stream_can_write(socket->output));
         state->is_ended = is_input_ended;
         state->is_cut = (is_input_ended && is_output_ended) || (!socket->is_connected && !socket->is_listening);

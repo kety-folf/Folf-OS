@@ -1,5 +1,6 @@
 #include "linux/plan.h"
 #include "linux/put.h"
+#include "linux/setup.h"
 #include "linux/sources.h"
 #include "computer.h"
 #include "files.h"
@@ -159,6 +160,7 @@ static int install_plan(char** names, int count) {
     if (!put_finish()) {
         return 1;
     }
+    setup_run();
     print("Done.\n");
     return 0;
 }
@@ -193,7 +195,11 @@ static int install(char** names, int count) {
     if (!plan_add_missing()) {
         return 1;
     }
-    return plan_first == NULL ? 0 : install_plan(names, count);
+    if (plan_first == NULL) {
+        setup_run(); // in case it was stopped there
+        return 0;
+    }
+    return install_plan(names, count);
 }
 
 static int update() {
@@ -201,6 +207,7 @@ static int update() {
         return 1;
     }
     if (plan_first == NULL) {
+        setup_run();
         print("Everything is up to date.\n");
         return 0;
     }
@@ -267,6 +274,12 @@ static int remove_packages(char** names, int count) {
     if (num_removed > count && !is_yes("Nothing else needs these. Remove?")) {
         return 1;
     }
+    for (struct Installed* installed = installed_first; installed != NULL; installed = installed->next) {
+        if (!installed->is_marked) {
+            setup_note(installed);
+        }
+    }
+    setup_clean();
     for (struct Installed* installed = installed_first; installed != NULL;) {
         struct Installed* next = installed->next;
 
@@ -275,6 +288,7 @@ static int remove_packages(char** names, int count) {
         }
         installed = next;
     }
+    setup_run();
     print("Done.\n");
     return 0;
 }

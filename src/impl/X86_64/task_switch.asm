@@ -1,4 +1,7 @@
 global task_switch
+extern floats_use_avx ; see floats.c
+
+ALL_PARTS equ 7
 
 section .text
 bits 64
@@ -13,8 +16,18 @@ task_switch:
 	push r13
 	push r14
 	push r15
+	cmp byte [floats_use_avx], 0
+	je .without_avx
+	mov r8, rdx
+	mov eax, ALL_PARTS
+	xor edx, edx
+	xsave [r8]
+	xrstor [rcx]
+	jmp .stacks
+.without_avx:
 	fxsave [rdx]
 	fxrstor [rcx]
+.stacks:
 	mov [rdi], rsp
 	mov rsp, rsi
 	pop r15

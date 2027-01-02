@@ -316,9 +316,7 @@ static void prepare_stack(struct Task* task, void (*begin)()) {
     stack[6] = (uint64_t) begin;
     task->stack_pointer = (uint64_t) stack;
 
-    // the normal floating point settings, with every register empty
-    *(uint16_t*) task->float_registers = 0x037F;
-    *(uint32_t*) (task->float_registers + 24) = 0x1F80;
+    floats_clear(task->float_registers);
 }
 
 void tasks_init() {
