@@ -1,5 +1,6 @@
 #include "../lib/computer.h"
 #include "../lib/paint.h"
+#include "../lib/sound.h"
 #include "../lib/words.h"
 #include "../lib/swap.h"
 
@@ -100,6 +101,7 @@ static void add_network() {
 
 static void make_lines() {
     struct SwapDetails swap;
+    struct SoundDetails sound;
     char* text;
 
     num_lines = 0;
@@ -127,6 +129,9 @@ static void make_lines() {
         add_number(text, TEXT_SIZE, computer.screen_width);
         add_text(text, TEXT_SIZE, " x ");
         add_number(text, TEXT_SIZE, computer.screen_height);
+    }
+    if (sound_details(&sound)) {
+        add("Sound card", sound.has_card ? sound.card : "None");
     }
 
     add("Disks", "");

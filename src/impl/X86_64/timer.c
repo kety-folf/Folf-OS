@@ -4,6 +4,7 @@
 #include "interrupts.h"
 #include "port.h"
 #include "cpu_state.h"
+#include "sound.h"
 #include "speaker.h"
 #include "tasks.h"
 #include "text_screen.h"
@@ -26,6 +27,7 @@ extern void timer_entry(struct InterruptFrame* frame); // in exceptions.asm, cal
 void timer_tick(struct CpuState* state) {
     ticks++;
     speaker_tick();
+    sound_tick();
     text_screen_tick();
     usb_tick();
     interrupts_end_irq(TIMER_IRQ);

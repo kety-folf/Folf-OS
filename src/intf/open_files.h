@@ -24,6 +24,8 @@
 #define PROBLEM_NOT_CONNECTED -64
 #define PROBLEM_ACCOUNT -65
 #define PROBLEM_OTHER_PLACE -66
+#define PROBLEM_NO_SOUND -67
+#define PROBLEM_TOO_MANY_SOUNDS -68
 #define PROBLEM_NET -100 // minus what is wrong, from net.h
 
 const char* problem_text(int64_t problem);

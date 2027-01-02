@@ -19,6 +19,7 @@
 #include "processors.h"
 #include "net.h"
 #include "streams.h"
+#include "sound.h"
 #include "string.h"
 #include "tasks.h"
 #include "timer.h"
@@ -953,6 +954,7 @@ static void end(enum Ending ending, int exit_code) {
     open_files_end(program->ending == ENDED);
     linux_program_end(tasks_current());
     game_end();
+    sound_end(program->ending == ENDED);
     app_screen_end();
     pixel_windows_end();
     stream_release(tasks_current()->input);

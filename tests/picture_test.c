@@ -8,6 +8,7 @@ char* strcpy(char* to, const char* from); // that was the one of the kernel
 
 #include "picture.h"
 #include "mouse_options.h"
+#include "../programs/lib/sound.h"
 #include "room.h"
 #include "../programs/lib/picture.c"
 #include "../programs/lib/folder.c"
@@ -65,7 +66,11 @@ bool desktop_set_background(uint32_t color, const uint32_t* pixels, int width, i
 }
 
 static uint64_t mouse_now[3];
-int64_t system_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) { CHECK(number == 69); mouse_now[0] = a; mouse_now[1] = b; mouse_now[2] = c; return 0; }
+static uint64_t sound_now[2];
+bool read_number(const char* text, int64_t* number) { char* end; *number = strtoll(text, &end, 10); return *text != 0 && *end == 0; }
+int64_t system_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
+    if (number == 89) { CHECK(a < 2 && c == 0); sound_now[a] = b; return 0; }
+    CHECK(number == 69); mouse_now[0] = a; mouse_now[1] = b; mouse_now[2] = c; return 0; }
 
 static const char* listing[2000]; static int num_listing;
 int64_t folder_next(const char* path, struct FolderItem* item) {
@@ -237,6 +242,13 @@ static void test_settings() {
     file_data[file_size] = 0; CHECK(!strcmp((char*) file_data, "mouse_speed 5\nmouse_wheel other\nmouse_hand left\ncolor 000000\nsize fill\npicture /cat.png\n"));
     memset(&mouse, 0, sizeof(mouse)); mouse_load(&mouse); CHECK(mouse.speed == 5 && mouse.is_wheel_reversed && mouse.is_left_handed);
     CHECK(mouse_use(&mouse) && mouse_now[0] == 5 && mouse_now[1] == 1 && mouse_now[2] == 1);
+
+    // and so is the volume
+    struct SoundOptions sound;
+    sound_load(&sound); CHECK(sound.volume == 70 && !sound.is_muted);
+    sound = (struct SoundOptions) { 100, true }; CHECK(sound_save(&sound)); sound.volume = 0; sound.is_muted = false; sound_load(&sound); CHECK(sound.volume == 100 && sound.is_muted);
+    CHECK(sound_use(&sound) && sound_now[0] == 100 && sound_now[1] == 1); mouse_load(&mouse); CHECK(mouse.speed == 5);
+    sound = (struct SoundOptions) { 0, false }; CHECK(sound_save(&sound)); sound.volume = 9; sound_load(&sound); CHECK(sound.volume == 0 && !sound.is_muted);
     mouse.is_left_handed = false; CHECK(mouse_save(&mouse)); mouse_load(&mouse); CHECK(!mouse.is_left_handed && mouse.is_wheel_reversed);
     strcpy((char*) file_data, "mouse_speed 9\nmy own line\r\ncolor 123456"); file_size = strlen((char*) file_data); mouse_load(&mouse); CHECK(mouse.speed == 3);
     background_load(&background); CHECK(background.color == 0x123456 && mouse_save(&mouse)); file_data[file_size] = 0;

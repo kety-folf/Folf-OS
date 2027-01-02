@@ -29,7 +29,7 @@ everything, and [snake.c](../programs/packages/snake.c) is a complete example.
 | Drawing | `draw_clear`, `draw_text`, `draw_number`, `draw_char`, then `screen_show` |
 | Your own graphics | `make_tile` and `draw_tile`: squares of 16 x 16 pixels, 40 x 25 on the screen |
 | Keys | `next_key` for each press, `is_key_down` for what is held |
-| Sound | `beep`: one tone at a time, from the PC speaker |
+| Sound | `beep`: one tone at a time. For more, see [sound.md](sound.md). |
 | Chance | `random_number` |
 
 Draw the whole picture each time. Nobody sees it until `screen_show`, so nothing
@@ -47,7 +47,7 @@ where it is, so other programs can keep printing on it meanwhile.
 | File | Job |
 |---|---|
 | `X86_64/vga.c` | The second screen and its characters |
-| `X86_64/speaker.c` | Tones |
+| `X86_64/speaker.c` | Tones, from the [sound card](sound.md) or the PC speaker |
 | `X86_64/keyboard.c` | Which keys are down |
 | `kernel/game.c` | Gives these to the program in the foreground |
 | `programs/lib/game.c` | The functions for games |
@@ -55,5 +55,5 @@ where it is, so other programs can keep printing on it meanwhile.
 ## Limits
 
 - A tile has one color and a background, and things move by a whole character.
-- Games can't use the mouse yet, and there is no music while a tone plays.
+- Games can't use the mouse yet.
 - Games need a Folf-OS with this screen. On an older one, Snake only says so.

@@ -6,6 +6,7 @@
 #include "mouse_options.h"
 #include "network.h"
 #include "settings/pages.h"
+#include "sound.h"
 #include "swap.h"
 #include "words.h"
 
@@ -74,6 +75,20 @@ static void add_mouse(char* value) {
     add_text(value, VALUE_SIZE, options.is_left_handed ? ", left-handed" : "");
 }
 
+static void add_sound(char* value) {
+    struct SoundDetails details;
+
+    if (!sound_details(&details) || !details.has_card) {
+        add_text(value, VALUE_SIZE, "No sound card");
+    } else if (details.is_muted) {
+        add_text(value, VALUE_SIZE, "Off");
+    } else {
+        add_text(value, VALUE_SIZE, "Volume ");
+        add_number(value, VALUE_SIZE, details.volume);
+        add_text(value, VALUE_SIZE, "%");
+    }
+}
+
 static void add_user(char* value) {
     add_text(value, VALUE_SIZE, computer.user[0] != '\0' ? computer.user : "None (portable)");
 }
@@ -103,6 +118,7 @@ static const struct {
     { "Screen size", 's', add_screen, screen_show },
     { "Swap file", 'w', add_swap, swap_show },
     { "Mouse", 'm', add_mouse, mouse_show },
+    { "Sound", 'o', add_sound, sound_show },
     { "Users", 'u', add_user, users_show },
     { "Updates", 'v', add_version, updates_show },
     { "Disks", 'd', NULL, open_disks },
@@ -140,9 +156,12 @@ int main(int argc, char** argv) {
 
     if (argc > 1 && strcmp(argv[1], "apply") == 0) {
         struct MouseOptions options;
+        struct SoundOptions sound;
 
         mouse_load(&options);
         mouse_use(&options);
+        sound_load(&sound);
+        sound_use(&sound);
         return background_apply_saved() ? 0 : 1;
     }
     if (!desktop_get_size(&width, &height) || !window_start()) {

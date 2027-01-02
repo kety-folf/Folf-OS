@@ -1,5 +1,6 @@
 #include "speaker.h"
 #include "port.h"
+#include "sound.h"
 #include "timer.h"
 
 #define TIMER_DATA 0x42 // channel 2 is connected to the speaker
@@ -13,6 +14,9 @@ static volatile uint64_t end = 0; // 0 is never
 void speaker_play(uint32_t frequency, uint32_t milliseconds) {
     uint32_t divider = TIMER_FREQUENCY / frequency;
 
+    if (sound_beep(frequency, milliseconds)) {
+        return;
+    }
     end = 0; // speaker_tick must not stop the new one
     port_write(TIMER_COMMAND, 0xB6);
     port_write(TIMER_DATA, divider & 0xFF);
@@ -23,6 +27,7 @@ void speaker_play(uint32_t frequency, uint32_t milliseconds) {
 
 void speaker_stop() {
     end = 0;
+    sound_stop_beep();
     port_write(SPEAKER, port_read(SPEAKER) & ~SPEAKER_ON);
 }
 

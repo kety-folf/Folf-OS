@@ -84,13 +84,20 @@ static bool is_picture_name(const char* name) {
     return same_name(dot, ".png") || same_name(dot, ".jpg") || same_name(dot, ".jpeg") || same_name(dot, ".bmp");
 }
 
-// What is in a file decides what it is. Only pictures are known by their name.
+static bool is_sound_name(const char* name) {
+    size_t length = strlen(name);
+
+    return length >= 4 && same_name(name + length - 4, ".wav");
+}
+
+// What is in a file decides what it is. Only pictures and sounds are known by their name.
 static void find_kind(struct Icon* icon, const struct FatEntry* entry) {
     uint8_t data[SECTOR_SIZE];
     struct FatFile file;
     uint32_t length = 0;
 
-    icon->kind = entry->is_folder ? KIND_FOLDER : is_picture_name(entry->name) ? KIND_PICTURE : KIND_OTHER;
+    icon->kind = entry->is_folder ? KIND_FOLDER : is_picture_name(entry->name) ? KIND_PICTURE
+        : is_sound_name(entry->name) ? KIND_SOUND : KIND_OTHER;
     if (icon->kind != KIND_OTHER) {
         return;
     }
@@ -310,7 +317,7 @@ void desktop_icons_open(int number, char program[PATH_SIZE], char file[PATH_SIZE
     struct Location place = folder;
     bool is_program = number >= 0 && icons[number].kind == KIND_PROGRAM;
     enum Kind kind = number >= 0 ? icons[number].kind : KIND_FOLDER;
-    const char* name = kind == KIND_PICTURE ? "pictures" : kind == KIND_TEXT ? "edit" : "files";
+    const char* name = kind == KIND_PICTURE ? "pictures" : kind == KIND_SOUND ? "play" : kind == KIND_TEXT ? "edit" : "files";
 
     if (number >= 0 && !location_add(place.path, icons[number].name, strlen(icons[number].name))) {
         place = folder; // the path is too long, so show where it is

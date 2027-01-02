@@ -42,6 +42,7 @@ Version 1.0 put everything in `/programs`. `linux update` moves it.
 - It refuses a list that is older than the last one.
 - It never replaces or removes files that it didn't install itself. If something is in the
   way, it stops and says what.
+- If the network is gone for a moment, it tries each download 6 times.
 - If it is stopped in the middle, or the power goes out, do the same command again.
 
 This says that a program comes from Debian. The program can still do everything that the

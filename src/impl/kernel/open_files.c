@@ -51,6 +51,8 @@ const char* problem_text(int64_t problem) {
         case PROBLEM_NOT_CONNECTED: return "it is not connected";
         case PROBLEM_ACCOUNT: return "the accounts didn't change";
         case PROBLEM_OTHER_PLACE: return "it has to be copied to get there";
+        case PROBLEM_NO_SOUND: return "no sound card was found";
+        case PROBLEM_TOO_MANY_SOUNDS: return "too many programs play something";
         case PROBLEM_WEB: return "couldn't get it from the web";
     }
 

@@ -35,6 +35,7 @@ keys and Enter:
 | **Screen size** | | Admins |
 | **Swap file** | Use the disk when the memory is full. See [memory](memory-and-crashes.md#the-swap-file). | Admins |
 | **Mouse** | Speed, direction of the wheel, and left-handed | Everyone, for themselves |
+| **Sound** | The volume, and a test. See [sound](sound.md). | Everyone, for themselves |
 | **Users** | Accounts and passwords | Everyone for themselves, and admins for all |
 | **Updates** | Look for a new version, or go back to the one before | Admins |
 | **Disks** and **PC info** | Open those programs | |
@@ -62,6 +63,7 @@ picture /home/kety/cat.png
 mouse_speed 3
 mouse_wheel other
 mouse_hand left
+volume 70
 ```
 
 The picture itself isn't copied, so keep the file. If it is gone, you get the color.
@@ -111,14 +113,14 @@ The kernel only gets pixels, and checks that there are enough of them.
 
 They are inside the kernel file, so that an update brings them too. When the
 desktop starts, it runs `settings apply`, which reads the file and sets the
-background and the mouse.
+background, the mouse and the volume.
 
 | File | Job |
 |---|---|
 | `programs/built_in/` | The two programs |
 | `programs/built_in/settings/` | Each page of Settings |
 | `programs/lib/settings_file.c` | Reads and changes `settings.txt` |
-| `programs/lib/mouse_options.c`, `network.c` | The mouse and the network |
+| `programs/lib/mouse_options.c`, `sound_options.c`, `network.c` | The mouse, the volume and the network |
 | `programs/lib/png.c`, `inflate.c`, `jpeg.c`, `bmp.c` | Read each kind of file |
 | `programs/lib/picture.c` | Chooses the right one, and makes pictures bigger or smaller |
 | `programs/lib/background.c` | The color, and where the picture goes |

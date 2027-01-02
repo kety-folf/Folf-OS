@@ -180,9 +180,14 @@ static struct File site[60];
 static int num_files;
 static bool is_site_broken;
 
+static int num_silent, num_slept, num_asked; // how many times the site doesn't answer
+static const char* silence = "no answer";
+void sleep_ms(uint64_t time) { CHECK(time <= 20000); num_slept++; }
 bool web_get(const char* address, void* data, uint32_t room, struct WebAnswer* answer) {
     memset(answer, 0, sizeof(*answer));
     change();
+    num_asked++;
+    if (num_silent > 0) { num_silent--; memset(data, 'x', room < 50 ? room : 50); answer->size = 50; strcpy(answer->problem, silence); return false; }
     for (int i = num_files - 1; i >= 0; i--) if (!strcmp(site[i].address, address)) {
         answer->size = site[i].data.size < room ? site[i].data.size : room;
         answer->is_cut = site[i].data.size > room;
@@ -419,7 +424,12 @@ static void test_commands() {
     write_real("/lib/libb.so.1", "my own"); RUN("install app", 1, "/lib/libb.so.1 is there already. Remove or rename it first.");
     CHECK(has("/lib/libb.so.1", "my own") && path_kind("/usr/bin/app") == 0);
     remove(real_path("/lib/libb.so.1")); RUN("install app", 0, "Done"); RUN("remove app", 0, "Done"); check_empty();
+    // the network can be gone for a moment, or for longer
+    num_silent = 1000; RUN("install app", 1, "no answer"); check_empty();
+    num_silent = 1; silence = "stopped"; RUN("install app", 1, "stopped"); check_empty(); silence = "no answer";
+    num_silent = 0;
     is_site_broken = true; RUN("install app", 1, "this isn't the file that Debian signed"); check_empty(); is_site_broken = false;
+    num_silent = 4; RUN("install app", 0, "Trying again"); num_silent = 0; reset();
 }
 
 // What scripts do on Debian

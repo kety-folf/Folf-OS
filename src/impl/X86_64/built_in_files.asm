@@ -12,6 +12,10 @@ global taskmanager_start
 global taskmanager_end
 global disks_start
 global disks_end
+global play_start
+global play_end
+global volume_start
+global volume_end
 global x11_start
 global x11_end
 global edit_start
@@ -26,6 +30,16 @@ align 16
 settings_start:
 	incbin "build/programs/settings"
 settings_end:
+
+align 16
+play_start:
+	incbin "build/programs/play"
+play_end:
+
+align 16
+volume_start:
+	incbin "build/programs/volume"
+volume_end:
 
 align 16
 x11_start:
