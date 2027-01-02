@@ -1859,6 +1859,7 @@ const char* desktop_run(enum DesktopEnd* end) {
     run();
 
     close_all();
+    mouse_set_options(MOUSE_NORMAL_SPEED, false, false); // the next person may like something else
     keyboard_set_desktop(false, false);
     tasks_set_urgent(NULL);
     is_running = false;

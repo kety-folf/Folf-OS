@@ -1,5 +1,6 @@
 #include "pci.h"
 #include "port.h"
+#include "timer.h"
 
 #define PCI_ADDRESS 0xCF8
 #define PCI_DATA 0xCFC
@@ -9,10 +10,17 @@
 #define PCI_CLASS 0x08
 #define PCI_HEADER 0x0C
 #define PCI_BAR0 0x10
+#define PCI_FEATURES 0x34 // where a list starts
 #define NUM_BARS 6
 
 #define COMMAND_MEMORY (1 << 1)
 #define COMMAND_BUS_MASTER (1 << 2)
+#define STATUS_HAS_FEATURES (1 << 20)
+
+#define FEATURE_POWER 1
+#define MOST_FEATURES 48
+#define POWER_STATE 3 // 0 is on
+#define POWER_CHANGED (1 << 15) // writing 1 clears it
 
 // 256 buses with 32 slots, each with up to 8 functions
 #define NUM_POSITIONS (256 * 32 * 8)
@@ -74,7 +82,34 @@ uint64_t pci_memory_address(const struct PciDevice* device, int number) {
     return address;
 }
 
+// The system that ran before may have switched a device off. Then it forgets its addresses.
+static void wake(const struct PciDevice* device) {
+    uint32_t addresses[NUM_BARS];
+    uint8_t place = pci_read(device, PCI_COMMAND) & STATUS_HAS_FEATURES ? pci_read(device, PCI_FEATURES) & 0xFC : 0;
+
+    for (int i = 0; i < MOST_FEATURES && place >= 0x40 && (pci_read(device, place) & 0xFF) != FEATURE_POWER; i++) {
+        place = pci_read(device, place) >> 8 & 0xFC;
+    }
+    if (place < 0x40 || (pci_read(device, place) & 0xFF) != FEATURE_POWER || !(pci_read(device, place + 4) & POWER_STATE)) {
+        return;
+    }
+
+    for (int i = 0; i < NUM_BARS; i++) {
+        addresses[i] = pci_read(device, PCI_BAR0 + i * 4);
+    }
+    pci_write(device, place + 4, pci_read(device, place + 4) & ~(uint32_t) (POWER_STATE | POWER_CHANGED));
+    uint64_t start = timer_ms();
+    while (timer_ms() - start <= 10) {
+        timer_rest();
+    }
+    for (int i = 0; i < NUM_BARS; i++) {
+        pci_write(device, PCI_BAR0 + i * 4, addresses[i]);
+    }
+}
+
 void pci_enable(const struct PciDevice* device) {
+    wake(device);
+
     // the top half is the status, where writing 0 changes nothing
     uint32_t command = pci_read(device, PCI_COMMAND) & 0xFFFF;
     pci_write(device, PCI_COMMAND, command | COMMAND_MEMORY | COMMAND_BUS_MASTER);

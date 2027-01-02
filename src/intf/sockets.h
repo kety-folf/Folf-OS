@@ -1,5 +1,7 @@
 #pragma once
 
+#include "net.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -18,7 +20,7 @@ enum SocketKind {
 };
 
 struct SocketAddress {
-    uint32_t address; // as in net.h
+    struct NetAddress address; // or none
     uint16_t port;
     uint16_t name_length; // for local ones. 0 if it has no name.
     char name[SOCKET_NAME_SIZE]; // can contain any byte
@@ -45,6 +47,10 @@ bool socket_make_pair(struct Socket* pair[2]); // two local ones that are connec
 void socket_close(struct Socket* socket);
 
 enum SocketKind socket_kind(const struct Socket* socket);
+
+// Use only NET_IP4 or NET_IP6, instead of both.
+void socket_set_families(struct Socket* socket, uint8_t families);
+uint8_t socket_families(const struct Socket* socket);
 
 // Choose its address or name. Port 0 is any that is free.
 int64_t socket_name(struct Socket* socket, const struct SocketAddress* address);
@@ -105,5 +111,5 @@ bool socket_forget_name(const char* name, uint32_t length);
 // Get an address for this computer if it has none yet, so that others can be reached.
 int64_t socket_prepare();
 
-// Find another computer by its name.
-int64_t socket_find(const char* name, uint32_t* address);
+// Find another computer by its name. See net_find_addresses.
+int64_t socket_find(const char* name, struct NetAddress addresses[NET_MOST_ADDRESSES], int* count);

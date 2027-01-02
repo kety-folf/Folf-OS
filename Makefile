@@ -48,10 +48,10 @@ $(library_object_files): build/lib/%.o : programs/lib/%.c $(wildcard programs/li
 	mkdir -p build/lib && \
 	$(CC) -c $(PROGRAM_FLAGS) $< -o $@
 
-# Programs can use the font, icons and hash of the kernel
-shared_object_files := build/lib/font.o build/lib/file_icons.o build/lib/sha256.o
+# Programs can use the font, icons, hash and network addresses of the kernel
+shared_object_files := build/lib/font.o build/lib/file_icons.o build/lib/sha256.o build/lib/net_address.o
 
-$(shared_object_files): build/lib/%.o : src/impl/kernel/%.c src/intf/file_icons.h src/intf/sha256.h
+$(shared_object_files): build/lib/%.o : src/impl/kernel/%.c src/intf/file_icons.h src/intf/sha256.h src/intf/net_address.h
 	mkdir -p build/lib && \
 	$(CC) -c -I src/intf $(PROGRAM_FLAGS) $< -o $@
 
@@ -134,8 +134,10 @@ test:
 	$(TEST_CC) -O1 tests/exfat_test.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c -o build/tests/exfat_test && \
 	$(TEST_CC) -O1 tests/other_test.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/other_test && \
 	$(TEST_CC) tests/fat_test.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c -o build/tests/fat_test && \
-	$(TEST_CC) tests/net_test.c src/impl/kernel/net.c src/impl/kernel/udp.c src/impl/kernel/connections.c src/impl/kernel/tcp.c src/impl/kernel/http.c src/impl/kernel/tls.c src/impl/kernel/cipher.c src/impl/kernel/x25519.c src/impl/kernel/number25519.c src/impl/kernel/sha256.c src/impl/kernel/dhcp.c src/impl/kernel/dns.c src/impl/kernel/names.c -o build/tests/net_test && \
-	$(TEST_CC) -O1 tests/connection_test.c src/impl/kernel/connections.c src/impl/kernel/udp.c -o build/tests/connection_test && \
+	$(TEST_CC) -O1 -fno-strict-aliasing tests/network_card_test.c src/impl/x86_64/intel.c src/impl/x86_64/realtek.c -o build/tests/network_card_test && \
+	$(TEST_CC) tests/net_test.c src/impl/kernel/net.c src/impl/kernel/net_address.c src/impl/kernel/ip6.c src/impl/kernel/udp.c src/impl/kernel/connections.c src/impl/kernel/tcp.c src/impl/kernel/http.c src/impl/kernel/tls.c src/impl/kernel/cipher.c src/impl/kernel/x25519.c src/impl/kernel/number25519.c src/impl/kernel/sha256.c src/impl/kernel/dhcp.c src/impl/kernel/dns.c src/impl/kernel/names.c src/impl/kernel/network_cards.c src/impl/kernel/network_setup.c src/impl/kernel/fat.c src/impl/kernel/exfat.c -o build/tests/net_test && \
+	$(TEST_CC) -O1 tests/ip6_test.c src/impl/kernel/net.c src/impl/kernel/net_address.c src/impl/kernel/ip6.c src/impl/kernel/udp.c src/impl/kernel/connections.c src/impl/kernel/tcp.c src/impl/kernel/http.c src/impl/kernel/tls.c src/impl/kernel/cipher.c src/impl/kernel/x25519.c src/impl/kernel/number25519.c src/impl/kernel/sha256.c src/impl/kernel/dhcp.c src/impl/kernel/dns.c src/impl/kernel/names.c src/impl/kernel/network_cards.c src/impl/kernel/network_setup.c src/impl/kernel/fat.c src/impl/kernel/exfat.c -o build/tests/ip6_test && \
+	$(TEST_CC) -O1 tests/connection_test.c src/impl/kernel/network_cards.c src/impl/kernel/connections.c src/impl/kernel/udp.c src/impl/kernel/net_address.c src/impl/kernel/ip6.c src/impl/kernel/sha256.c -o build/tests/connection_test && \
 	$(TEST_CC) -O1 tests/crypto_test.c src/impl/kernel/cipher.c src/impl/kernel/x25519.c src/impl/kernel/sha256.c src/impl/kernel/sha512.c src/impl/kernel/signature.c src/impl/kernel/number25519.c -o build/tests/crypto_test && \
 	$(TEST_CC) -O1 tests/tls_test.c src/impl/kernel/cipher.c src/impl/kernel/x25519.c src/impl/kernel/number25519.c src/impl/kernel/sha256.c -o build/tests/tls_test && \
 	$(TEST_CC) -O1 tests/package_test.c src/impl/kernel/signature.c src/impl/kernel/number25519.c src/impl/kernel/sha512.c -o build/tests/package_test && \
@@ -143,19 +145,19 @@ test:
 	$(TEST_CC) -O1 tests/desktop_test.c -o build/tests/desktop_test && \
 	$(TEST_CC) -O1 -I programs/lib tests/browser_test.c -o build/tests/browser_test && \
 	$(TEST_CC) -O1 -I programs/lib tests/linux_packages_test.c programs/lib/words.c src/impl/kernel/sha256.c -o build/tests/linux_packages_test && \
-	$(TEST_CC) -O1 -I programs/lib tests/picture_test.c programs/lib/png.c programs/lib/jpeg.c programs/lib/bmp.c programs/lib/inflate.c -o build/tests/picture_test && \
+	$(TEST_CC) -O1 -I programs/lib tests/picture_test.c programs/lib/settings_file.c programs/lib/mouse_options.c programs/lib/png.c programs/lib/jpeg.c programs/lib/bmp.c programs/lib/inflate.c -o build/tests/picture_test && \
 	$(TEST_CC) -O1 tests/files_test.c tests/files_test_kernel.c $(wildcard programs/built_in/files/*.c) programs/lib/files.c programs/lib/file_size.c programs/lib/dialog.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/folder.c programs/lib/picture.c programs/lib/png.c programs/lib/jpeg.c programs/lib/bmp.c programs/lib/inflate.c programs/lib/room.c programs/lib/words.c src/impl/kernel/folder_call.c src/impl/kernel/open_files.c src/impl/kernel/shared_files.c src/impl/kernel/location.c src/impl/kernel/permissions.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c src/impl/kernel/font.c src/impl/kernel/file_icons.c src/impl/kernel/desktop_icons.c src/impl/kernel/clipboard.c programs/lib/clipboard.c -o build/tests/files_test -lpthread && \
 	$(TEST_CC) -O1 -pthread tests/edit_test.c programs/built_in/edit/buffer.c programs/lib/files.c programs/lib/clipboard.c programs/lib/dialog.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/folder.c programs/lib/room.c programs/lib/words.c src/impl/kernel/font.c src/impl/kernel/clipboard.c -o build/tests/edit_test && \
 	$(TEST_CC) -O1 tests/computer_test.c programs/lib/computer.c programs/lib/words.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/room.c src/impl/kernel/font.c -o build/tests/computer_test && \
 	$(TEST_CC) -O1 tests/disks_window_test.c programs/lib/disks.c programs/lib/dialog.c programs/lib/clipboard.c programs/lib/files.c programs/lib/words.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/room.c src/impl/kernel/font.c -o build/tests/disks_window_test && \
-	$(TEST_CC) -O1 tests/linux_test.c src/impl/kernel/linux_calls.c src/impl/kernel/linux_files.c src/impl/kernel/linux_folders.c src/impl/kernel/linux_wait.c src/impl/kernel/linux_watch.c src/impl/kernel/linux_events.c src/impl/kernel/linux_changes.c src/impl/kernel/linux_sockets.c src/impl/kernel/sockets.c src/impl/kernel/connections.c src/impl/kernel/udp.c src/impl/kernel/net_user.c src/impl/kernel/net.c src/impl/kernel/streams.c src/impl/kernel/shared_files.c src/impl/kernel/location.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c src/impl/kernel/date.c src/impl/kernel/file_date.c -o build/tests/linux_test && \
+	$(TEST_CC) -O1 tests/linux_test.c src/impl/kernel/linux_calls.c src/impl/kernel/linux_files.c src/impl/kernel/linux_folders.c src/impl/kernel/linux_wait.c src/impl/kernel/linux_watch.c src/impl/kernel/linux_events.c src/impl/kernel/linux_changes.c src/impl/kernel/linux_sockets.c src/impl/kernel/sockets.c src/impl/kernel/connections.c src/impl/kernel/udp.c src/impl/kernel/net_user.c src/impl/kernel/net.c src/impl/kernel/net_address.c src/impl/kernel/ip6.c src/impl/kernel/sha256.c src/impl/kernel/network_cards.c src/impl/kernel/streams.c src/impl/kernel/shared_files.c src/impl/kernel/location.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c src/impl/kernel/date.c src/impl/kernel/file_date.c -o build/tests/linux_test && \
 	$(TEST_CC) -O1 tests/proc_test.c src/impl/kernel/linux_proc.c src/impl/kernel/linux_proc_text.c -o build/tests/proc_test && \
 	$(TEST_CC) -O1 tests/thread_test.c src/impl/kernel/linux_threads.c -o build/tests/thread_test && \
-	$(TEST_CC) -O1 tests/pipe_test.c src/impl/kernel/streams.c src/impl/kernel/sockets.c src/impl/kernel/connections.c src/impl/kernel/udp.c src/impl/kernel/net_user.c src/impl/kernel/net.c src/impl/kernel/command_line.c src/impl/kernel/shared_files.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c -o build/tests/pipe_test && \
+	$(TEST_CC) -O1 tests/pipe_test.c src/impl/kernel/streams.c src/impl/kernel/sockets.c src/impl/kernel/connections.c src/impl/kernel/udp.c src/impl/kernel/net_user.c src/impl/kernel/net.c src/impl/kernel/net_address.c src/impl/kernel/ip6.c src/impl/kernel/sha256.c src/impl/kernel/network_cards.c src/impl/kernel/command_line.c src/impl/kernel/shared_files.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c -o build/tests/pipe_test && \
 	$(TEST_CC) -O1 tests/screen_test.c src/impl/kernel/linux_screen.c -o build/tests/screen_test && \
 	$(TEST_CC) -O1 tests/partition_test.c src/impl/kernel/partitions.c src/impl/kernel/disk_info.c -o build/tests/partition_test && \
-	$(TEST_CC) -O1 tests/usb_test.c src/impl/kernel/usb_disk.c src/impl/kernel/usb_input.c src/impl/kernel/usb_keys.c src/impl/kernel/usb_mouse.c src/impl/kernel/drives.c src/impl/kernel/disk_cache.c src/impl/kernel/disk_info.c src/impl/kernel/partitions.c src/impl/kernel/ram_disk.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/usb_test && \
-	$(TEST_CC) -O1 -DUSB_2 tests/usb_test.c src/impl/kernel/usb_controller.c src/impl/x86_64/ehci.c src/impl/kernel/usb_disk.c src/impl/kernel/usb_input.c src/impl/kernel/usb_keys.c src/impl/kernel/usb_mouse.c src/impl/kernel/drives.c src/impl/kernel/disk_cache.c src/impl/kernel/disk_info.c src/impl/kernel/partitions.c src/impl/kernel/ram_disk.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/usb_2_test && \
+	$(TEST_CC) -O1 tests/usb_test.c src/impl/kernel/usb_disk.c src/impl/kernel/usb_network.c src/impl/kernel/usb_input.c src/impl/kernel/usb_keys.c src/impl/kernel/usb_mouse.c src/impl/kernel/drives.c src/impl/kernel/disk_cache.c src/impl/kernel/disk_info.c src/impl/kernel/partitions.c src/impl/kernel/ram_disk.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/usb_test && \
+	$(TEST_CC) -O1 -DUSB_2 tests/usb_test.c src/impl/kernel/usb_controller.c src/impl/x86_64/ehci.c src/impl/kernel/usb_disk.c src/impl/kernel/usb_network.c src/impl/kernel/usb_input.c src/impl/kernel/usb_keys.c src/impl/kernel/usb_mouse.c src/impl/kernel/drives.c src/impl/kernel/disk_cache.c src/impl/kernel/disk_info.c src/impl/kernel/partitions.c src/impl/kernel/ram_disk.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/usb_2_test && \
 	$(TEST_CC) -O1 tests/disks_test.c src/impl/kernel/disk_call.c src/impl/kernel/drive_check.c src/impl/kernel/partition_table.c src/impl/kernel/drives.c src/impl/kernel/disk_cache.c src/impl/kernel/partitions.c src/impl/kernel/ram_disk.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/disks_test && \
 	$(TEST_CC) -O1 -DPASSWORD_ROUNDS=100 tests/installer_test.c src/impl/kernel/installer.c src/impl/kernel/startup_drive.c src/impl/kernel/boot_state.c src/impl/kernel/accounts.c src/impl/kernel/sha256.c src/impl/kernel/permissions.c src/impl/kernel/disk_call.c src/impl/kernel/drive_check.c src/impl/kernel/partition_table.c src/impl/kernel/drives.c src/impl/kernel/disk_cache.c src/impl/kernel/partitions.c src/impl/kernel/ram_disk.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/installer_test && \
 	$(TEST_CC) -O1 tests/big_file_test.c src/impl/kernel/shared_files.c src/impl/kernel/new_file.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c -o build/tests/big_file_test && \
@@ -169,7 +171,9 @@ test:
 	build/tests/exfat_test && \
 	build/tests/drive_check_test && \
 	build/tests/other_test && \
+	build/tests/network_card_test && \
 	build/tests/net_test && \
+	build/tests/ip6_test && \
 	build/tests/connection_test && \
 	build/tests/crypto_test && \
 	build/tests/tls_test && \

@@ -10,6 +10,7 @@
 #include <stddef.h>
 
 #define MOST_DEVICES 48
+#define MOST_CONFIGURATIONS 8
 #define TRIES 3
 
 #define TIME_STEADY 100 // ms that it must be plugged in, because contacts are shaky
@@ -29,8 +30,10 @@
 #define DEVICE_SIZE 18
 #define CONFIGURATION_SIZE 9
 #define DEVICE_NAME 15 // the number of its name
+#define DEVICE_CONFIGURATIONS 17 // how many ways there are to use it
 #define ENGLISH 0x0409
 
+#define CLASS_NETWORK 2 // or a modem
 #define CLASS_INPUT 3
 #define CLASS_DISK 8
 #define CLASS_HUB 9
@@ -98,8 +101,12 @@ static uint16_t get16(const uint8_t* data) {
     return data[0] | data[1] << 8;
 }
 
+static int get_numbered(struct UsbDevice* device, uint8_t type, uint16_t what, uint8_t number, uint16_t length) {
+    return controller_control(device, (struct UsbRequest) { .type = USB_IN | type, .request = GET_DESCRIPTOR, .value = what << 8 | number, .length = length });
+}
+
 static int get_descriptor(struct UsbDevice* device, uint8_t type, uint16_t what, uint16_t length) {
-    return controller_control(device, (struct UsbRequest) { .type = USB_IN | type, .request = GET_DESCRIPTOR, .value = what << 8, .length = length });
+    return get_numbered(device, type, what, 0, length);
 }
 
 // Get the next part of a list, and make sure that it is complete. NULL at the end.
@@ -133,6 +140,40 @@ bool usb_find_endpoint(const struct UsbInterface* interface, uint8_t type, bool 
     return false;
 }
 
+// Get the next interface with everything that belongs to it. False at the end.
+static bool next_interface(const uint8_t* data, uint32_t size, uint32_t* position, struct UsbInterface* interface) {
+    const uint8_t* part;
+
+    while ((part = next_part(data, size, position)) != NULL) {
+        if (part[1] != ABOUT_INTERFACE || part[0] < 9) {
+            continue;
+        }
+        *interface = (struct UsbInterface) {
+            .number = part[2], .setting = part[3], .class_code = part[5], .subclass = part[6], .protocol = part[7],
+            .details = data + *position, .all = data, .all_size = size,
+        };
+        uint32_t end = *position;
+        const uint8_t* next;
+        while ((next = next_part(data, size, &end)) != NULL && next[1] != ABOUT_INTERFACE) {
+            interface->size = end - *position;
+        }
+        return true;
+    }
+    return false;
+}
+
+bool usb_find_data_interface(const struct UsbInterface* interface, uint8_t number, struct UsbInterface* data) {
+    struct UsbEndpoint endpoint;
+    uint32_t position = 0;
+
+    while (next_interface(interface->all, interface->all_size, &position, data)) {
+        if (data->number == number && usb_find_endpoint(data, USB_BULK, true, &endpoint) && usb_find_endpoint(data, USB_BULK, false, &endpoint)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool start_hub(struct UsbDevice* device);
 
 static void start_driver(struct UsbDevice* device, const struct UsbInterface* interface) {
@@ -140,6 +181,8 @@ static void start_driver(struct UsbDevice* device, const struct UsbInterface* in
         device->kinds |= interface->protocol == 1 ? USB_KEYBOARD : USB_MOUSE;
     } else if (interface->class_code == CLASS_DISK && usb_disk_start(device, interface)) {
         device->kinds |= USB_DRIVE;
+    } else if (interface->class_code == CLASS_NETWORK && usb_network_start(device, interface)) {
+        device->kinds |= USB_NETWORK;
     } else if (interface->class_code == CLASS_HUB && device->num_ports == 0 && start_hub(device)) {
         device->kinds |= USB_HUB;
     }
@@ -159,38 +202,68 @@ static void read_name(struct UsbDevice* device, uint8_t number) {
     }
 }
 
-// Every answer is in the same place, so keep what it says about its parts.
-static bool start_parts(struct UsbDevice* device) {
-    int length = get_descriptor(device, TO_DEVICE, ABOUT_CONFIGURATION, CONFIGURATION_SIZE);
-    uint32_t position = 0;
-    const uint8_t* part;
-
-    if (length < CONFIGURATION_SIZE) {
-        return false;
+// Every answer is in the same place, so keep what it says about its parts. NULL if it doesn't.
+static uint8_t* read_parts(struct UsbDevice* device, uint8_t number, int* length) {
+    if (get_numbered(device, TO_DEVICE, ABOUT_CONFIGURATION, number, CONFIGURATION_SIZE) < CONFIGURATION_SIZE) {
+        return NULL;
     }
     uint16_t size = get16(device->buffer + 2);
-    length = get_descriptor(device, TO_DEVICE, ABOUT_CONFIGURATION, size < USB_CONTROL_SIZE ? size : USB_CONTROL_SIZE);
-    uint8_t* data = length >= CONFIGURATION_SIZE ? memory_alloc(length) : NULL;
+    *length = get_numbered(device, TO_DEVICE, ABOUT_CONFIGURATION, number, size < USB_CONTROL_SIZE ? size : USB_CONTROL_SIZE);
+    uint8_t* data = *length >= CONFIGURATION_SIZE ? memory_alloc(*length) : NULL;
+    if (data != NULL) {
+        memcpy(data, device->buffer, *length);
+    }
+    return data;
+}
+
+// Is there something in it that could have a driver?
+static bool is_useful(const uint8_t* data, int length) {
+    struct UsbInterface interface;
+    uint32_t position = 0;
+
+    while (next_interface(data, length, &position, &interface)) {
+        if (interface.class_code == CLASS_INPUT || interface.class_code == CLASS_DISK || interface.class_code == CLASS_HUB
+            || (interface.class_code == CLASS_NETWORK && usb_network_knows(&interface))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Many network cards first offer a way that only their own driver knows, and then the one that
+// is the same for all.
+static uint8_t* choose_parts(struct UsbDevice* device, uint8_t count, int* length) {
+    uint8_t* data = read_parts(device, 0, length);
+
+    for (uint8_t i = 1; i < count && i < MOST_CONFIGURATIONS && data != NULL && !is_useful(data, *length); i++) {
+        int other_length;
+        uint8_t* other = read_parts(device, i, &other_length);
+
+        if (other != NULL && is_useful(other, other_length)) {
+            memory_free(data);
+            *length = other_length;
+            return other;
+        }
+        memory_free(other);
+    }
+    return data;
+}
+
+static bool start_parts(struct UsbDevice* device, uint8_t num_configurations) {
+    struct UsbInterface interface;
+    uint32_t position = 0;
+    int length;
+    uint8_t* data = choose_parts(device, num_configurations, &length);
+
     if (data == NULL) {
         return false;
     }
-    memcpy(data, device->buffer, length);
 
     bool is_ready = controller_control(device, (struct UsbRequest) { .type = TO_DEVICE, .request = SET_CONFIGURATION, .value = data[5] }) >= 0;
-    while (is_ready && (part = next_part(data, length, &position)) != NULL) {
-        if (part[1] != ABOUT_INTERFACE || part[0] < 9 || part[3] != 0) {
-            continue; // the last one: there can be other ways to use it, but the first is fine
+    while (is_ready && next_interface(data, length, &position, &interface)) {
+        if (interface.setting == 0) { // drivers look for others themselves
+            start_driver(device, &interface);
         }
-
-        struct UsbInterface interface = {
-            .number = part[2], .class_code = part[5], .subclass = part[6], .protocol = part[7], .details = data + position,
-        };
-        uint32_t end = position;
-        const uint8_t* next;
-        while ((next = next_part(data, length, &end)) != NULL && next[1] != ABOUT_INTERFACE) {
-            interface.size = end - position;
-        }
-        start_driver(device, &interface);
     }
     memory_free(data);
     return is_ready;
@@ -207,6 +280,7 @@ static void remove_device(struct UsbDevice* device) {
 
     usb_input_remove(device);
     usb_disk_remove(device);
+    usb_network_remove(device);
     controller_remove(device);
     for (int i = 0; i < MOST_DEVICES; i++) {
         if (devices[i] == device) {
@@ -279,8 +353,10 @@ static bool add_device(struct UsbController* controller, struct UsbDevice* hub, 
     port->device = device;
     bool is_fine = introduce(device);
     if (is_fine) {
+        uint8_t num_configurations = device->buffer[DEVICE_CONFIGURATIONS];
+
         read_name(device, device->buffer[DEVICE_NAME]);
-        is_fine = start_parts(device);
+        is_fine = start_parts(device, num_configurations);
     }
     if (!is_fine) {
         remove_device(device);

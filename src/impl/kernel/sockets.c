@@ -18,6 +18,7 @@
 
 struct Socket {
     enum SocketKind kind;
+    uint8_t families;
     struct SocketAddress ours;
     struct SocketAddress theirs; // of packets and local ones
     uint32_t read_limit;
@@ -63,10 +64,6 @@ static int64_t rest(uint64_t start, uint32_t limit, bool can_wait) {
 
 // ---- Using the network ----
 
-static bool is_here(uint32_t address) {
-    return address >> 24 == NET_THIS_COMPUTER >> 24 || (address != 0 && address == net_settings.address);
-}
-
 // Only one task can ask the network for something at a time.
 static int64_t take_network() {
     while (!net_take()) {
@@ -85,31 +82,33 @@ static void release_network() {
 }
 
 // Get an address for this computer, if it is needed.
-static int64_t prepare(uint32_t other) {
-    if (is_here(other) || (net_settings.address != 0 && timer_ms() < net_settings.renew_at)) {
+static int64_t prepare(struct NetAddress other) {
+    if (net_is_prepared(other)) {
         return 0;
     }
 
     int64_t problem = take_network();
     if (problem == 0) {
-        problem = net_problem(net_connect());
+        problem = net_problem(net_prepare(other));
         release_network();
     }
     return problem;
 }
 
 int64_t socket_prepare() {
-    return prepare(0);
+    return prepare(net_v4(0));
 }
 
-int64_t socket_find(const char* name, uint32_t* address) {
-    int64_t problem = strcmp(name, "localhost") == 0 ? 0 : prepare(0);
+int64_t socket_find(const char* name, struct NetAddress addresses[NET_MOST_ADDRESSES], int* count) {
+    struct NetAddress address;
+    bool is_easy = strcmp(name, "localhost") == 0 || net_read_address(name, &address);
+    int64_t problem = is_easy ? 0 : socket_prepare();
 
     if (problem == 0) {
         problem = take_network();
     }
     if (problem == 0) {
-        problem = net_problem(net_find_address(name, address));
+        problem = net_problem(net_find_addresses(name, addresses, count));
         release_network();
     }
     return problem;
@@ -123,12 +122,21 @@ struct Socket* socket_make(enum SocketKind kind) {
     if (socket != NULL) {
         memset(socket, 0, sizeof(*socket));
         socket->kind = kind;
+        socket->families = NET_BOTH;
     }
     return socket;
 }
 
 enum SocketKind socket_kind(const struct Socket* socket) {
     return socket->kind;
+}
+
+void socket_set_families(struct Socket* socket, uint8_t families) {
+    socket->families = families;
+}
+
+uint8_t socket_families(const struct Socket* socket) {
+    return socket->families;
 }
 
 static bool join(struct Socket* one, struct Socket* other) {
@@ -213,7 +221,7 @@ bool socket_forget_name(const char* name, uint32_t length) {
     return socket != NULL;
 }
 
-static int64_t open_port(struct Socket* socket, uint32_t address, uint16_t number) {
+static int64_t open_port(struct Socket* socket, struct NetAddress address, uint16_t number) {
     struct UdpPort* port = memory_alloc(sizeof(*port));
 
     if (port == NULL) {
@@ -221,6 +229,7 @@ static int64_t open_port(struct Socket* socket, uint32_t address, uint16_t numbe
     }
     memset(port, 0, sizeof(*port));
     port->our_address = address;
+    port->families = net_is_none(address) ? socket->families : net_kind(address);
     port->our_port = number;
     if (!udp_port_open(port)) {
         memory_free(port);
@@ -247,13 +256,15 @@ int64_t socket_name(struct Socket* socket, const struct SocketAddress* address) 
         return 0;
     }
 
-    if (address->address != 0 && !is_here(address->address)) {
+    bool is_any = net_is_none(address->address);
+    uint8_t families = is_any ? socket->families : net_kind(address->address);
+    if (!is_any && (!net_is_here(address->address) || !(families & socket->families))) {
         return SOCKET_BAD_ADDRESS;
     }
     if (socket->kind == SOCKET_PACKETS) {
         return open_port(socket, address->address, address->port);
     }
-    if (address->port != 0 && connection_is_port_used(address->port)) {
+    if (address->port != 0 && connection_is_port_used(address->port, families)) {
         return SOCKET_NAME_TAKEN;
     }
     socket->ours.address = address->address;
@@ -294,17 +305,18 @@ int64_t socket_listen(struct Socket* socket, int room) {
     if (socket->kind == SOCKET_CONNECTION) {
         // Others can only connect if this computer has an address. Programs here
         // can without one.
-        int64_t problem = socket->ours.address == 0 ? prepare(0) : 0;
+        int64_t problem = net_is_none(socket->ours.address) ? socket_prepare() : 0;
         if (problem == STREAM_INTERRUPTED) {
             return problem;
         }
         if (socket->connection != NULL) {
             return SOCKET_IS_CONNECTED; // another task was faster
         }
-        if (socket->ours.port != 0 && connection_is_port_used(socket->ours.port)) {
+        uint8_t families = net_is_none(socket->ours.address) ? socket->families : net_kind(socket->ours.address);
+        if (socket->ours.port != 0 && connection_is_port_used(socket->ours.port, families)) {
             return SOCKET_NAME_TAKEN;
         }
-        socket->connection = connection_listen(socket->ours.address, socket->ours.port, room);
+        socket->connection = connection_listen(socket->ours.address, families, socket->ours.port, room);
         if (socket->connection == NULL) {
             return SOCKET_NO_MEMORY;
         }
@@ -334,6 +346,7 @@ static int64_t take_visitor(struct Socket* socket, struct Socket** visitor) {
         return SOCKET_NO_MEMORY;
     }
     new->connection = connection_accept(socket->connection);
+    new->families = socket->families;
     if (new->connection == NULL) {
         memory_free(new);
         return STREAM_MUST_WAIT;
@@ -405,7 +418,7 @@ static int64_t connect_packets(struct Socket* socket, const struct SocketAddress
     int64_t problem = prepare(address->address);
 
     if (problem == 0 && socket->port == NULL) {
-        problem = open_port(socket, 0, 0);
+        problem = open_port(socket, net_v4(0), 0);
     }
     if (problem != 0) {
         return problem;
@@ -421,7 +434,7 @@ void socket_disconnect(struct Socket* socket) {
     if (socket->kind == SOCKET_PACKETS && socket->port != NULL) {
         socket->theirs = (struct SocketAddress) { 0 };
         socket->ours.address = socket->port->our_address;
-        socket->port->their_address = 0;
+        socket->port->their_address = net_v4(0);
         socket->port->their_port = 0;
     }
 }
@@ -495,11 +508,22 @@ static int64_t connect_connection(struct Socket* socket, const struct SocketAddr
     }
 }
 
+// Without an address, it is this computer.
+static int64_t choose_address(const struct Socket* socket, struct NetAddress* address) {
+    if (net_is_none(*address)) {
+        *address = socket->families & NET_IP6 ? net_loop_address() : net_v4(NET_THIS_COMPUTER);
+    }
+    return net_kind(*address) & socket->families ? 0 : net_problem(NET_UNREACHABLE);
+}
+
 int64_t socket_connect(struct Socket* socket, const struct SocketAddress* address, bool can_wait) {
     struct SocketAddress to = *address;
 
-    if (to.address == 0) {
-        to.address = NET_THIS_COMPUTER;
+    if (socket->kind != SOCKET_LOCAL) {
+        int64_t problem = choose_address(socket, &to.address);
+        if (problem != 0) {
+            return problem;
+        }
     }
     return socket->kind == SOCKET_LOCAL ? connect_local(socket, address, can_wait)
         : socket->kind == SOCKET_PACKETS ? connect_packets(socket, &to) : connect_connection(socket, &to, can_wait);
@@ -622,16 +646,15 @@ static int64_t write_packet(struct Socket* socket, const uint8_t* data, uint64_t
     if (to.port == 0) {
         return address != NULL ? SOCKET_BAD_ADDRESS : SOCKET_NOT_CONNECTED;
     }
-    if (size > UDP_MAX_DATA) {
+    int64_t problem = choose_address(socket, &to.address);
+    if (size > (net_is_v4(to.address) ? UDP_MAX_DATA : UDP_MAX_DATA_IP6)) {
         return SOCKET_TOO_LONG;
     }
-    if (to.address == 0) {
-        to.address = NET_THIS_COMPUTER;
+    if (problem == 0) {
+        problem = prepare(to.address);
     }
-
-    int64_t problem = prepare(to.address);
     if (problem == 0 && socket->port == NULL) {
-        problem = open_port(socket, 0, 0);
+        problem = open_port(socket, net_v4(0), 0);
     }
     if (problem == 0) {
         problem = net_problem(udp_port_send(socket->port, to.address, to.port, data, size));

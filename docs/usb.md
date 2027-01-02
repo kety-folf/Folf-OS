@@ -7,6 +7,7 @@
 | Flash drives, and other USB disks | They show up as `usb0:`, `usb1:`... |
 | Keyboards | Also Num Lock and Caps Lock lights |
 | Mice | Left and right button |
+| Network cards | For cables. See [networking](networking.md). |
 | Hubs | Up to 5 behind each other |
 
 Plug things in or pull them out whenever you like. Type `usb` to see what is plugged in.
@@ -34,6 +35,7 @@ called `usb` looks for new devices 5 times a second.
 | `kernel/usb.c` | Finds devices and hubs, and chooses a driver |
 | `kernel/usb_disk.c` | Flash drives |
 | `kernel/usb_input.c` | Keyboards and mice |
+| `kernel/usb_network.c` | Network cards |
 | `kernel/usb_keys.c` | Turns USB keys into the numbers of older keyboards |
 | `kernel/drives.c` | Adds and removes drives |
 

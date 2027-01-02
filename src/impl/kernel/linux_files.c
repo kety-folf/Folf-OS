@@ -185,22 +185,6 @@ static struct LinuxFile* make_file(enum LinuxFileKind kind, int flags) {
     return file;
 }
 
-static void write_address(uint32_t address, char* text) {
-    for (int shift = 24; shift >= 0; shift -= 8) {
-        uint32_t part = address >> shift & 0xFF;
-
-        if (part >= 100) {
-            *text++ = '0' + part / 100;
-        }
-        if (part >= 10) {
-            *text++ = '0' + part / 10 % 10;
-        }
-        *text++ = '0' + part % 10;
-        *text++ = shift > 0 ? '.' : '\n';
-    }
-    *text = '\0';
-}
-
 // Where programs look for the certificates to trust. Each Linux has its own place.
 static bool is_certificate_list(const char* name) {
     return strcmp(name, "/etc/ssl/certs/ca-certificates.crt") == 0 || strcmp(name, "/usr/lib/ssl/cert.pem") == 0
@@ -210,7 +194,7 @@ static bool is_certificate_list(const char* name) {
 // Linux programs look in two files to find other computers by name, and in another one for
 // certificates. If the user hasn't made those, they get what Folf-OS has itself.
 static bool make_text(const char* name, struct LinuxFile* file) {
-    static const char hosts[] = "127.0.0.1 localhost\n";
+    static const char hosts[] = "127.0.0.1 localhost\n::1 localhost\n";
     static const char server[] = "nameserver ";
     char* text = file->text;
 
@@ -228,13 +212,20 @@ static bool make_text(const char* name, struct LinuxFile* file) {
     if (strcmp(name, "/etc/resolv.conf") != 0) {
         return false;
     }
-    socket_prepare(); // or we don't know it yet
-    if (net_settings.name_server == 0) {
+    struct NetAddress servers[NET_MOST_NAME_SERVERS];
+    socket_prepare(); // or we don't know them yet
+    int count = net_name_servers(servers);
+    if (count == 0) {
         return false;
     }
-    memcpy(text, server, sizeof(server));
-    write_address(net_settings.name_server, text + sizeof(server) - 1);
-    file->size = strlen(text);
+    for (int i = 0; i < count && i < 3; i++) { // programs don't look at more
+        memcpy(text, server, sizeof(server) - 1);
+        text += sizeof(server) - 1;
+        net_write_address(servers[i], text);
+        text += strlen(text);
+        *text++ = '\n';
+    }
+    file->size = text - file->text;
     return true;
 }
 

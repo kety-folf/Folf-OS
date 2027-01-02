@@ -35,5 +35,9 @@ struct MouseChange {
     int wheel; // steps down since the last call, or up if it is negative
 };
 
+// What someone likes. Until this is called, and after mouse_start, it is the normal way.
+#define MOUSE_NORMAL_SPEED 3 // from 1 to 5
+void mouse_set_options(int speed, bool is_wheel_reversed, bool is_left_handed);
+
 // False if nothing happened.
 bool mouse_take_change(struct MouseChange* change);

@@ -1,5 +1,6 @@
 #include "linux_calls.h"
 #include "clock.h"
+#include "net.h"
 #include "pages.h"
 #include "permissions.h"
 #include "random.h"
@@ -144,7 +145,7 @@ int64_t linux_sleep(int clock, int flags, uint64_t address, uint64_t rest) {
 
 int64_t linux_get_names(uint64_t address) {
     // Programs check the first and third, so those have to be Linux.
-    static const char* const names[6] = { "Linux", "folf-os", LINUX_VERSION, "Folf-OS " SYSTEM_VERSION, "x86_64", "(none)" };
+    const char* const names[6] = { "Linux", net_setup.computer_name, LINUX_VERSION, "Folf-OS " SYSTEM_VERSION, "x86_64", "(none)" };
     char data[6][65] = { 0 };
 
     for (int i = 0; i < 6; i++) {

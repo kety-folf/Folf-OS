@@ -110,6 +110,7 @@ static void work(volatile uint32_t* head, bool is_periodic) {
         if (is_periodic && fake != NULL && fake->kind != FAKE_RANDOM) { // nothing to say yet?
             if (fake->message_length == 0 || (fake->kind == FAKE_BOTH && endpoint != (fake->message_length == 8 ? 1 : 2))) return;
         }
+        if (!sets_toggle && !is_periodic && kind == 1 && fake != NULL && fake->kind == FAKE_NETWORK && fake->block == NULL) return;
         head[3] = next; head[4] = part[0]; head[5] = part[1];
         if (fake == NULL) { finish(head, part, length, BAD, toggle); return; }
 

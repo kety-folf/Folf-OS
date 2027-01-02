@@ -10,7 +10,7 @@
 // pretend to be it. So anything that matters needs its own signature.
 
 // Use these instead of the ones in tcp.h. They work the same way.
-enum NetResult tls_connect(uint32_t address, uint16_t port, const char* host);
+enum NetResult tls_connect(struct NetAddress address, uint16_t port, uint32_t limit, const char* host);
 enum NetResult tls_send(const uint8_t* data, uint32_t length);
 enum NetResult tls_receive(uint64_t until, uint8_t* data, uint32_t size, uint32_t* length);
 void tls_close();

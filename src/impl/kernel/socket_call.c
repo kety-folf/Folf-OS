@@ -54,6 +54,8 @@ static struct Socket* get_socket(uint64_t number) {
 int64_t socket_call_connect(uint64_t name_address, uint64_t port) {
     char name[NAME_SIZE];
     struct SocketAddress to = { .port = port };
+    struct NetAddress addresses[NET_MOST_ADDRESSES];
+    int count = 1;
     int64_t result;
 
     if (!user_memory_copy_text(name_address, name, sizeof(name))) {
@@ -68,22 +70,38 @@ int64_t socket_call_connect(uint64_t name_address, uint64_t port) {
             return result;
         }
     } else {
-        result = problem_from_stream(socket_find(name, &to.address));
+        result = problem_from_stream(socket_find(name, addresses, &count));
         if (result != 0 || tasks_current()->is_stop_wanted) {
             return result;
         }
     }
 
-    struct Socket* socket = socket_make(port == 0 ? SOCKET_LOCAL : SOCKET_CONNECTION);
-    if (socket == NULL) {
-        return PROBLEM_NO_MEMORY;
-    }
-    result = socket_connect(socket, &to, true);
-    if (result != 0) {
+    for (int i = 0;; i++) {
+        struct Socket* socket = socket_make(port == 0 ? SOCKET_LOCAL : SOCKET_CONNECTION);
+        uint32_t limit = NET_HURRY;
+        uint32_t no_limit = 0;
+
+        if (socket == NULL) {
+            return PROBLEM_NO_MEMORY;
+        }
+        if (port != 0) {
+            to.address = addresses[i];
+        }
+        if (i < count - 1) {
+            socket_set_limits(socket, NULL, &limit);
+        }
+        result = socket_connect(socket, &to, true);
+        if (result == 0) {
+            socket_set_limits(socket, NULL, &no_limit);
+            return add(socket);
+        }
         socket_close(socket);
-        return problem_from_stream(result);
+
+        enum NetResult problem = result == SOCKET_STARTED ? NET_TIMEOUT : result <= SOCKET_NET_PROBLEM ? SOCKET_NET_PROBLEM - result : NET_OK;
+        if (i == count - 1 || tasks_current()->is_stop_wanted || !net_should_try_next(to.address, problem)) {
+            return problem_from_stream(result);
+        }
     }
-    return add(socket);
 }
 
 int64_t socket_call_serve(uint64_t name_address, uint64_t port) {
@@ -106,7 +124,7 @@ int64_t socket_call_serve(uint64_t name_address, uint64_t port) {
         if (strcmp(name, "localhost") != 0) {
             return PROBLEM_BAD_CALL;
         }
-        address.address = NET_THIS_COMPUTER;
+        address.address = net_v4(NET_THIS_COMPUTER);
     }
 
     struct Socket* socket = socket_make(is_local ? SOCKET_LOCAL : SOCKET_CONNECTION);
@@ -201,8 +219,34 @@ int64_t socket_call_who(uint64_t number, uint64_t address) {
     }
     if (socket_kind(socket) == SOCKET_CONNECTION) {
         for (int i = 0; i < 4; i++) {
-            who.address[i] = theirs.address >> (24 - 8 * i);
+            who.address[i] = net_v4_number(theirs.address) >> (24 - 8 * i);
         }
+        who.port = theirs.port;
+    }
+    memcpy((void*) address, &who, sizeof(who));
+    return 0;
+}
+
+int64_t socket_call_who_exactly(uint64_t number, uint64_t address) {
+    // the same as in programs/lib/network.h
+    struct {
+        struct NetAddress address;
+        uint32_t port;
+    } who = { 0 };
+    const struct Socket* socket = get_socket(number);
+    struct SocketAddress theirs;
+
+    if (socket == NULL) {
+        return PROBLEM_BAD_FILE;
+    }
+    if (!user_memory_check(address, sizeof(who), true)) {
+        return PROBLEM_BAD_ADDRESS;
+    }
+    if (!socket_get_address(socket, true, &theirs)) {
+        return PROBLEM_NOT_CONNECTED;
+    }
+    if (socket_kind(socket) == SOCKET_CONNECTION) {
+        who.address = theirs.address;
         who.port = theirs.port;
     }
     memcpy((void*) address, &who, sizeof(who));

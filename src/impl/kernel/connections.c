@@ -15,7 +15,9 @@
 
 #define HEADER_SIZE 20
 #define OUR_MAX_SEGMENT 1460 // what fits in an Ethernet packet
+#define OUR_MAX_SEGMENT_IP6 1440 // which has a bigger header
 #define DEFAULT_MAX_SEGMENT 536 // if the other side doesn't say
+#define DEFAULT_MAX_SEGMENT_IP6 1220
 
 #define FLAG_END 1
 #define FLAG_START 2
@@ -47,8 +49,9 @@ struct Connection {
     struct Connection* listener; // until it is accepted
     int room; // for visitors
     uint32_t num_visitors; // that ever came
-    uint32_t our_address;
-    uint32_t their_address;
+    uint8_t families; // for visitors
+    struct NetAddress our_address;
+    struct NetAddress their_address;
     uint16_t our_port;
     uint16_t their_port;
 
@@ -207,9 +210,10 @@ void connections_init() {
 
 // Only one listener can have a port. Other connections may still be using it, after
 // a server was started again.
-static bool find_port(uint16_t port, bool is_listener) {
+static bool find_port(uint16_t port, bool is_listener, uint8_t families) {
     for (int i = 0; i < MAX_CONNECTIONS; i++) {
-        if (connections[i] != NULL && connections[i]->our_port == port && (!is_listener || connections[i]->state == CONNECTION_LISTENING)) {
+        if (connections[i] != NULL && connections[i]->our_port == port
+            && (!is_listener || (connections[i]->state == CONNECTION_LISTENING && (connections[i]->families & families)))) {
             return true;
         }
     }
@@ -217,8 +221,8 @@ static bool find_port(uint16_t port, bool is_listener) {
     return false;
 }
 
-bool connection_is_port_used(uint16_t port) {
-    return find_port(port, true);
+bool connection_is_port_used(uint16_t port, uint8_t families) {
+    return find_port(port, true, families);
 }
 
 uint16_t connection_choose_port() {
@@ -226,7 +230,7 @@ uint16_t connection_choose_port() {
 
     do {
         port = 49152 + net_random() % 16384;
-    } while (find_port(port, false));
+    } while (find_port(port, false, NET_BOTH));
     return port;
 }
 
@@ -247,7 +251,7 @@ static enum NetResult send_packet(struct Connection* connection, uint8_t flags, 
     if (flags & FLAG_START) {
         packet[header++] = OPTION_MAX_SEGMENT;
         packet[header++] = 4;
-        set16(packet + header, OUR_MAX_SEGMENT);
+        set16(packet + header, net_is_v4(connection->their_address) ? OUR_MAX_SEGMENT : OUR_MAX_SEGMENT_IP6);
         header += 2;
     }
     packet[12] = header / 4 << 4;
@@ -267,7 +271,7 @@ static enum NetResult send_packet(struct Connection* connection, uint8_t flags, 
 }
 
 // Tell someone that nothing is listening there.
-static void refuse(uint32_t from, uint32_t to, const uint8_t* packet) {
+static void refuse(struct NetAddress from, struct NetAddress to, const uint8_t* packet) {
     uint8_t answer[HEADER_SIZE] = { 0 };
 
     set16(answer, get16(packet + 2));
@@ -398,7 +402,8 @@ void connections_work() {
 // ---- Receiving ----
 // This all comes from the network, so nothing in it can be trusted.
 
-static uint32_t find_max_segment(const uint8_t* packet, uint32_t header) {
+static uint32_t find_max_segment(struct NetAddress their_address, const uint8_t* packet, uint32_t header) {
+    uint32_t most = net_most_data(their_address) - HEADER_SIZE;
     uint32_t i = HEADER_SIZE;
 
     while (i < header && packet[i] != OPTION_END) {
@@ -411,12 +416,12 @@ static uint32_t find_max_segment(const uint8_t* packet, uint32_t header) {
         }
         if (packet[i] == OPTION_MAX_SEGMENT && packet[i + 1] == 4) {
             uint32_t size = get16(packet + i + 2);
-            return size < 64 ? 64 : smallest(size, OUR_MAX_SEGMENT);
+            return size < 64 ? 64 : smallest(size, most);
         }
         i += packet[i + 1];
     }
 
-    return DEFAULT_MAX_SEGMENT;
+    return net_is_v4(their_address) ? DEFAULT_MAX_SEGMENT : DEFAULT_MAX_SEGMENT_IP6;
 }
 
 // Learn from their first packet.
@@ -426,7 +431,7 @@ static void take_start(struct Connection* connection, const uint8_t* packet, uin
     connection->early_start = connection->receive_next;
     connection->early_end = connection->receive_next;
     connection->their_window = get16(packet + 14);
-    connection->max_segment = find_max_segment(packet, header);
+    connection->max_segment = find_max_segment(connection->their_address, packet, header);
     connection->allowed = 4 * connection->max_segment;
     connection->allowed_fast = CONNECTION_ROOM;
 }
@@ -628,7 +633,7 @@ static void receive(struct Connection* connection, const uint8_t* packet, uint32
 }
 
 // Somebody wants to connect to us.
-static void receive_visitor(struct Connection* listener, uint32_t from, uint32_t to, const uint8_t* packet, uint32_t header) {
+static void receive_visitor(struct Connection* listener, struct NetAddress from, struct NetAddress to, const uint8_t* packet, uint32_t header) {
     int count = 0;
 
     for (int i = 0; i < MAX_CONNECTIONS; i++) {
@@ -648,12 +653,12 @@ static void receive_visitor(struct Connection* listener, uint32_t from, uint32_t
     take_start(visitor, packet, header);
 }
 
-static struct Connection* find(uint32_t from, uint32_t to, uint16_t their_port, uint16_t our_port) {
+static struct Connection* find(struct NetAddress from, struct NetAddress to, uint16_t their_port, uint16_t our_port) {
     for (int i = 0; i < MAX_CONNECTIONS; i++) {
         struct Connection* connection = connections[i];
 
         if (connection != NULL && connection->state != CONNECTION_LISTENING && connection->state != CONNECTION_LOST
-            && connection->their_address == from && connection->our_address == to
+            && net_is_same(connection->their_address, from) && net_is_same(connection->our_address, to)
             && connection->their_port == their_port && connection->our_port == our_port) {
             return connection;
         }
@@ -662,12 +667,12 @@ static struct Connection* find(uint32_t from, uint32_t to, uint16_t their_port, 
     return NULL;
 }
 
-static struct Connection* find_listener(uint32_t to, uint16_t port) {
+static struct Connection* find_listener(struct NetAddress to, uint16_t port) {
     for (int i = 0; i < MAX_CONNECTIONS; i++) {
         struct Connection* connection = connections[i];
 
         if (connection != NULL && connection->state == CONNECTION_LISTENING && connection->our_port == port
-            && (connection->our_address == 0 || connection->our_address == to)) {
+            && (connection->families & net_kind(to)) && (net_is_none(connection->our_address) || net_is_same(connection->our_address, to))) {
             return connection;
         }
     }
@@ -675,7 +680,16 @@ static struct Connection* find_listener(uint32_t to, uint16_t port) {
     return NULL;
 }
 
-void connections_packet(uint32_t from, uint32_t to, const uint8_t* packet, uint32_t length) {
+// Only believe this about a packet we really sent, and only if nothing has come back yet.
+void connections_unreachable(struct NetAddress from, struct NetAddress to, const uint8_t packet[8]) {
+    struct Connection* connection = find(to, from, get16(packet + 2), get16(packet));
+
+    if (connection != NULL && connection->state == CONNECTION_STARTING && !connection->is_visitor && get32(packet + 4) == connection->confirmed) {
+        lose(connection, NET_UNREACHABLE);
+    }
+}
+
+void connections_packet(struct NetAddress from, struct NetAddress to, const uint8_t* packet, uint32_t length) {
     if (length < HEADER_SIZE) {
         return;
     }
@@ -736,8 +750,8 @@ void connections_packet(uint32_t from, uint32_t to, const uint8_t* packet, uint3
 
 // ---- Things to use ----
 
-struct Connection* connection_start(uint32_t address, uint16_t port, uint16_t our_port) {
-    if (our_port != 0 && (connection_is_port_used(our_port) || find(address, net_our_address(address), port, our_port) != NULL)) {
+struct Connection* connection_start(struct NetAddress address, uint16_t port, uint16_t our_port) {
+    if (our_port != 0 && (connection_is_port_used(our_port, net_kind(address)) || find(address, net_our_address(address), port, our_port) != NULL)) {
         return NULL;
     }
     struct Connection* connection = make(CONNECTION_STARTING);
@@ -751,14 +765,16 @@ struct Connection* connection_start(uint32_t address, uint16_t port, uint16_t ou
     return connection;
 }
 
-struct Connection* connection_listen(uint32_t address, uint16_t port, int room) {
-    if (port != 0 && connection_is_port_used(port)) {
+struct Connection* connection_listen(struct NetAddress address, uint8_t families, uint16_t port, int room) {
+    families = net_is_none(address) ? families : net_kind(address);
+    if (port != 0 && connection_is_port_used(port, families)) {
         return NULL;
     }
     struct Connection* connection = make(CONNECTION_LISTENING);
 
     if (connection != NULL) {
         connection->our_address = address;
+        connection->families = families;
         connection->our_port = port != 0 ? port : connection_choose_port();
         connection->room = room < 1 ? 1 : room > CONNECTION_MOST_VISITORS ? CONNECTION_MOST_VISITORS : room;
     }

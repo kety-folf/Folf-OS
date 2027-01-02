@@ -3,21 +3,20 @@
 #include "connections.h"
 #include "dhcp.h"
 #include "dns.h"
+#include "ip6.h"
+#include "net_frames.h"
+#include "network_cards.h"
 #include "string.h"
 #include "timer.h"
 #include "udp.h"
 
 #include <stddef.h>
 
-// A packet is an Ethernet header, then an IP header, then the data.
-#define ETHERNET_SIZE 14
 #define IP_SIZE 20
 #define ICMP_SIZE 8
 #define ARP_SIZE 28
 #define MIN_FRAME_SIZE 60
 
-#define TYPE_IP 0x0800
-#define TYPE_ARP 0x0806
 #define PROTOCOL_ICMP 1
 
 #define ARP_REQUEST 1
@@ -26,23 +25,35 @@
 #define ICMP_UNREACHABLE 3
 #define ICMP_ECHO_REQUEST 8
 #define ICMP_TIME_EXCEEDED 11
+#define PROTOCOL_ICMP6 58
+#define ICMP6_ECHO_REQUEST 128
 
 #define MAX_PACKETS_PER_POLL 64
 #define PING_TIMEOUT 2000
+#define LINK_TIMEOUT 4000
+#define RENEW_AGAIN 60000
+#define WITHOUT_IP4_TIME (10 * 60 * 1000) // until we ask for an IPv4 address again
+#define WITHOUT_IP6_TIME (10 * 60 * 1000) // after it didn't work
 #define ARP_TIMEOUT 1000
 #define ARP_TRIES 3
 #define ARP_KEEP_TIME (60 * 1000)
 #define ARP_ASK_TIME 5000 // forget a question after this
-#define NUM_NEIGHBOURS 16
+#define NUM_NEIGHBOURS 32
 #define LOOP_SIZE 64
+#define LINK_TIME 500 // from one look at the cable to the next
 
 struct NetSettings net_settings;
+struct NetSetup net_setup = { .computer_name = "folf-os" };
 
 static struct NetworkCard* current_card = NULL;
 static uint8_t received[RECEIVE_SIZE];
-static uint8_t frame[FRAME_SIZE]; // the packet being sent
+uint8_t net_frame[FRAME_SIZE];
 static uint16_t next_packet_id = 0;
+static uint64_t last_look = 0; // at the cable
 static bool is_asking = false; // for an address, so the old one is gone for a moment
+static bool has_started = false; // did anything need the network yet?
+static uint64_t ask_again_at = 0; // for an IPv4 address, if there is only IPv6
+static uint64_t no_ip6_until = 0;
 
 // Packets from this computer to itself never go to the card. They wait here until the
 // next net_poll(). If it is full, they get lost, as on a real network.
@@ -57,7 +68,7 @@ static const uint8_t broadcast_mac[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
 
 // Computers on our own network whose card addresses we know, or have asked for.
 struct Neighbour {
-    uint32_t address;
+    struct NetAddress address;
     bool is_known;
     int tries;
     uint64_t asked_at;
@@ -70,7 +81,7 @@ static struct Neighbour neighbours[NUM_NEIGHBOURS];
 static struct {
     bool is_waiting;
     enum NetResult result;
-    uint32_t address;
+    struct NetAddress address;
     uint16_t id;
     uint16_t number;
 } ping;
@@ -113,7 +124,7 @@ uint32_t net_random() {
 
 // ---- Checksums ----
 
-static uint32_t add_to_sum(uint32_t sum, const uint8_t* data, uint32_t length) {
+uint32_t net_add_to_sum(uint32_t sum, const uint8_t* data, uint32_t length) {
     for (uint32_t i = 0; i + 1 < length; i += 2) {
         sum += get16(data + i);
     }
@@ -124,7 +135,7 @@ static uint32_t add_to_sum(uint32_t sum, const uint8_t* data, uint32_t length) {
     return sum;
 }
 
-static uint16_t finish_sum(uint32_t sum) {
+uint16_t net_finish_sum(uint32_t sum) {
     while (sum > 0xFFFF) {
         sum = (sum & 0xFFFF) + (sum >> 16);
     }
@@ -137,29 +148,32 @@ static uint16_t full_checksum(uint8_t protocol, uint32_t from, uint32_t to, cons
     uint32_t sum = protocol + length;
 
     sum += (from >> 16) + (from & 0xFFFF) + (to >> 16) + (to & 0xFFFF);
-    return finish_sum(add_to_sum(sum, packet, length));
+    return net_finish_sum(net_add_to_sum(sum, packet, length));
 }
 
 // ---- Sending ----
 
-// Send what is in frame, after adding the Ethernet header.
-static bool send_frame(const uint8_t to[6], uint16_t type, uint32_t data_length) {
+// Send what is in net_frame, after adding the Ethernet header.
+bool net_send_frame(const uint8_t to[6], uint16_t type, uint32_t data_length) {
     uint32_t length = ETHERNET_SIZE + data_length;
 
-    memcpy(frame, to, 6);
-    memcpy(frame + 6, current_card->mac, 6);
-    set16(frame + 12, type);
+    if (current_card == NULL) {
+        return false; // it was pulled out
+    }
+    memcpy(net_frame, to, 6);
+    memcpy(net_frame + 6, current_card->mac, 6);
+    set16(net_frame + 12, type);
 
     if (length < MIN_FRAME_SIZE) {
-        memset(frame + length, 0, MIN_FRAME_SIZE - length);
+        memset(net_frame + length, 0, MIN_FRAME_SIZE - length);
         length = MIN_FRAME_SIZE;
     }
 
-    return current_card->send(frame, length);
+    return current_card->send(current_card, net_frame, length);
 }
 
 static void write_ip_header(uint32_t from, uint32_t to, uint8_t protocol, uint32_t data_length) {
-    uint8_t* ip = frame + ETHERNET_SIZE;
+    uint8_t* ip = net_frame + ETHERNET_SIZE;
 
     memset(ip, 0, IP_SIZE);
     ip[0] = 0x45; // version 4, 5 * 4 byte header
@@ -170,18 +184,21 @@ static void write_ip_header(uint32_t from, uint32_t to, uint8_t protocol, uint32
     ip[9] = protocol;
     set32(ip + 12, from);
     set32(ip + 16, to);
-    set16(ip + 10, finish_sum(add_to_sum(0, ip, IP_SIZE)));
+    set16(ip + 10, net_finish_sum(net_add_to_sum(0, ip, IP_SIZE)));
 }
 
 // Send the data already placed in frame after the space for the IP header.
 static bool send_ip(const uint8_t to_mac[6], uint32_t to, uint8_t protocol, uint32_t data_length) {
     write_ip_header(net_settings.address, to, protocol, data_length);
-    return send_frame(to_mac, TYPE_IP, IP_SIZE + data_length);
+    return net_send_frame(to_mac, TYPE_IP, IP_SIZE + data_length);
 }
 
 static bool send_arp(uint16_t operation, const uint8_t to_mac[6], const uint8_t target_mac[6], uint32_t target) {
-    uint8_t* arp = frame + ETHERNET_SIZE;
+    uint8_t* arp = net_frame + ETHERNET_SIZE;
 
+    if (current_card == NULL) {
+        return false;
+    }
     set16(arp, 1); // Ethernet
     set16(arp + 2, TYPE_IP);
     arp[4] = 6; // address sizes
@@ -192,14 +209,14 @@ static bool send_arp(uint16_t operation, const uint8_t to_mac[6], const uint8_t 
     memcpy(arp + 18, target_mac, 6);
     set32(arp + 24, target);
 
-    return send_frame(to_mac, TYPE_ARP, ARP_SIZE);
+    return net_send_frame(to_mac, TYPE_ARP, ARP_SIZE);
 }
 
 // ---- Neighbours ----
 
-static struct Neighbour* find_neighbour(uint32_t address) {
+static struct Neighbour* find_neighbour(struct NetAddress address) {
     for (int i = 0; i < NUM_NEIGHBOURS; i++) {
-        if (neighbours[i].address == address && timer_ms() < neighbours[i].expires_at) {
+        if (net_is_same(neighbours[i].address, address) && timer_ms() < neighbours[i].expires_at) {
             return &neighbours[i];
         }
     }
@@ -208,11 +225,11 @@ static struct Neighbour* find_neighbour(uint32_t address) {
 }
 
 // Use its old place, or else the one that expires first.
-static struct Neighbour* make_neighbour(uint32_t address) {
+static struct Neighbour* make_neighbour(struct NetAddress address) {
     struct Neighbour* place = &neighbours[0];
 
     for (int i = 0; i < NUM_NEIGHBOURS; i++) {
-        if (neighbours[i].address == address) {
+        if (net_is_same(neighbours[i].address, address)) {
             place = &neighbours[i];
             break;
         }
@@ -225,11 +242,48 @@ static struct Neighbour* make_neighbour(uint32_t address) {
     return place;
 }
 
+enum NetResult net_look_for_neighbour(struct NetAddress address, bool (*ask)(struct NetAddress address), uint8_t mac[6]) {
+    struct Neighbour* neighbour = find_neighbour(address);
+
+    if (neighbour != NULL && neighbour->is_known) {
+        memcpy(mac, neighbour->mac, 6);
+        return NET_OK;
+    }
+    if (neighbour == NULL) {
+        neighbour = make_neighbour(address);
+    } else if (timer_ms() - neighbour->asked_at < ARP_TIMEOUT) {
+        return NET_WAITING;
+    }
+    if (neighbour->tries == ARP_TRIES) {
+        neighbour->expires_at = 0; // the next one may try again
+        return NET_UNREACHABLE;
+    }
+    neighbour->tries++;
+    neighbour->asked_at = timer_ms();
+    neighbour->expires_at = timer_ms() + ARP_ASK_TIME;
+    return ask(address) ? NET_WAITING : NET_SEND_FAILED;
+}
+
+// Only believe answers to questions we asked.
+void net_neighbour_answered(struct NetAddress address, const uint8_t mac[6]) {
+    struct Neighbour* neighbour = find_neighbour(address);
+
+    if (neighbour != NULL && !neighbour->is_known) {
+        neighbour->is_known = true;
+        memcpy(neighbour->mac, mac, 6);
+        neighbour->expires_at = timer_ms() + ARP_KEEP_TIME;
+    }
+}
+
+static bool ask_with_arp(struct NetAddress address) {
+    static const uint8_t unknown_mac[6] = { 0 };
+
+    return send_arp(ARP_REQUEST, broadcast_mac, unknown_mac, net_v4_number(address));
+}
+
 // Find which card address to send a packet to, asking the network if needed. Returns
 // NET_WAITING if it hasn't answered yet.
 static enum NetResult look_for_mac(uint32_t address, uint8_t mac[6]) {
-    static const uint8_t unknown_mac[6] = { 0 };
-
     if (address == IP_BROADCAST) {
         memcpy(mac, broadcast_mac, 6);
         return NET_OK;
@@ -249,36 +303,7 @@ static enum NetResult look_for_mac(uint32_t address, uint8_t mac[6]) {
         }
     }
 
-    struct Neighbour* neighbour = find_neighbour(address);
-    if (neighbour != NULL && neighbour->is_known) {
-        memcpy(mac, neighbour->mac, 6);
-        return NET_OK;
-    }
-    if (neighbour == NULL) {
-        neighbour = make_neighbour(address);
-    } else if (timer_ms() - neighbour->asked_at < ARP_TIMEOUT) {
-        return NET_WAITING;
-    }
-    if (neighbour->tries == ARP_TRIES) {
-        neighbour->expires_at = 0; // the next one may try again
-        return NET_UNREACHABLE;
-    }
-    neighbour->tries++;
-    neighbour->asked_at = timer_ms();
-    neighbour->expires_at = timer_ms() + ARP_ASK_TIME;
-    return send_arp(ARP_REQUEST, broadcast_mac, unknown_mac, address) ? NET_WAITING : NET_SEND_FAILED;
-}
-
-// The same, but wait for it.
-static enum NetResult find_mac(uint32_t address, uint8_t mac[6]) {
-    enum NetResult result = look_for_mac(address, mac);
-
-    while (result == NET_WAITING) {
-        timer_rest();
-        net_poll();
-        result = look_for_mac(address, mac);
-    }
-    return result;
+    return net_look_for_neighbour(net_v4(address), ask_with_arp, mac);
 }
 
 // ---- Receiving ----
@@ -301,19 +326,19 @@ static void receive_arp(const uint8_t* arp, uint32_t length) {
     if (operation == ARP_REQUEST) {
         send_arp(ARP_REPLY, sender_mac, sender_mac, sender);
     } else if (operation == ARP_REPLY) {
-        struct Neighbour* neighbour = find_neighbour(sender);
+        net_neighbour_answered(net_v4(sender), sender_mac);
+    }
+}
 
-        // only believe answers to questions we asked
-        if (neighbour != NULL && !neighbour->is_known) {
-            neighbour->is_known = true;
-            memcpy(neighbour->mac, sender_mac, 6);
-            neighbour->expires_at = timer_ms() + ARP_KEEP_TIME;
-        }
+void net_ping_answered(struct NetAddress address, uint16_t id, uint16_t number, enum NetResult result) {
+    if (ping.is_waiting && net_is_same(address, ping.address) && id == ping.id && number == ping.number) {
+        ping.is_waiting = false;
+        ping.result = result;
     }
 }
 
 static void receive_icmp(const uint8_t* from_mac, uint32_t from, uint32_t to, const uint8_t* icmp, uint32_t length) {
-    if (length < ICMP_SIZE || finish_sum(add_to_sum(0, icmp, length)) != 0) {
+    if (length < ICMP_SIZE || net_finish_sum(net_add_to_sum(0, icmp, length)) != 0) {
         return;
     }
 
@@ -323,37 +348,27 @@ static void receive_icmp(const uint8_t* from_mac, uint32_t from, uint32_t to, co
             return;
         }
 
-        uint8_t* reply = frame + ETHERNET_SIZE + IP_SIZE;
+        uint8_t* reply = net_frame + ETHERNET_SIZE + IP_SIZE;
         memcpy(reply, icmp, length);
         reply[0] = ICMP_ECHO_REPLY;
         set16(reply + 2, 0);
-        set16(reply + 2, finish_sum(add_to_sum(0, reply, length)));
+        set16(reply + 2, net_finish_sum(net_add_to_sum(0, reply, length)));
         send_ip(from_mac, from, PROTOCOL_ICMP, length);
         return;
     }
 
-    if (!ping.is_waiting) {
-        return;
-    }
-
     if (icmp[0] == ICMP_ECHO_REPLY) {
-        if (from == ping.address && get16(icmp + 4) == ping.id && get16(icmp + 6) == ping.number) {
-            ping.is_waiting = false;
-            ping.result = NET_OK;
-        }
+        net_ping_answered(net_v4(from), get16(icmp + 4), get16(icmp + 6), NET_OK);
     } else if (icmp[0] == ICMP_UNREACHABLE || icmp[0] == ICMP_TIME_EXCEEDED) {
         // errors include the start of the packet that caused them
         const uint8_t* ip = icmp + ICMP_SIZE;
         uint32_t left = length - ICMP_SIZE;
         uint32_t header = left > 0 ? (ip[0] & 0x0F) * 4 : 0;
 
-        if (header < IP_SIZE || left < header + ICMP_SIZE || ip[9] != PROTOCOL_ICMP || get32(ip + 16) != ping.address) {
+        if (header < IP_SIZE || left < header + ICMP_SIZE || ip[9] != PROTOCOL_ICMP) {
             return;
         }
-        if (get16(ip + header + 4) == ping.id && get16(ip + header + 6) == ping.number) {
-            ping.is_waiting = false;
-            ping.result = NET_UNREACHABLE;
-        }
+        net_ping_answered(net_v4(get32(ip + 16)), get16(ip + header + 4), get16(ip + header + 6), NET_UNREACHABLE);
     }
 }
 
@@ -369,7 +384,7 @@ static void receive_udp(uint32_t from, uint32_t to, const uint8_t* packet, uint3
 
     // a checksum of 0 means it wasn't used
     if (get16(packet + 6) == 0 || full_checksum(PROTOCOL_UDP, from, to, packet, length) == 0) {
-        udp_packet(from, to, packet, length);
+        udp_packet(net_v4(from), net_v4(to), packet, length);
     }
 }
 
@@ -385,7 +400,7 @@ static void receive_ip(const uint8_t* from_mac, const uint8_t* ip, uint32_t spac
 
     uint32_t header = (ip[0] & 0x0F) * 4;
     uint32_t length = get16(ip + 2);
-    if (header < IP_SIZE || length < header || length > space || finish_sum(add_to_sum(0, ip, header)) != 0) {
+    if (header < IP_SIZE || length < header || length > space || net_finish_sum(net_add_to_sum(0, ip, header)) != 0) {
         return;
     }
 
@@ -414,7 +429,7 @@ static void receive_ip(const uint8_t* from_mac, const uint8_t* ip, uint32_t spac
         receive_udp(from, to, ip + header, length - header);
     } else if (ip[9] == PROTOCOL_TCP) {
         if (full_checksum(PROTOCOL_TCP, from, to, ip + header, length - header) == 0) {
-            connections_packet(from, to, ip + header, length - header);
+            connections_packet(net_v4(from), net_v4(to), ip + header, length - header);
         }
     }
 }
@@ -424,9 +439,33 @@ static void poll_loop() {
     for (uint32_t left = loop_count; left > 0; left--) {
         uint32_t place = loop_start;
 
-        receive_ip(NULL, loop[place].data, loop[place].length);
+        if (loop[place].length > 0 && loop[place].data[0] >> 4 == 6) {
+            ip6_receive(NULL, loop[place].data, loop[place].length);
+        } else {
+            receive_ip(NULL, loop[place].data, loop[place].length);
+        }
         loop_start = (loop_start + 1) % LOOP_SIZE;
         loop_count--;
+    }
+}
+
+// The cable can be plugged in somewhere else, where the address is wrong. So ask again after
+// it was out.
+static void look_at_cable() {
+    if (timer_ms() - last_look < LINK_TIME) {
+        return;
+    }
+    last_look = timer_ms();
+    if (current_card->has_link(current_card)) {
+        if (has_started) {
+            ip6_start();
+        }
+        return;
+    }
+    ip6_stop();
+    ask_again_at = 0;
+    if (!net_setup.is_manual && net_settings.address != 0) {
+        net_settings.renew_at = 0;
     }
 }
 
@@ -434,6 +473,7 @@ static void poll_card() {
     if (current_card == NULL) {
         return;
     }
+    look_at_cable();
 
     // stop using an address that is no longer ours
     if (net_settings.address != 0 && timer_ms() >= net_settings.expires_at) {
@@ -441,7 +481,7 @@ static void poll_card() {
     }
 
     for (int i = 0; i < MAX_PACKETS_PER_POLL; i++) {
-        uint32_t length = current_card->receive(received);
+        uint32_t length = current_card->receive(current_card, received);
 
         if (length == 0) {
             return;
@@ -449,31 +489,77 @@ static void poll_card() {
         if (length < ETHERNET_SIZE) {
             continue;
         }
-        if (memcmp(received, current_card->mac, 6) != 0 && memcmp(received, broadcast_mac, 6) != 0) {
+        uint16_t type = get16(received + 12);
+        bool is_for_group = type == TYPE_IP6 && received[0] == 0x33 && received[1] == 0x33;
+        if (memcmp(received, current_card->mac, 6) != 0 && memcmp(received, broadcast_mac, 6) != 0 && !is_for_group) {
             continue;
         }
 
-        uint16_t type = get16(received + 12);
         if (type == TYPE_ARP) {
             receive_arp(received + ETHERNET_SIZE, length - ETHERNET_SIZE);
         } else if (type == TYPE_IP) {
             receive_ip(received + 6, received + ETHERNET_SIZE, length - ETHERNET_SIZE);
+        } else if (type == TYPE_IP6 && !(received[6] & 1)) {
+            ip6_receive(received + 6, received + ETHERNET_SIZE, length - ETHERNET_SIZE);
         }
     }
 }
 
 void net_poll() {
     poll_card();
+    ip6_work();
     poll_loop();
     connections_work();
 }
 
 // ---- Things to use ----
 
-void net_init(struct NetworkCard* card) {
-    current_card = card;
+static void forget_addresses() {
     memset(&net_settings, 0, sizeof(net_settings));
     memset(neighbours, 0, sizeof(neighbours));
+    ip6_stop();
+    ask_again_at = 0;
+    no_ip6_until = 0;
+}
+
+// Each card is connected to another network, as far as we know.
+static void use_card(struct NetworkCard* card) {
+    if (card != current_card) {
+        current_card = card;
+        forget_addresses();
+    }
+}
+
+bool net_add_card(struct NetworkCard* card) {
+    if (!network_cards_add(card)) {
+        return false;
+    }
+    if (current_card == NULL) {
+        use_card(card);
+    }
+    return true;
+}
+
+void net_forget_card(struct NetworkCard* card) {
+    network_cards_remove(card);
+    if (current_card == card) {
+        use_card(network_cards_choose(NULL));
+    }
+}
+
+void net_change_setup(const struct NetSetup* setup) {
+    net_setup = *setup;
+    forget_addresses();
+}
+
+void net_init(struct NetworkCard* card) {
+    current_card = NULL;
+    has_started = false;
+    network_cards_clear();
+    forget_addresses();
+    if (card != NULL) {
+        net_add_card(card);
+    }
     memset(&ping, 0, sizeof(ping));
     loop_count = 0;
     udp_init();
@@ -484,22 +570,77 @@ struct NetworkCard* net_card() {
     return current_card;
 }
 
-enum NetResult net_connect() {
-    if (current_card == NULL) {
-        return NET_NO_CARD;
-    }
+// Without an address for IPv4, IPv6 is enough.
+bool net_is_connected() {
+    return current_card != NULL && ((net_settings.address != 0 && timer_ms() < net_settings.renew_at)
+        || (timer_ms() < ask_again_at && ip6_has_address()));
+}
 
-    // a card needs a few seconds after starting
+// Wait for a card with a cable. It needs a few seconds after starting.
+static enum NetResult wait_for_link() {
     uint64_t start = timer_ms();
-    while (!current_card->has_link()) {
-        if (timer_ms() - start > 4000) {
+
+    while (true) {
+        use_card(network_cards_choose(current_card));
+        if (current_card == NULL) {
+            return NET_NO_CARD;
+        }
+        if (current_card->has_link(current_card)) {
+            has_started = true;
+            ip6_start();
+            return NET_OK;
+        }
+        if (timer_ms() - start > LINK_TIMEOUT || net_is_stopped()) {
             return NET_NO_CABLE;
         }
         timer_rest();
     }
+}
 
+static void use_manual_setup() {
+    net_settings = (struct NetSettings) {
+        .address = net_setup.address, .mask = net_setup.mask, .gateway = net_setup.gateway,
+        .renew_at = UINT64_MAX, .expires_at = UINT64_MAX,
+    };
+}
+
+int net_name_servers(struct NetAddress servers[NET_MOST_NAME_SERVERS]) {
+    struct Ip6Details ip6;
+    int count = 0;
+
+    ip6_get_details(&ip6);
+    struct NetAddress all[NET_MOST_NAME_SERVERS] = {
+        net_v4(net_settings.name_server), net_v4(net_settings.other_name_server), ip6.name_servers[0], ip6.name_servers[1],
+    };
+    const struct NetAddress* list = net_is_none(net_setup.name_servers[0]) ? all : net_setup.name_servers;
+    for (int i = 0; i < (list == all ? NET_MOST_NAME_SERVERS : 2); i++) {
+        if (!net_is_none(list[i])) {
+            servers[count++] = list[i];
+        }
+    }
+    return count;
+}
+
+void net_wait_for_ip6() {
+    while (ip6_is_settling() && !net_is_stopped()) {
+        timer_rest();
+        net_poll();
+    }
+}
+
+enum NetResult net_connect() {
+    uint8_t mac[6];
+    enum NetResult result = wait_for_link();
+
+    if (result != NET_OK) {
+        return result;
+    }
     net_poll();
-    if (net_settings.address != 0 && timer_ms() < net_settings.renew_at) {
+    if (net_is_connected()) {
+        return NET_OK;
+    }
+    if (net_setup.is_manual) {
+        use_manual_setup();
         return NET_OK;
     }
 
@@ -507,61 +648,116 @@ enum NetResult net_connect() {
     struct NetSettings old = net_settings;
     memset(&net_settings, 0, sizeof(net_settings));
     is_asking = true;
-    enum NetResult result = dhcp_get_address(current_card->mac);
+    memcpy(mac, current_card->mac, sizeof(mac)); // the card can disappear meanwhile
+    result = dhcp_get_address(mac);
     is_asking = false;
     if (result != NET_OK && old.address != 0 && timer_ms() < old.expires_at) {
         net_settings = old;
+        net_settings.renew_at = timer_ms() + RENEW_AGAIN;
+        return NET_OK;
+    }
+    if (result != NET_OK && ip6_has_address()) {
+        ask_again_at = timer_ms() + WITHOUT_IP4_TIME;
         return NET_OK;
     }
 
     return result;
 }
 
-// "192.168.1.2" -> 0xC0A80102
-static bool read_address(const char* text, uint32_t* address) {
-    uint32_t value = 0;
+bool net_is_prepared(struct NetAddress address) {
+    return net_is_here(address) || (net_is_none(address) || net_is_v4(address) ? net_is_connected() : ip6_can_reach(address));
+}
 
-    for (int i = 0; i < 4; i++) {
-        uint32_t part = 0;
-        int digits = 0;
-
-        while (*text >= '0' && *text <= '9' && digits < 3) {
-            part = part * 10 + (*text++ - '0');
-            digits++;
-        }
-        if (digits == 0 || part > 255 || *text != (i < 3 ? '.' : '\0')) {
-            return false;
-        }
-        text++;
-        value = value << 8 | part;
+enum NetResult net_prepare(struct NetAddress address) {
+    if (net_is_here(address)) {
+        return NET_OK;
+    }
+    if (net_is_none(address) || net_is_v4(address)) {
+        return net_connect();
     }
 
-    *address = value;
+    enum NetResult result = wait_for_link();
+    if (result != NET_OK) {
+        return result;
+    }
+    while (!ip6_can_reach(address) && ip6_is_settling() && !net_is_stopped()) {
+        timer_rest();
+        net_poll();
+    }
+    return ip6_can_reach(address) ? NET_OK : NET_UNREACHABLE;
+}
+
+enum NetResult net_find_addresses(const char* name, struct NetAddress addresses[NET_MOST_ADDRESSES], int* count) {
+    struct NetAddress found;
+    enum NetResult result = NET_NAME_NOT_FOUND;
+    bool has_ip4 = net_settings.address != 0;
+
+    *count = 0;
+    if (strcmp(name, "localhost") == 0) {
+        addresses[(*count)++] = net_v4(NET_THIS_COMPUTER);
+        return NET_OK;
+    }
+    if (net_read_address(name, &found)) {
+        addresses[(*count)++] = found;
+        return NET_OK;
+    }
+
+    if (has_ip4 || !ip6_has_address()) {
+        result = dns_find(name, false, &found);
+        if (result == NET_OK) {
+            addresses[(*count)++] = found;
+        } else if (result == NET_STOPPED || result == NET_BAD_NAME) {
+            return result;
+        } else {
+            net_wait_for_ip6(); // it is the only hope
+        }
+    }
+    // Networks without IPv6 don't get this question, so they aren't slower.
+    if (!ip6_has_address() || (*count > 0 && !ip6_has_router())) {
+        return result;
+    }
+    enum NetResult other_result = dns_find(name, true, &found);
+    if (other_result != NET_OK) {
+        return *count > 0 ? NET_OK : result == NET_NAME_NOT_FOUND ? other_result : result;
+    }
+    addresses[*count] = found;
+    if (*count > 0 && timer_ms() >= no_ip6_until && ip6_is_good_for(found)) {
+        addresses[1] = addresses[0];
+        addresses[0] = found;
+    }
+    (*count)++;
+    return NET_OK;
+}
+
+enum NetResult net_find_address(const char* name, struct NetAddress* address) {
+    struct NetAddress addresses[NET_MOST_ADDRESSES];
+    int count;
+    enum NetResult result = net_find_addresses(name, addresses, &count);
+
+    if (result == NET_OK) {
+        *address = addresses[0];
+    }
+    return result;
+}
+
+bool net_should_try_next(struct NetAddress address, enum NetResult problem) {
+    if (problem != NET_TIMEOUT && problem != NET_UNREACHABLE && problem != NET_REFUSED && problem != NET_CLOSED) {
+        return false;
+    }
+    // don't wait for it each time
+    if (!net_is_v4(address) && (problem == NET_TIMEOUT || problem == NET_UNREACHABLE)) {
+        no_ip6_until = timer_ms() + WITHOUT_IP6_TIME;
+    }
     return true;
 }
 
-enum NetResult net_find_address(const char* name, uint32_t* address) {
-    if (strcmp(name, "localhost") == 0) {
-        *address = NET_THIS_COMPUTER;
-        return NET_OK;
-    }
-    return read_address(name, address) ? NET_OK : dns_find(name, address);
-}
-
-enum NetResult net_ping(uint32_t address, uint16_t number, uint32_t* time_ms) {
-    uint8_t mac[6];
-    uint8_t* icmp = frame + ETHERNET_SIZE + IP_SIZE;
-    uint32_t length = ICMP_SIZE + 32;
+enum NetResult net_ping(struct NetAddress address, uint16_t number, uint32_t* time_ms) {
+    uint8_t icmp[ICMP_SIZE + 32] = { net_is_v4(address) ? ICMP_ECHO_REQUEST : ICMP6_ECHO_REQUEST };
 
     // a network doesn't send our own packets back to us
-    if (is_for_loop(address)) {
+    if (net_is_here(address)) {
         *time_ms = 0;
         return NET_OK;
-    }
-
-    enum NetResult result = find_mac(address, mac);
-    if (result != NET_OK) {
-        return result;
     }
 
     ping.address = address;
@@ -570,19 +766,17 @@ enum NetResult net_ping(uint32_t address, uint16_t number, uint32_t* time_ms) {
     ping.result = NET_TIMEOUT;
     ping.is_waiting = true;
 
-    memset(icmp, 0, length);
-    icmp[0] = ICMP_ECHO_REQUEST;
     set16(icmp + 4, ping.id);
     set16(icmp + 6, number);
-    for (uint32_t i = ICMP_SIZE; i < length; i++) {
+    for (uint32_t i = ICMP_SIZE; i < sizeof(icmp); i++) {
         icmp[i] = 'a' + i % 26;
     }
-    set16(icmp + 2, finish_sum(add_to_sum(0, icmp, length)));
 
-    uint64_t start = timer_ms();
-    if (!send_ip(mac, address, PROTOCOL_ICMP, length)) {
+    enum NetResult result = net_send(address, net_is_v4(address) ? PROTOCOL_ICMP : PROTOCOL_ICMP6, icmp, sizeof(icmp), 2);
+    uint64_t start = timer_ms(); // finding its card doesn't count
+    if (result != NET_OK) {
         ping.is_waiting = false;
-        return NET_SEND_FAILED;
+        return result;
     }
 
     while (ping.is_waiting && timer_ms() - start < PING_TIMEOUT) {
@@ -595,45 +789,68 @@ enum NetResult net_ping(uint32_t address, uint16_t number, uint32_t* time_ms) {
     return ping.result;
 }
 
-uint32_t net_our_address(uint32_t address) {
-    return address >> 24 == NET_THIS_COMPUTER >> 24 ? NET_THIS_COMPUTER : net_settings.address;
+bool net_is_here(struct NetAddress address) {
+    return net_is_loop(address) || (net_is_v4(address) ? is_for_loop(net_v4_number(address)) : ip6_is_ours(address));
+}
+
+struct NetAddress net_our_address(struct NetAddress address) {
+    if (!net_is_v4(address)) {
+        return ip6_our_address(address);
+    }
+    return net_v4(net_is_loop(address) ? NET_THIS_COMPUTER : net_settings.address);
+}
+
+uint32_t net_most_data(struct NetAddress address) {
+    return net_is_v4(address) ? FRAME_SIZE - ETHERNET_SIZE - IP_SIZE : ip6_most_data(address);
+}
+
+void net_loop_frame(uint32_t length) {
+    if (loop_count < LOOP_SIZE) {
+        uint32_t place = (loop_start + loop_count++) % LOOP_SIZE;
+
+        loop[place].length = length;
+        memcpy(loop[place].data, net_frame + ETHERNET_SIZE, length);
+    }
 }
 
 // Send to a card address that is known already.
 static enum NetResult send_packet(const uint8_t mac[6], uint32_t from, uint32_t to, uint8_t protocol, const uint8_t* packet, uint32_t length, uint32_t checksum_place) {
-    uint8_t* data = frame + ETHERNET_SIZE + IP_SIZE;
+    uint8_t* data = net_frame + ETHERNET_SIZE + IP_SIZE;
 
     memcpy(data, packet, length);
     set16(data + checksum_place, 0);
-    uint16_t checksum = full_checksum(protocol, from, to, data, length);
+    uint16_t checksum = protocol == PROTOCOL_ICMP ? net_finish_sum(net_add_to_sum(0, data, length)) : full_checksum(protocol, from, to, data, length);
     // for UDP, 0 would mean "no checksum"; 0xFFFF counts as the same number
     set16(data + checksum_place, checksum == 0 ? 0xFFFF : checksum);
 
     if (!is_for_loop(to)) {
         return send_ip(mac, to, protocol, length) ? NET_OK : NET_SEND_FAILED;
     }
-
-    if (loop_count < LOOP_SIZE) {
-        uint32_t place = (loop_start + loop_count++) % LOOP_SIZE;
-
-        write_ip_header(from, to, protocol, length);
-        loop[place].length = IP_SIZE + length;
-        memcpy(loop[place].data, frame + ETHERNET_SIZE, IP_SIZE + length);
-    }
+    write_ip_header(from, to, protocol, length);
+    net_loop_frame(IP_SIZE + length);
     return NET_OK;
 }
 
-enum NetResult net_send(uint32_t address, uint8_t protocol, const uint8_t* packet, uint32_t length, uint32_t checksum_place) {
-    uint8_t mac[6];
+enum NetResult net_send(struct NetAddress address, uint8_t protocol, const uint8_t* packet, uint32_t length, uint32_t checksum_place) {
+    while (true) {
+        enum NetResult result;
 
-    if (length > FRAME_SIZE - ETHERNET_SIZE - IP_SIZE) {
-        return NET_SEND_FAILED;
+        // without an address yet, this is how to ask for one
+        if (net_v4_number(address) == IP_BROADCAST) {
+            result = length > net_most_data(address) ? NET_SEND_FAILED
+                : send_packet(broadcast_mac, net_settings.address, IP_BROADCAST, protocol, packet, length, checksum_place);
+        } else {
+            result = net_try_send(net_our_address(address), address, protocol, packet, length, checksum_place);
+        }
+        if (result != NET_WAITING) {
+            return result;
+        }
+        timer_rest();
+        net_poll();
     }
-    enum NetResult result = is_for_loop(address) ? NET_OK : find_mac(address, mac);
-    return result == NET_OK ? send_packet(mac, net_our_address(address), address, protocol, packet, length, checksum_place) : result;
 }
 
-enum NetResult net_try_send(uint32_t from, uint32_t to, uint8_t protocol, const uint8_t* packet, uint32_t length, uint32_t checksum_place) {
+static enum NetResult try_send(uint32_t from, uint32_t to, uint8_t protocol, const uint8_t* packet, uint32_t length, uint32_t checksum_place) {
     uint8_t mac[6];
 
     if (length > FRAME_SIZE - ETHERNET_SIZE - IP_SIZE) {
@@ -642,11 +859,16 @@ enum NetResult net_try_send(uint32_t from, uint32_t to, uint8_t protocol, const 
     if (is_asking && from >> 24 != NET_THIS_COMPUTER >> 24) {
         return NET_WAITING;
     }
-    if (from != net_our_address(to)) {
+    if (from != net_v4_number(net_our_address(net_v4(to)))) {
         return NET_CLOSED; // we got another address since it started
     }
     enum NetResult result = is_for_loop(to) ? NET_OK : look_for_mac(to, mac);
     return result == NET_OK ? send_packet(mac, from, to, protocol, packet, length, checksum_place) : result;
+}
+
+enum NetResult net_try_send(struct NetAddress from, struct NetAddress to, uint8_t protocol, const uint8_t* packet, uint32_t length, uint32_t checksum_place) {
+    return net_is_v4(to) ? try_send(net_v4_number(from), net_v4_number(to), protocol, packet, length, checksum_place)
+        : ip6_try_send(from, to, protocol, packet, length, checksum_place);
 }
 
 static bool (*stop_function)();

@@ -1,6 +1,8 @@
-#include "users.h"
 #include "accounts.h"
+#include "ask.h"
+#include "pages.h"
 #include "window.h"
+#include "words.h"
 
 #define TITLE "Settings - users"
 #define FIRST_ROW 2
@@ -24,61 +26,8 @@ static void clear_change() {
     memset(&change, 0, sizeof(change));
 }
 
-// Write two texts after each other.
-static void join(char* to, size_t size, const char* first, const char* second) {
-    size_t length = 0;
-
-    for (; *first != '\0' && length + 1 < size; first++) {
-        to[length++] = *first;
-    }
-    for (; *second != '\0' && length + 1 < size; second++) {
-        to[length++] = *second;
-    }
-    to[length] = '\0';
-}
-
-// Ask for a text. What was wrong before can be NULL. False if they changed their mind.
 static bool ask(const char* title, const char* question, const char* wrong, char* answer, size_t size, bool is_secret) {
-    size_t length = 0;
-
-    memset(answer, 0, size);
-    while (true) {
-        int room = window_columns - 4;
-        int first = (int) length > room ? (int) length - room : 0; // show the end of a long one
-
-        window_clear(TITLE);
-        window_text(1, 2, title, WHITE, BLACK);
-        window_text(1, 4, question, LIGHT_GRAY, BLACK);
-        for (int i = 0; i <= room; i++) {
-            char letter[2] = " ";
-
-            if (first + i < (int) length) {
-                letter[0] = is_secret ? '*' : answer[first + i];
-            } else if (first + i == (int) length) {
-                letter[0] = '_';
-            }
-            window_text(1 + i, 5, letter, WHITE, BLUE);
-        }
-        if (wrong != NULL) {
-            window_text(1, 7, wrong, YELLOW, BLACK);
-        }
-        window_button(window_button(1, 9, "OK", '\n', true), 9, "Cancel", KEY_ESCAPE, false);
-        window_show();
-
-        int key = window_read_key();
-        if (key == '\n' && length > 0) {
-            return true;
-        }
-        if (key == KEY_ESCAPE) {
-            memset(answer, 0, size);
-            return false;
-        }
-        if (key == '\b' && length > 0) {
-            answer[--length] = '\0';
-        } else if (key >= ' ' && key < 127 && length + 1 < size) {
-            answer[length++] = key;
-        }
-    }
+    return settings_ask(TITLE, title, question, wrong, answer, size, is_secret);
 }
 
 // Returns KEY_YES, KEY_NO or KEY_ESCAPE.
@@ -148,7 +97,9 @@ static void apply(const char* title, enum AccountAction action, const char* done
     if (result == 0) {
         message = done;
     } else if (result == ACCOUNT_PROBLEM) {
-        join(problem, sizeof(problem), "Not changed: ", change.problem);
+        problem[0] = '\0';
+        add_text(problem, sizeof(problem), "Not changed: ");
+        add_text(problem, sizeof(problem), change.problem);
         message = problem;
     } else {
         message = "That didn't work.";
@@ -178,7 +129,9 @@ static void add() {
             return;
         }
     }
-    join(title, sizeof(title), "Add ", change.name);
+    title[0] = '\0';
+    add_text(title, sizeof(title), "Add ");
+    add_text(title, sizeof(title), change.name);
     if (!ask_new_password(title)) {
         return;
     }
@@ -192,7 +145,9 @@ static void add() {
 static void set_password(const struct AccountItem* account) {
     char title[40];
 
-    join(title, sizeof(title), "A new password for ", account->name);
+    title[0] = '\0';
+    add_text(title, sizeof(title), "A new password for ");
+    add_text(title, sizeof(title), account->name);
     if (ask_new_password(title)) {
         apply(title, ACCOUNT_PASSWORD, "The password is changed.");
     }
@@ -205,7 +160,9 @@ static void set_admin(const struct AccountItem* account) {
         message = "You can't change that for yourself.";
         return;
     }
-    join(title, sizeof(title), account->is_admin ? "No longer an admin: " : "Make an admin: ", account->name);
+    title[0] = '\0';
+    add_text(title, sizeof(title), account->is_admin ? "No longer an admin: " : "Make an admin: ");
+    add_text(title, sizeof(title), account->name);
     change.is_admin = !account->is_admin;
     apply(title, ACCOUNT_ADMIN, change.is_admin ? "They are an admin now." : "They are a normal user now.");
 }
@@ -217,7 +174,9 @@ static void delete(const struct AccountItem* account) {
         message = "You can't delete your own account.";
         return;
     }
-    join(title, sizeof(title), "Delete ", account->name);
+    title[0] = '\0';
+    add_text(title, sizeof(title), "Delete ");
+    add_text(title, sizeof(title), account->name);
     if (ask_yes_or_no(title, "Delete this account?", "The files stay in /home.") == KEY_YES) {
         apply(title, ACCOUNT_REMOVE, "Deleted. Their files are still there.");
     }

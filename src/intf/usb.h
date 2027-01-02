@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 // Finds what is plugged in, and starts the right driver: usb_input.c for keyboards and
-// mice, usb_disk.c for flash drives. Hubs are in usb.c itself.
+// mice, usb_disk.c for flash drives, usb_network.c for network cards. Hubs are in usb.c itself.
 
 enum UsbSpeed { // the numbers are those of xhci.c
     USB_FULL_SPEED = 1,
@@ -82,8 +82,11 @@ struct UsbInterface {
     uint8_t class_code;
     uint8_t subclass;
     uint8_t protocol;
+    uint8_t setting; // some have several, for example one for when they aren't used
     const uint8_t* details; // the descriptors that belong to it
     uint32_t size;
+    const uint8_t* all; // those of all parts
+    uint32_t all_size;
 };
 
 struct UsbEndpoint {
@@ -102,9 +105,13 @@ struct UsbEndpoint {
 #define USB_MOUSE (1 << 1)
 #define USB_DRIVE (1 << 2)
 #define USB_HUB (1 << 3)
+#define USB_NETWORK (1 << 4)
 
 // Find a way to send or receive. False if there is none.
 bool usb_find_endpoint(const struct UsbInterface* interface, uint8_t type, bool is_in, struct UsbEndpoint* endpoint);
+
+// Find another part of the same device that can send and receive data. False if there is none.
+bool usb_find_data_interface(const struct UsbInterface* interface, uint8_t number, struct UsbInterface* data);
 
 // Find everything that is there now, and look for changes from then on. Call after
 // drives_init().

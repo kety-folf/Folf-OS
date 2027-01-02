@@ -10,6 +10,7 @@
 #include "interrupts.h"
 #include "keyboard.h"
 #include "mouse.h"
+#include "network_card.h"
 #include "nvme.h"
 #include "pages.h"
 #include "usb_keys.h"
@@ -30,7 +31,7 @@ const char* __asan_default_options() { return "detect_leaks=0"; }
 
 // ---- Pretended devices ----
 
-enum FakeKind { FAKE_KEYBOARD, FAKE_MOUSE, FAKE_DRIVE, FAKE_HUB, FAKE_BOTH, FAKE_RANDOM };
+enum FakeKind { FAKE_KEYBOARD, FAKE_MOUSE, FAKE_DRIVE, FAKE_HUB, FAKE_BOTH, FAKE_RANDOM, FAKE_NETWORK };
 
 #define DISK_SECTORS 20000
 typedef uint32_t __attribute__((aligned(1))) Loose32;
@@ -56,6 +57,16 @@ struct Fake {
     uint8_t protocol;
     const uint8_t* messages; // what a mouse says about them, or NULL
     uint8_t messages_size;
+
+    // a network card
+    bool has_blocks; // NCM
+    bool is_strange; // says things that are wrong
+    bool is_on;
+    uint8_t* block; // what comes next, or NULL
+    uint32_t block_length;
+    uint8_t sent[2048]; // the last packet
+    uint32_t sent_length;
+    int num_sent;
 
     // only with USB_2
     uint8_t address;
@@ -169,6 +180,20 @@ static int give(uint8_t* buffer, const void* data, int length, int wanted) {
     return length;
 }
 
+// First a way that only its own driver knows, then the one for all
+static int describe_network(const struct Fake* fake, uint8_t number, uint8_t* to) {
+    static const uint8_t own[] = { 9, 2, 25, 0, 1, 1, 0, 0x80, 50,  9, 4, 0, 0, 1, 255, 255, 0, 0,  7, 5, 0x81, 2, 0, 2, 0 };
+    static const uint8_t common[] = { 9, 2, 0, 0, 2, 2, 0, 0x80, 50,  9, 4, 0, 0, 1, 2, 6, 0, 0,  5, 0x24, 0, 0x10, 1,  5, 0x24, 6, 0, 1,
+        13, 0x24, 0x0F, 4, 0, 0, 0, 0, 0xEA, 5, 0, 0, 0,  7, 5, 0x83, 3, 16, 0, 9,
+        9, 4, 1, 0, 0, 10, 0, 0, 0,  9, 4, 1, 1, 2, 10, 0, 0, 0,  7, 5, 0x81, 2, 0, 2, 0,  7, 5, 2, 2, 0, 2, 0 };
+    int length = number == 0 ? sizeof(own) : sizeof(common);
+    memcpy(to, number == 0 ? own : common, length);
+    if (number != 0) { to[2] = length; to[15] = fake->has_blocks ? 0x0D : 6; }
+    if (fake->speed >= USB_SUPER_SPEED) for (int i = 0; i < length; i += to[i]) if (to[i + 1] == 5 && to[i + 3] == 2) to[i + 5] = 4;
+    for (int i = rand() % 4; fake->is_strange && i > 0; i--) to[9 + rand() % (length - 9)] = rand() % 2 ? rand() % 16 : rand();
+    return length;
+}
+
 static int describe(const struct Fake* fake, uint8_t* to) {
     static const uint8_t input[] = { 9, 4, 0, 0, 1, 3, 1, 1, 0,  9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0,  7, 5, 0x81, 3, 8, 0, 10 };
     static const uint8_t drive[] = { 9, 4, 0, 0, 2, 8, 6, 0x50, 0,  7, 5, 0x81, 2, 0, 4, 0,  6, 0x30, 15, 0, 0, 0,  7, 5, 2, 2, 0, 4, 0,  6, 0x30, 15, 0, 0, 0 };
@@ -202,6 +227,26 @@ static int fake_control(struct Fake* fake, struct UsbRequest request, uint8_t* b
         if (request.type == 0xA3 && request.length == 4) text[0] = text[2] = 0; // nothing behind it
         return rand() % 9 == 0 ? USB_STALLED : give(buffer, text, rand() % 3 ? request.length : rand() % 64, request.length);
     }
+    if (fake->kind == FAKE_NETWORK) {
+        if (fake->is_strange && rand() % 20 == 0) return USB_STALLED;
+        switch (request.type << 8 | request.request) {
+            case 0x8006:
+                if (request.value >> 8 == 1) return give(buffer, (uint8_t[]) { 18, 1, 0, 2, 0, 0, 0, fake->speed >= 4 ? 9 : 64, 1, 2, 3, 4, 0, 1, 1, 2, 3, 2 }, 18, request.length);
+                if (request.value == 0x0304) { uint8_t digits[] = { 26, 3, '0', 0, '2', 0, '0', 0, '0', 0, 'C', 0, '0', 0, 'f', 0, 'F', 0, 'e', 0, 'E', 0, '0', 0, '1', 0 }; if (fake->is_strange) digits[2 + rand() % 24] = rand(); return give(buffer, digits, 26, request.length); }
+                if (request.value >> 8 == 2) return give(buffer, text, describe_network(fake, request.value & 255, text), request.length);
+                break;
+            case 0x0009: CHECK(request.value == 2 || fake->is_strange); return 0;
+            case 0x010B: CHECK(fake->is_strange || (request.value == 1 && request.index == 1)); return 0;
+            case 0x2143: CHECK(request.value == 0x0E && (request.index == 0 || fake->is_strange)); fake->is_on = true; return 0;
+            case 0xA180: {
+                uint8_t rules[28] = { 28, 0, 1, 0, 0, 0, 1, 0,  4, 0, 0, 0, 4, 0, 0, 0,  0, 0x20, 0, 0, 32, 0, 14, 0, 16, 0, 1, 0 }; // at most 64 KB
+                if (fake->is_strange) for (int i = rand() % 4; i > 0; i--) rules[rand() % 28] = rand() % 2 ? 0 : rand();
+                CHECK(fake->has_blocks || fake->is_strange);
+                return give(buffer, rules, 28, request.length);
+            }
+            case 0x2186: CHECK(request.length == 4 && *(Loose32*) buffer == 16384); return 4;
+        }
+    }
     switch (request.type << 8 | request.request) {
         case 0x8006:
             if (request.value >> 8 == 1) return give(buffer, (uint8_t[]) { 18, 1, 0, 2, 0, 0, 0, fake->speed >= 4 ? 9 : 64, 1, 2, 3, 4, 0, 1, 1, 2, 3, 1 }, 18, request.length);
@@ -232,6 +277,34 @@ static int fake_control(struct Fake* fake, struct UsbRequest request, uint8_t* b
     return 0;
 }
 
+// Strict about what comes, as a real card can be
+static int network_transfer(struct Fake* fake, uint8_t address, uint8_t* data, uint32_t length) {
+    uint32_t size = fake->speed >= USB_SUPER_SPEED ? 1024 : 512;
+    if (address & 0x80) {
+        CHECK(length == 16384 && fake->block != NULL);
+        int given = fake->block_length;
+        memcpy(data, fake->block, given);
+        fake->block = NULL;
+        return given;
+    }
+    CHECK(length % size != 0 || fake->is_strange); // or it doesn't know that this was all
+    fake->num_sent++;
+    if (fake->has_blocks && !fake->is_strange) {
+        uint32_t list = data[10] | data[11] << 8;
+        CHECK(memcmp(data, "NCMH", 4) == 0 && data[4] == 12 && (data[8] | data[9] << 8) == (int) length && list % 16 == 0 && list >= 12);
+        uint32_t place = data[list + 8] | data[list + 9] << 8;
+        CHECK(memcmp(data + list, "NCM0", 4) == 0 && data[list + 4] == 16 && data[list + 6] == 0 && *(Loose32*) (data + list + 12) == 0 && place >= list + 16);
+        CHECK(place % 32 == 14);
+        fake->sent_length = data[list + 10] | data[list + 11] << 8;
+        CHECK(place + fake->sent_length <= length);
+        data += place;
+    } else fake->sent_length = length;
+    if (fake->is_strange) return length;
+    CHECK(fake->sent_length <= sizeof(fake->sent));
+    memcpy(fake->sent, data, fake->sent_length);
+    return length;
+}
+
 // A flash drive
 static int fake_transfer(struct Fake* fake, uint8_t address, void* data, uint32_t length) {
     uint8_t* command;
@@ -239,6 +312,7 @@ static int fake_transfer(struct Fake* fake, uint8_t address, void* data, uint32_
     CHECK((uint64_t) data / 65536 == ((uint64_t) data + length - 1) / 65536);
     if (fake == NULL) return USB_FAILED;
     if (fake->kind == FAKE_RANDOM) { for (uint32_t i = 0; i < length; i++) ((uint8_t*) data)[i] = rand(); return rand() % 4 ? (int) length : USB_FAILED; }
+    if (fake->kind == FAKE_NETWORK) return problems > 0 && rand() % problems == 0 ? USB_STALLED : network_transfer(fake, address, data, length);
     if (problems > 0 && rand() % problems == 0) { fake->has_envelope = false; return rand() % 2 ? USB_FAILED : USB_STALLED; }
     if (!fake->has_envelope) {
         if (length != 31 || (address & 0x80)) return USB_STALLED;
@@ -285,15 +359,38 @@ static int fake_transfer(struct Fake* fake, uint8_t address, void* data, uint32_
 int controller_control(struct UsbDevice* device, struct UsbRequest request) { return fake_control(use(device), request, device->buffer); }
 int controller_transfer(struct UsbPipe* pipe, void* data, uint32_t length, uint32_t most_ms) { CHECK(most_ms > 0); return fake_transfer(use(pipe->device), pipe->address, data, length); }
 bool controller_clean(struct UsbPipe* pipe) { return find_fake(pipe->device) != NULL; }
-void controller_listen(struct UsbPipe* pipe, void* data, uint32_t length) { CHECK(length >= 3 && !pipe->is_waiting); pipe->is_waiting = true; (void) data; }
+static struct { const struct UsbPipe* pipe; void* data; uint32_t length; } wanted[2]; // from the network
+static int num_done = 0;
+static void finish_network(struct Fake* fake, struct UsbPipe* pipe, void* data, uint32_t length) {
+    int result = fake == NULL ? USB_FAILED : fake_transfer(fake, pipe->address, data, length);
+    pipe->problem = result < 0 ? result : 0; pipe->left = result < 0 ? 0 : length - result; pipe->is_waiting = false;
+    num_done++;
+}
+void controller_listen(struct UsbPipe* pipe, void* data, uint32_t length) {
+    struct Fake* fake = find_fake(pipe->device);
+    CHECK(length >= 1 && !pipe->is_waiting);
+    pipe->is_waiting = true;
+    if (fake == NULL || (fake->kind != FAKE_NETWORK && fake->kind != FAKE_RANDOM)) return;
+    if (!(pipe->address & 0x80)) { finish_network(fake, pipe, data, length); return; }
+    if (length <= 64) return; // a message
+    int i = wanted[0].pipe == NULL || wanted[0].pipe == pipe ? 0 : 1;
+    wanted[i].pipe = pipe; wanted[i].data = data; wanted[i].length = length;
+}
 bool controller_is_heard(const struct UsbPipe* pipe) {
     struct Fake* fake = find_fake(pipe->device);
+    for (int i = 0; i < 2; i++) {
+        if (wanted[i].pipe != pipe || !pipe->is_waiting) continue;
+        if (fake != NULL && fake->kind == FAKE_NETWORK && fake->block == NULL) return false;
+        wanted[i].pipe = NULL;
+        finish_network(fake, (struct UsbPipe*) pipe, wanted[i].data, wanted[i].length);
+    }
+    if (!pipe->is_waiting) return true;
     return fake != NULL && fake->message_length != 0 && (fake->kind != FAKE_BOTH || pipe->address == (fake->message_length == 8 ? 0x81 : 0x82));
 }
 int controller_heard(const struct UsbPipe* pipe, uint32_t length) {
     struct Fake* fake = find_fake(pipe->device);
+    if (fake == NULL || !pipe->is_waiting) return pipe->problem != 0 ? pipe->problem : pipe->left <= length ? (int) (length - pipe->left) : 0;
     int result = fake->message_length;
-    (void) length;
     ((struct UsbPipe*) pipe)->is_waiting = false;
     fake->message_length = 0;
     if (result < 0) return USB_STALLED;
@@ -309,6 +406,12 @@ uint64_t timer_ms() { return now++; }
 #endif
 
 // ---- The rest of the kernel ----
+
+static struct NetworkCard* network_cards[2];
+static int num_cards = 0;
+bool net_add_card(struct NetworkCard* card) { CHECK(num_cards < 2); network_cards[num_cards++] = card; return true; }
+void net_forget_card(struct NetworkCard* card) { CHECK(num_cards > 0); if (network_cards[0] == card) network_cards[0] = network_cards[1]; else CHECK(network_cards[1] == card); num_cards--; }
+void timer_rest() { timer_ms(); }
 
 bool interrupts_disable() { return false; }
 void interrupts_enable() {}
@@ -644,6 +747,115 @@ static void test_dead() {
 }
 #endif
 
+// ---- Network cards ----
+
+static uint32_t receive_soon(struct NetworkCard* card, uint8_t* data) {
+    for (int i = 0; i < 50; i++) { uint32_t length = card->receive(card, data); if (length > 0) return length; }
+    return 0;
+}
+
+static uint32_t add_block(uint8_t* block, uint8_t packets[][1514], const uint32_t* lengths, int count) {
+    // two lists, and the first one at the end
+    uint32_t place = 12 + 8 + 4 * 4 + 4, lists[2] = { 0, 12 };
+    memset(block, 0, 16384);
+    memcpy(block, "NCMH", 4); block[4] = 12;
+    for (int i = 0; i < count; i++) {
+        bool is_second = i >= count - 3;
+        if (i == 0) { lists[0] = 12 + 32; place = lists[0] + 12 + 4 * count; }
+        uint8_t* entry = block + lists[is_second ? 1 : 0] + 8 + 4 * (is_second ? i - (count - 3) : i);
+        place += rand() % 4;
+        entry[0] = place; entry[1] = place >> 8; entry[2] = lengths[i]; entry[3] = lengths[i] >> 8;
+        memcpy(block + place, packets[i], lengths[i]);
+        place += lengths[i];
+    }
+    // lists must go up, so the one that is first in memory comes first
+    for (int i = 0; i < 2; i++) { uint8_t* list = block + lists[i]; memcpy(list, "NCM0", 4); int size = 12 + 4 * (i ? 3 : count - 3); list[4] = size; list[5] = size >> 8; }
+    block[lists[1] + 6] = lists[0]; block[10] = lists[1];
+    block[8] = place; block[9] = place >> 8;
+    return place;
+}
+
+static void test_network() {
+    static uint8_t packets[12][1514], block[16384], data[RECEIVE_SIZE];
+    uint32_t lengths[12];
+    int before = pieces;
+    for (int kind = 0; kind < 4; kind++) {
+        struct Fake fake = { .kind = FAKE_NETWORK, .speed = kind < 2 ? USB_HIGH_SPEED : USB_SUPER_SPEED, .has_blocks = kind % 2 };
+        plug_in(1, &fake);
+        look_around();
+        CHECK(num_cards == 1 && fake.is_on);
+        struct NetworkCard* card = network_cards[0];
+        CHECK(memcmp(card->mac, "\x02\x00\xC0\xFF\xEE\x01", 6) == 0 && strcmp(card->name, "USB: Fox?") == 0);
+        int position = 0; CHECK(usb_next(&position)->kinds == USB_NETWORK);
+
+        // the cable
+        CHECK(!card->has_link(card));
+        send(&fake, (uint8_t[]) { 0xA1, 0, 1, 0, 0, 0, 0, 0 }, 8); CHECK(card->has_link(card));
+        send(&fake, (uint8_t[]) { 0xA1, 0, 0, 0, 0, 0, 0, 0 }, 8); now += 5000; CHECK(!card->has_link(card));
+        send(&fake, (uint8_t[]) { 0xA1, 0x2A, 0, 0, 0, 0, 8, 0 }, 8); CHECK(!card->has_link(card)); // the speed
+        send(&fake, (uint8_t[]) { 0xA1, 0, 1, 0, 0, 0, 0, 0 }, 8); CHECK(card->has_link(card));
+
+        for (int i = 0; i < 400; i++) {
+            uint32_t length = i < 4 ? (uint32_t[]) { 512, 1024, 1514, 60 }[i] : 60u + rand() % 1455;
+            for (uint32_t j = 0; j < length; j++) packets[0][j] = rand();
+            problems = i % 50 == 49 ? 4 : 0;
+            int count = fake.num_sent;
+            bool is_sent = card->send(card, packets[0], length);
+            for (int j = 0; j < 20 && fake.num_sent == count; j++) timer_ms();
+            if (problems == 0) CHECK(is_sent && fake.num_sent == count + 1 && fake.sent_length >= length && fake.sent_length <= length + 1 && memcmp(fake.sent, packets[0], length) == 0);
+            problems = 0;
+        }
+        CHECK(!card->send(card, packets[0], 1515) && !card->send(card, packets[0], 0));
+        for (int i = 0; i < 300; i++) {
+            int count = fake.has_blocks ? 4 + rand() % 6 : 1;
+            for (int j = 0; j < count; j++) { lengths[j] = 60 + rand() % 1455; for (uint32_t k = 0; k < lengths[j]; k++) packets[j][k] = rand(); }
+            if (fake.has_blocks) fake.block_length = add_block(block, packets, lengths, count);
+            else { memcpy(block, packets[0], lengths[0]); fake.block_length = lengths[0]; }
+            fake.block = block;
+            for (int j = 0; j < count; j++) { int k = !fake.has_blocks ? 0 : j < 3 ? count - 3 + j : j - 3; CHECK(receive_soon(card, data) == lengths[k] && memcmp(data, packets[k], lengths[k]) == 0); }
+            CHECK(card->receive(card, data) == 0);
+        }
+        // damaged blocks
+        for (int i = 0; i < 3000 && fake.has_blocks; i++) {
+            for (int j = 0; j < 9; j++) lengths[j] = 60 + rand() % 400;
+            fake.block_length = add_block(block, packets, lengths, 4 + rand() % 6);
+            for (int j = rand() % 5; j >= 0; j--) block[rand() % 100] = rand() % 2 ? rand() % 64 : rand();
+            if (rand() % 3 == 0) fake.block_length = rand() % 200;
+            fake.block = block;
+            for (int j = 0; j < 100 && (fake.block != NULL || j < 50); j++) CHECK(card->receive(card, data) <= RECEIVE_SIZE);
+        }
+        problems = 0;
+
+        // pulled out, also in the middle of something
+        if (kind % 2) { pulled_later = &fake; pull_after = 1; } else pull_out(&fake);
+        for (int i = 0; i < 30; i++) { card->send(card, packets[0], 100); card->receive(card, data); card->has_link(card); }
+        if (pulled_later != NULL) { pulled_later = NULL; pull_out(&fake); }
+        look_around();
+        CHECK(num_cards == 0 && num_open == 0 && !card->has_link(card) && !card->send(card, packets[0], 100) && card->receive(card, data) == 0);
+    }
+
+    // two at once is the most
+    struct Fake many[3];
+    for (int i = 0; i < 3; i++) { many[i] = (struct Fake) { .kind = FAKE_NETWORK, .speed = USB_HIGH_SPEED }; plug_in(i + 1, &many[i]); }
+    look_around(); CHECK(num_cards == 2 && num_open == 3);
+    for (int i = 0; i < 3; i++) pull_out(&many[i]);
+    look_around(); CHECK(num_cards == 0);
+
+    // and those that say strange things
+    int num_used = 0;
+    for (int i = 0; i < 3000; i++) {
+        struct Fake fake = { .kind = FAKE_NETWORK, .speed = USB_HIGH_SPEED + rand() % 2, .has_blocks = rand() % 2, .is_strange = true };
+        plug_in(1, &fake);
+        for (int j = 0; j < 3; j++) look(1);
+        num_used += num_cards;
+        for (int j = 0; j < 5 && num_cards > 0; j++) { network_cards[0]->send(network_cards[0], packets[0], 60 + rand() % 1000); network_cards[0]->receive(network_cards[0], data); }
+        pull_out(&fake);
+        look(1);
+        CHECK(num_cards == 0 && num_open == 0);
+    }
+    CHECK(num_used > 300 && pieces == before);
+}
+
 int main() {
     srand(1);
     test_messages();
@@ -666,6 +878,7 @@ int main() {
         CHECK(num_open == 0 && drives_count() == 2 && keyboards == 0 && mice == 0);
     }
     CHECK(pieces == before);
+    test_network();
 #ifdef USB_2
     test_dead();
 #endif

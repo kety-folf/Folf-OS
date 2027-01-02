@@ -164,7 +164,7 @@ static void send_body() {
     server.is_closed = true;
 }
 
-enum NetResult tcp_connect(uint32_t address, uint16_t port) { return address == 1 && port == 443 ? NET_OK : NET_REFUSED; }
+enum NetResult tcp_connect(struct NetAddress address, uint16_t port, uint32_t limit) { (void) limit; return address.bytes[15] == 1 && port == 443 ? NET_OK : NET_REFUSED; }
 void tcp_close() {}
 
 enum NetResult tcp_send(const uint8_t* data, uint32_t length) {
@@ -237,7 +237,7 @@ static void reset() {
 }
 
 static enum NetResult connect() {
-    return tls_connect(1, 443, "example.com");
+    return tls_connect((struct NetAddress) { .bytes = { [15] = 1 } }, 443, 0, "example.com");
 }
 
 static enum NetResult read_all() {
@@ -288,13 +288,13 @@ int main() {
     const char* names[][2] = { { "1.2.3.4", "" }, { "a.b.", "a.b" }, { long_name, long_name } };
     for (int i = 0; i < 3; i++) {
         enum NetResult result;
-        do { reset(); result = tls_connect(1, 443, names[i][0]); } while (result == NET_TIMEOUT);
+        do { reset(); result = tls_connect((struct NetAddress) { .bytes = { [15] = 1 } }, 443, 0, names[i][0]); } while (result == NET_TIMEOUT);
         CHECK(result == NET_OK && strcmp(server.name, names[i][1]) == 0);
         static uint8_t big[3000];
         for (int j = 0; j < 3000; j++) big[j] = 'a' + j % 7;
         CHECK(tls_send(big, 3000) == NET_OK && server.got_size == 3000 && memcmp(server.got, big, 3000) == 0);
     }
-    CHECK(tls_connect(2, 443, "a") == NET_REFUSED);
+    CHECK(tls_connect((struct NetAddress) { .bytes = { [15] = 2 } }, 443, 0, "a") == NET_REFUSED);
 
     // a server that does something wrong
     RETRY(server.wrong_proof = true, NET_NOT_SECURE);

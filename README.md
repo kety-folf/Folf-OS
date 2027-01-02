@@ -12,7 +12,7 @@ this needs Linux (WSL works) or the Docker image in `buildenv`. On Debian or Ubu
 sudo apt install gcc make nasm grub-pc-bin grub-common xorriso mtools
 ```
 
-boot `dist/x86_64/kernel.iso` in a virtual machine (use an IDE, SATA, NVMe or USB disk and an Intel e1000 network card), then choose to run
+boot `dist/x86_64/kernel.iso` in a virtual machine (use an IDE, SATA, NVMe or USB disk and an Intel, Realtek or USB network card), then choose to run
 portable or install. **Installing erases the whole disk.** It starts with a BIOS and with UEFI (switch Secure Boot off),
 see [docs/uefi.md](docs/uefi.md).
 

@@ -17,14 +17,15 @@
 struct Connection; // see connections.c
 
 // Start one. our_port is 0 for any. NULL if there is no memory or the port is used.
-struct Connection* connection_start(uint32_t address, uint16_t port, uint16_t our_port);
+struct Connection* connection_start(struct NetAddress address, uint16_t port, uint16_t our_port);
 
-// Let others connect to a port. If address is NET_THIS_COMPUTER, only programs here
-// can. A port of 0 is any.
-struct Connection* connection_listen(uint32_t address, uint16_t port, int room);
+// Let others connect to a port. If address is 127.0.0.1 or ::1, only programs here can.
+// If it is none, all can that use one of the families (NET_IP4, NET_IP6 or both). A port of
+// 0 is any.
+struct Connection* connection_listen(struct NetAddress address, uint8_t families, uint16_t port, int room);
 
 // Is someone listening on this port already? And get one that isn't used.
-bool connection_is_port_used(uint16_t port);
+bool connection_is_port_used(uint16_t port, uint8_t families);
 uint16_t connection_choose_port();
 
 // Get the next visitor, or NULL if there is none yet.
@@ -48,8 +49,8 @@ struct ConnectionInfo {
     bool is_delivered; // everything we sent has arrived, also the end
     bool has_visitor;
     uint32_t news; // changes each time something arrives, or there is more room
-    uint32_t our_address;
-    uint32_t their_address;
+    struct NetAddress our_address;
+    struct NetAddress their_address;
     uint16_t our_port;
     uint16_t their_port;
 };
@@ -71,5 +72,8 @@ void connection_cut(struct Connection* connection);
 // ---- Only for net.c ----
 
 void connections_init(); // forget all
-void connections_packet(uint32_t from, uint32_t to, const uint8_t* packet, uint32_t length);
+void connections_packet(struct NetAddress from, struct NetAddress to, const uint8_t* packet, uint32_t length);
+
+// The start of a packet that we sent came back, because it can't get there.
+void connections_unreachable(struct NetAddress from, struct NetAddress to, const uint8_t packet[8]);
 void connections_work(); // send what has to be sent now

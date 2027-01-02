@@ -545,9 +545,9 @@ static bool is_goodbye() {
 
 // ---- Things to use ----
 
-enum NetResult tls_connect(uint32_t address, uint16_t port, const char* host) {
+enum NetResult tls_connect(struct NetAddress address, uint16_t port, uint32_t limit, const char* host) {
     memset(&tls, 0, sizeof(tls));
-    enum NetResult result = tcp_connect(address, port);
+    enum NetResult result = tcp_connect(address, port, limit);
     if (result != NET_OK) {
         return fail(result);
     }

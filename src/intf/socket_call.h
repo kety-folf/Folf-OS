@@ -17,4 +17,5 @@ int64_t socket_call_accept(uint64_t number);
 int64_t socket_call_wait(uint64_t list_address, uint64_t count, int64_t time);
 
 int64_t socket_call_end_writing(uint64_t number);
-int64_t socket_call_who(uint64_t number, uint64_t address);
+int64_t socket_call_who(uint64_t number, uint64_t address); // all zeros for IPv6
+int64_t socket_call_who_exactly(uint64_t number, uint64_t address);

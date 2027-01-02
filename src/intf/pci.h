@@ -25,7 +25,7 @@ void pci_write(const struct PciDevice* device, uint8_t offset, uint32_t value);
 // up to 6 of them, and most only use number 0. Call paging_add_device before using it.
 uint64_t pci_memory_address(const struct PciDevice* device, int number);
 
-// Let the device use memory by itself.
+// Switch the device on, and let it use memory by itself.
 void pci_enable(const struct PciDevice* device);
 
 const char* pci_class_name(const struct PciDevice* device);

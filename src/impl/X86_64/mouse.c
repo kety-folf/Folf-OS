@@ -60,6 +60,11 @@ static int turned = 0;
 static bool is_changed = false;
 static bool was_clicked = false;
 static bool was_right_clicked = false;
+static int speed = MOUSE_NORMAL_SPEED;
+static bool is_wheel_reversed = false;
+static bool is_left_handed = false;
+static int rest_x = 0; // what was too little to move the pointer
+static int rest_y = 0;
 static uint8_t buttons_down[2]; // of each kind, only used by the interrupt handler
 static bool is_down = false;
 
@@ -158,7 +163,15 @@ static void end_answers() {
     }
 }
 
+void mouse_set_options(int new_speed, bool should_reverse_wheel, bool should_swap) {
+    speed = new_speed;
+    is_wheel_reversed = should_reverse_wheel;
+    is_left_handed = should_swap;
+}
+
 bool mouse_start() {
+    mouse_set_options(MOUSE_NORMAL_SPEED, false, false);
+
     // the answers must not go to the interrupt handler
     bool were_enabled = interrupts_disable();
     is_answering = true;
@@ -211,6 +224,9 @@ void mouse_move(int kind, int x, int y, uint8_t buttons) {
     __atomic_fetch_add(&moved_x, x, __ATOMIC_SEQ_CST);
     __atomic_fetch_add(&moved_y, y, __ATOMIC_SEQ_CST);
 
+    if (is_left_handed) {
+        buttons = (buttons & MOUSE_BUTTON_LEFT ? MOUSE_BUTTON_RIGHT : 0) | (buttons & MOUSE_BUTTON_RIGHT ? MOUSE_BUTTON_LEFT : 0);
+    }
     buttons_down[kind] = buttons;
     buttons = buttons_down[0] | buttons_down[1];
     if (buttons & ~before & MOUSE_BUTTON_LEFT) {
@@ -261,16 +277,25 @@ void mouse_handle_byte(uint8_t byte) {
     }
 }
 
+// Slow movements must not get lost when the pointer is slower than the mouse.
+static int use_speed(int moved, int* rest) {
+    static const int factors[] = { 1, 2, 4, 6, 9 }; // of 4
+    int total = moved * factors[speed - 1] + *rest;
+
+    *rest = total % 4;
+    return total / 4;
+}
+
 bool mouse_take_change(struct MouseChange* change) {
     if (!__atomic_exchange_n(&is_changed, false, __ATOMIC_SEQ_CST)) {
         return false;
     }
 
-    change->x = __atomic_exchange_n(&moved_x, 0, __ATOMIC_SEQ_CST);
-    change->y = __atomic_exchange_n(&moved_y, 0, __ATOMIC_SEQ_CST);
+    change->x = use_speed(__atomic_exchange_n(&moved_x, 0, __ATOMIC_SEQ_CST), &rest_x);
+    change->y = use_speed(__atomic_exchange_n(&moved_y, 0, __ATOMIC_SEQ_CST), &rest_y);
     change->was_clicked = __atomic_exchange_n(&was_clicked, false, __ATOMIC_SEQ_CST);
     change->was_right_clicked = __atomic_exchange_n(&was_right_clicked, false, __ATOMIC_SEQ_CST);
-    change->wheel = __atomic_exchange_n(&turned, 0, __ATOMIC_SEQ_CST);
+    change->wheel = __atomic_exchange_n(&turned, 0, __ATOMIC_SEQ_CST) * (is_wheel_reversed ? -1 : 1);
     change->is_down = __atomic_load_n(&is_down, __ATOMIC_SEQ_CST);
     return true;
 }
