@@ -134,7 +134,7 @@ static int64_t find_file(uint64_t path, struct Location* location) {
 
     if (result == 0) {
         linux_find_other_program(location);
-        result = linux_problem(permissions_check(location, ACCESS_READ));
+        result = linux_problem(permissions_check(location, ACCESS_RUN));
     }
     if (result == 0) {
         result = linux_problem(fat_find(&location->drive->volume, location->path, &entry));

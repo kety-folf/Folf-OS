@@ -11,6 +11,7 @@
 #include "gui.h"
 #include "input.h"
 #include "keyboard.h"
+#include "labels.h"
 #include "net_user.h"
 #include "network_commands.h"
 #include "open_files.h"
@@ -59,7 +60,8 @@ static bool check(const char* name, enum FatResult result) {
 }
 
 static bool find_location(const char* text, struct Location* location, enum Access access) {
-    const char* problem = location_find(text, location);
+    bool is_about_name = access == ACCESS_NAME || access == ACCESS_OWN; // of a link itself
+    const char* problem = is_about_name ? location_find_name(text, location) : location_find(text, location);
 
     if (problem != NULL) {
         print_error(text, problem);
@@ -106,14 +108,39 @@ static size_t count_digits(uint64_t number) {
 
 static void command_help(char* unused1, char* unused2);
 
-static void command_ls(char* path, char* unused) {
-    (void) unused;
+static void print_in(const char* text, size_t width) {
+    print_str(text);
+    print_padding(strlen(text), width);
+}
+
+// Who can do what with it, and whose it is
+static void print_labels(const struct FatEntry* entry) {
+    char mode[MODE_TEXT_SIZE], user[USER_TEXT_SIZE], group[USER_TEXT_SIZE];
+
+    if (!entry->has_access) {
+        print_in(entry->is_read_only ? "read-only" : "", 29);
+        return;
+    }
+    labels_mode_text(entry, mode);
+    labels_user_text(entry->user, user);
+    labels_user_text(entry->group, group);
+    print_in(mode, 11);
+    print_in(user, 9);
+    print_in(group, 9);
+}
+
+static void command_ls(char* path, char* second) {
+    bool is_long = (path != NULL && strcmp(path, "-l") == 0) || (second != NULL && strcmp(second, "-l") == 0);
+    char target[FAT_NAME_SIZE];
     struct Location location;
     struct FatEntry entry;
     uint32_t index = 0;
     char date[CLOCK_TEXT_SIZE];
     enum FatResult result;
 
+    if (path != NULL && strcmp(path, "-l") == 0) {
+        path = second;
+    }
     if (path == NULL) {
         path = ".";
     }
@@ -128,8 +155,11 @@ static void command_ls(char* path, char* unused) {
     FatPlace folder = entry.cluster;
     int count = 0;
     while ((result = fat_next_entry(&location.drive->volume, folder, &index, &entry)) == FAT_OK) {
-        if (entry.is_folder) {
-            print_str("  <folder>");
+        if (is_long) {
+            print_labels(&entry);
+        }
+        if (entry.is_folder || entry.is_link) {
+            print_str(entry.is_folder ? "  <folder>" : "    <link>");
         } else {
             print_padding(count_digits(entry.size), 10);
             print_number(entry.size);
@@ -139,6 +169,10 @@ static void command_ls(char* path, char* unused) {
         print_str(date);
         print_str("  ");
         print_str(entry.name);
+        if (entry.is_link && fat_read_link(&location.drive->volume, &entry, target) == FAT_OK) {
+            print_str(" -> ");
+            print_str(target);
+        }
         print_newline();
         count++;
     }
@@ -251,7 +285,7 @@ static void command_rm(char* path, char* unused) {
     struct Location location;
     struct FatEntry entry;
 
-    if (find_entry(path, &location, &entry, ACCESS_WRITE)) {
+    if (find_entry(path, &location, &entry, ACCESS_NAME)) {
         // The current folder must always exist. (The folders above it can't be
         // deleted anyway, because they aren't empty.)
         struct FatEntry here;
@@ -272,7 +306,7 @@ static void command_mkdir(char* path, char* unused) {
     (void) unused;
     struct Location location;
 
-    if (find_location(path, &location, ACCESS_WRITE)) {
+    if (find_location(path, &location, ACCESS_NAME)) {
         check(path, fat_make_folder(&location.drive->volume, location.path));
     }
 }
@@ -282,12 +316,86 @@ static void command_cd(char* path, char* unused) {
     struct Location location;
     struct FatEntry entry;
 
-    if (find_entry(path, &location, &entry, ACCESS_READ)) {
+    if (find_entry(path, &location, &entry, ACCESS_RUN)) {
         if (entry.is_folder) {
             *location_current() = location;
         } else {
             print_error(path, fat_error(FAT_NOT_A_FOLDER));
         }
+    }
+}
+
+// "ln file name" gives a file a second name, and "ln -s path name" makes a link to a path.
+static void command_ln(char* first, char* second) {
+    struct Location file, location;
+    char* name;
+    bool is_link = strcmp(first, "-s") == 0;
+
+    if (is_link) {
+        first = second;
+        command_line_next_word(&second, &first);
+    }
+    if (!command_line_next_word(&second, &name)) {
+        print_str("Usage: ln [-s] <file> <new name>\n");
+        return;
+    }
+    if (!is_link && !find_location(first, &file, ACCESS_SEE)) {
+        return;
+    }
+    if (find_location(name, &location, ACCESS_NAME)) {
+        check(name, is_link ? labels_make_link(&location, first) : labels_add_name(&file, &location));
+    }
+}
+
+static void command_chmod(char* mode, char* path) {
+    struct Location location;
+    uint32_t number = 0;
+
+    for (const char* digit = mode; *digit != '\0'; digit++) {
+        if (*digit < '0' || *digit > '7' || number > 0777) {
+            print_error(mode, "use three digits, like 644 or 755");
+            return;
+        }
+        number = number * 8 + *digit - '0';
+    }
+    const char* problem = location_find(path, &location); // what a link leads to
+    if (problem != NULL) {
+        print_error(path, problem);
+    } else {
+        check(path, labels_set_mode(&location, number));
+    }
+}
+
+static bool find_user(const char* name, uint32_t* number) {
+    const struct Account* account = permissions_is_portable() ? NULL : accounts_find(name);
+
+    if (account != NULL || strcmp(name, "root") == 0) {
+        *number = account != NULL ? account->number : USER_ROOT;
+        return true;
+    }
+    *number = 0;
+    for (const char* digit = name; *digit != '\0'; digit++) {
+        if (*digit < '0' || *digit > '9' || *number >= UINT32_MAX / 10) {
+            return false;
+        }
+        *number = *number * 10 + *digit - '0';
+    }
+    return *name != '\0';
+}
+
+static void command_chown(char* name, char* path) {
+    struct Location location;
+    uint32_t number;
+
+    if (!find_user(name, &number)) {
+        print_error(name, "there is no such account");
+        return;
+    }
+    const char* problem = location_find(path, &location);
+    if (problem != NULL) {
+        print_error(path, problem);
+    } else {
+        check(path, labels_set_owner(&location, number, number));
     }
 }
 
@@ -390,7 +498,11 @@ static void command_mv(char* from, char* to) {
     struct Location source;
     struct FatEntry entry;
 
-    if (!find_entry(from, &source, &entry, ACCESS_WRITE)) {
+    if (!find_entry(from, &source, &entry, ACCESS_NAME)) {
+        return;
+    }
+    if (entry.is_link) {
+        print_error(from, "is a link; make a new one with ln -s, and delete this one");
         return;
     }
     if (entry.is_read_only) {
@@ -403,7 +515,7 @@ static void command_mv(char* from, char* to) {
 
     // something else may have changed it meanwhile
     struct FatEntry now;
-    if (!copy(from, to, &source, &entry) || !find_entry(from, &source, &now, ACCESS_WRITE) || !check_unused(from, &source, &now)) {
+    if (!copy(from, to, &source, &entry) || !find_entry(from, &source, &now, ACCESS_NAME) || !check_unused(from, &source, &now)) {
         return;
     }
     if (now.size != entry.size || now.changed != entry.changed || now.cluster != entry.cluster) {
@@ -620,7 +732,7 @@ struct Command {
 
 static const struct Command commands[] = {
     { "help", "", "show this list", 0, command_help, false },
-    { "ls", "[folder]", "list files", 0, command_ls, false },
+    { "ls", "[-l] [folder]", "list files. -l also shows who can use them", 0, command_ls, false },
     { "cat", "<file>", "show a file", 1, command_cat, false },
     { "write", "<file> <text>", "make a text file", 2, command_write, false },
     { "rm", "<name>", "delete a file or empty folder", 1, command_rm, false },
@@ -628,6 +740,9 @@ static const struct Command commands[] = {
     { "cd", "<folder>", "go to a folder or drive, like hd0:", 1, command_cd, false },
     { "cp", "<file> <to>", "copy a file to a folder or drive", 2, command_cp, false },
     { "mv", "<file> <to>", "move a file to a folder or drive", 2, command_mv, false },
+    { "ln", "<file> <name>", "give a file one more name. ln -s makes a link", 2, command_ln, false },
+    { "chmod", "<mode> <name>", "set who can use a file, like 644", 2, command_chmod, false },
+    { "chown", "<user> <name>", "give a file to someone (admin only)", 2, command_chown, false },
     { "desktop", "", "start the desktop", 0, command_desktop, false },
     { "tasks", "", "list running programs", 0, command_tasks, false },
     { "stop", "<number>", "stop a program", 1, command_stop, false },
@@ -688,7 +803,7 @@ static void run_command(const struct Command* command, char* line) {
 
     if (command_line_next_word(&line, &words[0])) {
         num_words++;
-        if (command->run == command_write || command->run == command_service) {
+        if (command->run == command_write || command->run == command_service || command->run == command_ln) {
             // the text is the whole rest of the line
             while (*line == ' ') {
                 line++;

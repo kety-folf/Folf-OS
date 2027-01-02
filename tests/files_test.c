@@ -25,7 +25,12 @@ char* strstr(const char* text, const char* find);
 // From the kernel. Its headers use the same names as those of programs.
 extern bool fat_format(struct BlockDevice* device, uint64_t start, uint32_t num_sectors);
 extern void test_start_drives(struct BlockDevice* first, struct BlockDevice* second);
+extern void test_plug_in_linux(const char* path);
+extern void test_pull_out_linux(struct BlockDevice* before);
 extern void test_log_in(const char* name, bool is_admin);
+extern int64_t labels_call_details(uint64_t path, uint64_t details);
+extern int64_t labels_call_link(uint64_t target, uint64_t path, uint64_t is_name);
+extern int64_t labels_call_change(uint64_t path, uint64_t what, uint64_t value);
 extern int64_t folder_call_next(uint64_t path, uint64_t item);
 extern int64_t folder_call_full_path(uint64_t path, uint64_t address, uint64_t size);
 extern int64_t folder_call_read(uint64_t path, uint64_t next, uint64_t items);
@@ -33,6 +38,7 @@ extern int64_t folder_call_drive(uint64_t number, uint64_t address);
 extern int64_t folder_call_free(uint64_t number);
 extern int64_t folder_call_make(uint64_t path);
 extern int64_t folder_call_remove(uint64_t path);
+extern int64_t folder_call_size(uint64_t path);
 extern int64_t folder_call_rename(uint64_t from, uint64_t to);
 extern int64_t clipboard_call_put(uint64_t kind, uint64_t address, uint64_t size);
 extern int64_t clipboard_call_get(uint64_t kind, uint64_t address, uint64_t room);
@@ -131,6 +137,10 @@ int64_t system_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
         case 64: return clipboard_call_put(a, b, c);
         case 65: return clipboard_call_get(a, b, c);
         case 59: return folder_call_free(a);
+        case 62: return folder_call_size(a);
+        case 75: return labels_call_details(a, b);
+        case 76: return labels_call_link(a, b, c);
+        case 77: return labels_call_change(a, b, c);
     }
     CHECK(!"a system call");
     return 0;
@@ -825,6 +835,58 @@ static void test_sizes() {
     CHECK(exists("hd0:/programs/dice") && exists("hd0:/home/other"));
 }
 
+static bool is_there(const char* path) { struct PathDetails details; return path_details(path, &details) == 0; }
+
+static void save_text(const char* path, const char* text) {
+    int file = file_create(path);
+    CHECK(file >= 0 && file_write(file, text, strlen(text)) == (int64_t) strlen(text) && file_close(file) == 0);
+}
+
+// What a link leads to must stay when the link, or the folder that it is in, is removed.
+static void test_links(const char* drive) {
+    struct PathDetails details;
+    struct Contents contents = { .files = 0 };
+
+    test_plug_in_linux(drive);
+    test_log_in("kety", true);
+    CHECK(folder_make("hd1:/keep") == 0 && folder_make("hd1:/keep/more") == 0 && folder_make("hd1:/work") == 0 && folder_make("hd1:/to") == 0);
+    save_text("hd1:/keep/a.txt", "keep me");
+    save_text("hd1:/work/b.txt", "b");
+    CHECK(link_make("../keep", "hd1:/work/folder") == 0 && link_make("../keep/a.txt", "hd1:/work/file") == 0);
+    CHECK(link_make("..", "hd1:/work/round") == 0 && link_make("missing", "hd1:/work/broken") == 0 && link_make("x", "hd1:/work/file") == PROBLEM_EXISTS);
+
+    // shown as what they lead to
+    CHECK(things_read("hd1:/work") == 0 && num_things == 5);
+    for (int i = 0; i < num_things; i++) {
+        bool is_folder = strcmp(things[i].name, "folder") == 0 || strcmp(things[i].name, "round") == 0;
+
+        CHECK((things[i].kind == KIND_FOLDER) == is_folder && !is_real_folder(&things[i]));
+        CHECK(things[i].is_link == (strcmp(things[i].name, "b.txt") != 0));
+        CHECK(strcmp(things[i].name, "file") != 0 || things[i].size == 7);
+    }
+    CHECK(work_look("hd1:/work", &contents) == 0 && contents.files == 5 && contents.folders == 1);
+
+    // copies are links too, and on a drive without links they are what the links lead to
+    CHECK(work_copy("hd1:/work", true, "hd1:/to") == 0);
+    CHECK(path_details("hd1:/to/work/round", &details) == 0 && details.is_link && strcmp(details.target, "..") == 0);
+    CHECK(work_copy("hd1:/work/file", false, "hd0:/home/kety") == 0 && path_details("hd0:/home/kety/file", &details) == 0 && !details.is_link && !details.has_access);
+    CHECK(file_size("hd0:/home/kety/file") == 7 && work_remove("hd0:/home/kety/file", false) == 0);
+
+    CHECK(work_move("hd1:/work/folder", false, "hd1:/to") == 0 && !is_there("hd1:/work/folder") && is_there("hd1:/to/folder") && is_there("hd1:/keep/more"));
+    CHECK(work_remove("hd1:/to/folder", false) == 0 && is_there("hd1:/keep/a.txt"));
+    CHECK(work_remove("hd1:/to", true) == 0 && !is_there("hd1:/to") && work_remove("hd1:/work", true) == 0 && !is_there("hd1:/work"));
+    CHECK(is_there("hd1:/keep/a.txt") && is_there("hd1:/keep/more"));
+
+    // one more name, and who it belongs to
+    CHECK(path_add_name("hd1:/keep/a.txt", "hd1:/keep/c.txt") == 0 && path_details("hd1:/keep/c.txt", &details) == 0 && details.names == 2);
+    CHECK(path_set_mode("hd1:/keep/c.txt", 0640) == 0 && path_set_user("hd1:/keep/c.txt", 1005) == 0 && path_set_group("hd1:/keep/c.txt", 0) == 0);
+    CHECK(path_details("hd1:/keep/a.txt", &details) == 0 && details.mode == 0640 && strcmp(details.user_name, "1005") == 0 && strcmp(details.group_name, "root") == 0);
+    test_log_in("kety", false);
+    CHECK(file_open("hd1:/keep/a.txt") == -11 && path_set_mode("hd1:/keep/a.txt", 0644) == -11 && work_remove("hd1:/keep/a.txt", false) == -11);
+    CHECK(link_make("a", "hd0:/home/kety/link") == PROBLEM_NO_LINKS);
+    test_pull_out_linux(&devices[1]);
+}
+
 int main(int argc, char** argv) {
     picture_folder = argc > 1 ? argv[1] : NULL;
     for (int i = 0; i < 2; i++) {
@@ -848,6 +910,9 @@ int main(int argc, char** argv) {
     test_pulled_out();
     test_on_desktop();
     test_sizes();
+    num_test_drives = 2; // the explorer waits for a key meanwhile
+    test_links("tests/drives/ext4-new.drive");
+    test_links("tests/drives/btrfs.drive");
     printf("All file explorer tests passed\n");
     fflush(stdout);
     _Exit(0);

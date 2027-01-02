@@ -83,11 +83,129 @@ static enum FatResult get_names(const struct Location* location, char names[2][F
     return FAT_OK;
 }
 
+// ---- What a drive says about its files ----
+
+#define MAY_READ 4
+#define MAY_WRITE 2
+#define MAY_ENTER 1 // or run
+#define MODE_ONLY_OWN 01000 // in such a folder, people can only remove what belongs to them
+
+static bool allows(const struct FatEntry* entry, int wanted) {
+    uint32_t number = permissions_user_number();
+    int given = entry->user == number ? entry->mode >> 6 : entry->group == number ? entry->mode >> 3 : entry->mode;
+
+    return !entry->has_access || (given & wanted) == wanted;
+}
+
+static bool allows_access(const struct FatEntry* folder, const struct FatEntry* entry, bool is_there, enum Access access) {
+    uint32_t number = permissions_user_number();
+
+    if (access == ACCESS_NAME || (access == ACCESS_WRITE && !is_there)) {
+        bool is_shared = is_there && folder->has_access && (folder->mode & MODE_ONLY_OWN);
+
+        return allows(folder, MAY_WRITE) && (!is_shared || entry->user == number || folder->user == number);
+    }
+    if (!is_there) {
+        return true; // whoever wants to use it finds out
+    }
+    switch (access) {
+        case ACCESS_READ: return allows(entry, MAY_READ);
+        case ACCESS_RUN: return allows(entry, MAY_ENTER) || (!entry->is_folder && allows(entry, MAY_READ)); // only Linux knows what a program is
+        case ACCESS_ENTER: return allows(entry, MAY_ENTER);
+        case ACCESS_WRITE: return allows(entry, MAY_WRITE);
+        case ACCESS_OWN: return !entry->has_access || entry->user == number;
+        default: return true;
+    }
+}
+
+static enum FatResult check_labels(const struct Location* location, enum Access access) {
+    struct FatVolume* volume = &location->drive->volume;
+    const char* path = location->path;
+    struct FatEntry folder, entry;
+    char name[FAT_NAME_SIZE];
+    bool is_there = true;
+
+    fat_start(volume, &entry);
+    folder = entry;
+    while (*path == '/' && path[1] != '\0') {
+        size_t length = 0;
+
+        path++;
+        while (path[length] != '\0' && path[length] != '/') {
+            length++;
+        }
+        if (length >= sizeof(name)) {
+            return FAT_BAD_NAME;
+        }
+        memcpy(name, path, length);
+        name[length] = '\0';
+        path += length;
+        if (!entry.is_folder) {
+            return FAT_NOT_A_FOLDER;
+        }
+        if (!allows(&entry, MAY_ENTER)) {
+            return FAT_NOT_ALLOWED;
+        }
+        folder = entry;
+        enum FatResult result = fat_enter(volume, name, &entry);
+        if (result == FAT_NOT_FOUND) {
+            is_there = false;
+            break;
+        }
+        if (result != FAT_OK) {
+            return result;
+        }
+    }
+    if (!is_there && *path != '\0') {
+        return FAT_OK; // a folder is missing, and whoever wants to use it finds out
+    }
+    return allows_access(&folder, &entry, is_there, access) ? FAT_OK : FAT_NOT_ALLOWED;
+}
+
+bool permissions_can_enter(const struct FatVolume* volume, const struct FatEntry* folder) {
+    return volume->other == NULL || permissions_is_portable() || permissions_is_admin() || allows(folder, MAY_ENTER);
+}
+
+bool permissions_is_owner(const struct FatEntry* entry) {
+    return permissions_is_portable() || permissions_is_admin() || entry->user == permissions_user_number();
+}
+
+uint32_t permissions_user_number() {
+    const struct Account* account = accounts_find(permissions_user());
+
+    return permissions_is_portable() ? FIRST_ACCOUNT_NUMBER : account != NULL ? account->number : USER_NOBODY;
+}
+
+// What an admin makes belongs to whoever the folder belongs to, which is handy on a drive of
+// another computer. Linux programs expect it to belong to who they think they are.
+bool permissions_get_owner(uint32_t* user, uint32_t* group) {
+    bool is_linux = tasks_current() != NULL && tasks_current()->linux_program != NULL;
+
+    if (permissions_is_portable() || (permissions_is_admin() && !is_linux)) {
+        return false;
+    }
+    *user = permissions_is_admin() ? USER_ROOT : permissions_user_number();
+    *group = *user;
+    return true;
+}
+
+// ---- Both ----
+
 enum FatResult permissions_check(const struct Location* location, enum Access access) {
     char names[2][FAT_NAME_SIZE];
+    bool is_looking = access == ACCESS_SEE || access == ACCESS_READ || access == ACCESS_RUN || access == ACCESS_ENTER;
     int count;
 
-    if (permissions_is_portable() || location->drive != permissions_installed_drive()) {
+    if (permissions_is_portable()) {
+        return FAT_OK;
+    }
+    if (!permissions_is_admin() && location->drive->volume.other != NULL) {
+        enum FatResult result = check_labels(location, access);
+        if (result != FAT_OK) {
+            return result;
+        }
+    }
+    if (location->drive != permissions_installed_drive()) {
         return FAT_OK;
     }
 
@@ -109,8 +227,8 @@ enum FatResult permissions_check(const struct Location* location, enum Access ac
             return FAT_NOT_ALLOWED;
         }
         // everything inside it, but the folder itself has to stay
-        return count > 2 || access == ACCESS_READ ? FAT_OK : FAT_NOT_ALLOWED;
+        return count > 2 || is_looking ? FAT_OK : FAT_NOT_ALLOWED;
     }
 
-    return access == ACCESS_READ ? FAT_OK : FAT_NOT_ALLOWED;
+    return is_looking ? FAT_OK : FAT_NOT_ALLOWED;
 }

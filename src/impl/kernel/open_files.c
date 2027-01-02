@@ -326,11 +326,11 @@ int64_t open_files_remove(const char* path) {
     struct Location location;
     struct FatEntry entry;
 
-    if (location_find(path, &location) != NULL) {
+    if (location_find_name(path, &location) != NULL) {
         return PROBLEM_BAD_PATH;
     }
 
-    enum FatResult result = permissions_check(&location, ACCESS_WRITE);
+    enum FatResult result = permissions_check(&location, ACCESS_NAME);
     if (result == FAT_OK) {
         result = fat_find(&location.drive->volume, location.path, &entry);
     }

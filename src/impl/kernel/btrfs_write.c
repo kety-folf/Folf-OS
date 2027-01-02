@@ -22,7 +22,10 @@
 #define MODE_KIND 0170000
 #define MODE_FILE 0100000
 #define MODE_FOLDER 0040000
+#define MODE_LINK 0120000
 #define MODE_GROUP 02000 // what is made in there has the same group
+#define MODE_OTHER_USER 06000 // programs run as whom they belong to
+#define MOST_NAMES 65535 // of one file
 #define INHERITED_FLAGS (8 | 2048) // whether to pack it
 #define NOT_COPIED_FLAGS (1 | 2) // change it in place, which also means no checksums. Only for empty files.
 
@@ -943,7 +946,38 @@ static void set_name(struct Name* name, const char* text, uint64_t file, bool is
     name->target = file_key(file);
 }
 
-static enum FatResult btrfs_make(struct FatVolume* volume, FatPlace folder, const char* text, bool is_folder, FatPlace place) {
+// A file knows its names in each folder, and without far parents there is a limit to those.
+static enum FatResult check_room(struct FatVolume* volume, const struct Root* root, uint64_t file, uint64_t folder, const struct Name* name) {
+    const struct Btrfs* drive = volume->other_data;
+    struct Item item;
+
+    if (drive->uses & USES_FAR_PARENTS) {
+        return FAT_OK;
+    }
+    enum FatResult result = btrfs_find_exact(volume, root, (struct Key) { file, KIND_PARENT, folder }, &item);
+    if (result == FAT_OK) {
+        return item.size + 10 + name->length > drive->node_size - NODE_HEADER - ITEM_SIZE ? FAT_FULL : FAT_OK;
+    }
+    return result == FAT_NOT_FOUND ? FAT_OK : result;
+}
+
+// What a link contains is always inside the tree.
+static enum FatResult put_target(struct FatVolume* volume, struct Root* root, uint64_t file, const char* target, uint8_t details[FILE_SIZE]) {
+    const struct Btrfs* drive = volume->other_data;
+    uint32_t size = strlen(target);
+    uint8_t part[DATA_HEADER + FAT_NAME_SIZE] = { 0 };
+
+    set64(part, drive->change);
+    set64(part + 8, size);
+    memcpy(part + DATA_HEADER, target, size);
+    set64(details + 16, size);
+    set64(details + 24, size);
+    return btrfs_put(volume, root, (struct Key) { file, KIND_DATA, 0 }, part, DATA_HEADER + size);
+}
+
+static enum FatResult btrfs_make(struct FatVolume* volume, FatPlace folder, const char* text, const struct OtherNew* new) {
+    bool is_folder = new->is_folder;
+    FatPlace place = new->place;
     uint64_t tree = tree_of(folder);
     uint64_t file = file_of(place);
     uint8_t above[FILE_SIZE], details[FILE_SIZE];
@@ -956,6 +990,7 @@ static enum FatResult btrfs_make(struct FatVolume* volume, FatPlace folder, cons
         result = find_folder(volume, root, folder, above);
     }
     set_name(&name, text, 0, is_folder);
+    name.type = new->target != NULL ? TYPE_LINK : name.type;
     if (result == FAT_OK) {
         result = is_free_name(volume, root, file_of(folder), &name);
     }
@@ -970,16 +1005,23 @@ static enum FatResult btrfs_make(struct FatVolume* volume, FatPlace folder, cons
         return result;
     }
 
-    fill_details(details, is_folder ? MODE_FOLDER | 0755 | (get32(above + 52) & MODE_GROUP) : MODE_FILE | 0644);
+    fill_details(details, is_folder ? MODE_FOLDER | 0755 | (get32(above + 52) & MODE_GROUP) : new->target != NULL ? MODE_LINK | 0777 : MODE_FILE | 0644);
     if (place == 0) {
         set64(details + 64, get64(above + 64) & NOT_COPIED_FLAGS);
         result = make_nameless(volume, root, details, &file);
+        if (result == FAT_OK && new->target != NULL) {
+            result = put_target(volume, root, file, new->target, details);
+        }
     } else {
         result = get_file(volume, root, file, details);
     }
     if (result == FAT_OK) {
         set64(details + 64, get64(details + 64) | (get64(above + 64) & INHERITED_FLAGS));
-        memcpy(details + 44, above + 44, 8); // it belongs to whom the folder belongs to
+        memcpy(details + 44, above + 44, 8); // it belongs to whom the folder belongs to, if nobody else is given
+        if (new->has_owner) {
+            set32(details + 44, new->user);
+            set32(details + 48, get32(above + 52) & MODE_GROUP ? get32(above + 48) : new->group);
+        }
         set32(details + 40, 1);
         result = put_file(volume, root, file, details);
     }
@@ -994,6 +1036,49 @@ static enum FatResult btrfs_make(struct FatVolume* volume, FatPlace folder, cons
     return result == FAT_OK && is_copied ? free_file(volume, place) : result;
 }
 
+static enum FatResult btrfs_add_link(struct FatVolume* volume, const struct FatEntry* entry, FatPlace folder, const char* text) {
+    uint64_t file = file_of(entry->cluster);
+    uint8_t above[FILE_SIZE], details[FILE_SIZE];
+    struct Name name;
+    struct Root* root;
+    enum FatResult result = begin(volume, tree_of(folder), false, &root);
+
+    if (result == FAT_OK && tree_of(entry->cluster) != tree_of(folder)) {
+        return FAT_OTHER_PART;
+    }
+    if (result == FAT_OK) {
+        result = find_folder(volume, root, folder, above);
+    }
+    if (result == FAT_OK) {
+        result = get_file(volume, root, file, details);
+    }
+    if (result != FAT_OK) {
+        return result;
+    }
+    uint32_t kind = get32(details + 52) & MODE_KIND;
+    uint32_t names = get32(details + 40);
+    if (kind == MODE_FOLDER || (get64(details + 64) & FLAGS_FIXED) != 0) {
+        return FAT_READ_ONLY;
+    }
+    if (names == 0 || names >= MOST_NAMES) {
+        return names == 0 ? FAT_NOT_FOUND : FAT_FULL;
+    }
+    set_name(&name, text, file, false);
+    name.type = kind == MODE_LINK ? TYPE_LINK : TYPE_FILE;
+    result = is_free_name(volume, root, file_of(folder), &name);
+    if (result == FAT_OK) {
+        result = check_room(volume, root, file, file_of(folder), &name);
+    }
+    if (result != FAT_OK) {
+        return result;
+    }
+
+    set32(details + 40, names + 1);
+    set_time(details + 124, now());
+    result = put_file(volume, root, file, details);
+    return end(volume, result == FAT_OK ? add_name(volume, root, file_of(folder), &name) : result);
+}
+
 static enum FatResult btrfs_remove_name(struct FatVolume* volume, const struct FatEntry* entry) {
     uint8_t details[FILE_SIZE];
     struct Name name;
@@ -1006,6 +1091,12 @@ static enum FatResult btrfs_remove_name(struct FatVolume* volume, const struct F
     }
     if (result == FAT_OK) {
         result = find_name(volume, root, entry, &name);
+    }
+    if (result == FAT_OK) {
+        result = get_file(volume, root, name.target.object, details);
+    }
+    if (result == FAT_OK && (get64(details + 64) & FLAGS_FIXED) != 0) {
+        result = FAT_READ_ONLY;
     }
     if (result == FAT_OK && entry->is_folder) {
         result = btrfs_find(volume, root, (struct Key) { file_of(entry->cluster), KIND_NAME, 0 }, true, &item);
@@ -1066,6 +1157,15 @@ static enum FatResult btrfs_rename(struct FatVolume* volume, const struct FatEnt
     name.type = result == FAT_OK ? old.type : name.type;
     if (result == FAT_OK && replaced == NULL) {
         result = is_free_name(volume, root, file_of(folder), &name);
+    }
+    if (result == FAT_OK) {
+        result = get_file(volume, from, file, details);
+    }
+    if (result == FAT_OK && (get64(details + 64) & FLAGS_FIXED) != 0) {
+        result = FAT_READ_ONLY;
+    }
+    if (result == FAT_OK && !is_far) {
+        result = check_room(volume, root, file, file_of(folder), &name);
     }
     if (result == FAT_OK && is_far) {
         result = find_buffer(volume, entry->cluster) != NULL ? write_buffer(volume, find_buffer(volume, entry->cluster)) : FAT_OK;
@@ -1345,6 +1445,23 @@ static enum FatResult btrfs_set_details(struct FatVolume* volume, const struct F
         set32(details + 52, entry->is_read_only ? mode & ~(uint32_t) 0222 : mode | 0200);
         set_time(details + 124, now());
     }
+    if (changes & CHANGE_MODE) {
+        uint32_t mode = get32(details + 52);
+
+        if ((mode & MODE_KIND) == MODE_LINK) {
+            return FAT_READ_ONLY;
+        }
+        set32(details + 52, (mode & ~(uint32_t) 07777) | (entry->mode & 07777));
+        set_time(details + 124, now());
+    }
+    if (changes & CHANGE_OWNER) {
+        set32(details + 44, entry->user);
+        set32(details + 48, entry->group);
+        if ((get32(details + 52) & MODE_KIND) == MODE_FILE) { // it would run as somebody else now
+            set32(details + 52, get32(details + 52) & ~(uint32_t) MODE_OTHER_USER);
+        }
+        set_time(details + 124, now());
+    }
     if (changes & CHANGE_DATE) {
         set_times(details, entry->changed);
     }
@@ -1353,6 +1470,7 @@ static enum FatResult btrfs_set_details(struct FatVolume* volume, const struct F
 
 const struct OtherChanges btrfs_changes = {
     .make = btrfs_make,
+    .add_name = btrfs_add_link,
     .remove_name = btrfs_remove_name,
     .rename = btrfs_rename,
     .free = free_file,

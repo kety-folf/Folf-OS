@@ -171,6 +171,7 @@ void kernel_main(uint64_t boot_info_address) {
     interrupts_enable();
     clock_init();
     fat_use_clock(file_date_now);
+    fat_use_owner(permissions_get_owner);
     processors_start();
     drives_init();
     net_init(NULL);

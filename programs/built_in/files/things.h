@@ -14,6 +14,7 @@ struct Thing {
     uint8_t kind;
     bool is_marked;
     bool is_read_only;
+    bool is_link; // kind is of what it leads to
     bool is_unsure; // the name doesn't say what it is
 };
 
@@ -49,3 +50,6 @@ bool same_text(const char* a, const char* b); // also without caring about capit
 char small_letter(char letter);
 
 bool is_folder_kind(enum Kind kind); // also true for drives
+
+// Links to folders look like folders, but removing one must never remove what is in there.
+bool is_real_folder(const struct Thing* thing);

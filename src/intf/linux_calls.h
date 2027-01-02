@@ -82,8 +82,9 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]);
 // ---- linux_files.c ----
 
 #define LINUX_CURRENT_FOLDER -100
+#define NEW_FILE_LIMITS 022 // unless a program changes that
 
-int64_t linux_open(int folder, uint64_t path, int flags);
+int64_t linux_open(int folder, uint64_t path, int flags, uint32_t mode); // mode is only for a new one
 int64_t linux_close(uint64_t number);
 int64_t linux_read(uint64_t number, uint64_t address, uint64_t size);
 int64_t linux_write(uint64_t number, uint64_t address, uint64_t size);
@@ -186,16 +187,20 @@ int64_t linux_problem(enum FatResult result);
 // Turn a path into a location. A folder number says where it starts, if it isn't a
 // whole path.
 int64_t linux_find_path(int folder, uint64_t path, struct Location* location);
+bool linux_has_slash(uint64_t path); // at the end, so it must be a folder
+int64_t linux_find_name(int folder, uint64_t path, struct Location* location); // if it is a link, don't follow it
 
 int64_t linux_find_entry(const struct Location* location, struct FatEntry* entry); // if the user may see it
 int64_t linux_get_info(int folder, uint64_t path, uint64_t address, int flags);
 int64_t linux_get_open_info(uint64_t number, uint64_t address);
 int64_t linux_check_access(int folder, uint64_t path, int access);
 
-// Files have no permissions of their own, and the only links are in /proc. So these mostly
-// check the path, and give the answer that fits.
-int64_t linux_set_access(int folder, uint64_t path, uint32_t mode);
+// What these set, only ext4 and Btrfs can store. FAT just knows if a file can be changed.
+int64_t linux_set_access(int folder, uint64_t path, uint32_t mode, int flags);
 int64_t linux_set_open_access(uint64_t number, uint32_t mode);
+int64_t linux_set_owner(int folder, uint64_t path, uint32_t user, uint32_t group, int flags);
+int64_t linux_set_open_owner(uint64_t number, uint32_t user, uint32_t group);
+int64_t linux_make_link(uint64_t target, int folder, uint64_t path);
 int64_t linux_read_link(int folder, uint64_t path, uint64_t address, uint64_t size);
 
 // Add something to the list of what is in a folder. False if there is no more room.
@@ -203,14 +208,14 @@ bool linux_add_item(uint64_t address, uint64_t size, uint64_t* used, uint64_t nu
 int64_t linux_give_proc_info(uint64_t address, uint32_t mode, uint64_t number);
 
 // Change the date of a file, or of an open one if there is no path. times can be 0 for now.
-int64_t linux_set_times(int folder, uint64_t path, uint64_t times);
+int64_t linux_set_times(int folder, uint64_t path, uint64_t times, int flags);
 
 int64_t linux_list_folder(uint64_t number, uint64_t address, uint64_t size);
-int64_t linux_make_folder(int folder, uint64_t path);
+int64_t linux_make_folder(int folder, uint64_t path, uint32_t mode);
 int64_t linux_remove(int folder, uint64_t path, bool is_folder);
-// A second name for a file. These drives can't do that, except for shared memory, where the
-// C library gives a new one its real name like this. Then it only gets another name.
-int64_t linux_add_name(int old_folder, uint64_t old_path, int new_folder, uint64_t new_path);
+// A second name for a file. FAT can't do that, except for shared memory, where the C library
+// gives a new one its real name like this. Then it only gets another name.
+int64_t linux_add_name(int old_folder, uint64_t old_path, int new_folder, uint64_t new_path, int flags);
 
 // The place for something in /dev/shm.
 bool linux_find_shared_name(const char* path, struct Location* location);

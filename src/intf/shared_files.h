@@ -40,6 +40,13 @@ enum FatResult shared_file_write(struct SharedFile* file, uint64_t position, con
 enum FatResult shared_file_set_read_only(struct SharedFile* file, bool is_read_only);
 enum FatResult shared_files_set_read_only(struct Drive* drive, const struct FatEntry* entry, bool is_read_only);
 
+// ext4 and Btrfs only, as in fat.h
+enum FatResult shared_file_set_mode(struct SharedFile* file, uint16_t mode);
+enum FatResult shared_file_set_owner(struct SharedFile* file, uint32_t user, uint32_t group);
+enum FatResult shared_files_set_mode(struct Drive* drive, const struct FatEntry* entry, uint16_t mode);
+enum FatResult shared_files_set_owner(struct Drive* drive, const struct FatEntry* entry, uint32_t user, uint32_t group);
+enum FatResult shared_files_add_name(struct Drive* drive, const struct FatEntry* entry, const char* path);
+
 // Change its date. If it is open, later changes to it still give it a new one.
 enum FatResult shared_files_set_date(struct Drive* drive, const struct FatEntry* entry, uint32_t date);
 

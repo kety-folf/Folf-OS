@@ -14,11 +14,11 @@
 #include "timer.h"
 #include "user_memory.h"
 #include "vga.h"
+#include "other_files.h"
+#include "drive_image.h"
 
 #include <assert.h>
 
-void* calloc(size_t count, size_t size);
-void free(void* memory);
 
 static struct Drive drives[2] = { { .name = "hd0" }, { .name = "hd1" } };
 static struct Task task = { .state = TASK_RUNNING };
@@ -39,6 +39,8 @@ void tasks_yield() {}
 struct Location* location_current() { return &task.folder; }
 void* memory_alloc(size_t size) { return calloc(1, size); }
 void memory_free(void* memory) { free(memory); }
+const struct Account* accounts_find(const char* name) { (void) name; return NULL; }
+const struct Account* accounts_find_number(uint32_t number) { (void) number; return NULL; }
 const char* net_error(enum NetResult result) { (void) result; return "net"; }
 
 // Not used here
@@ -66,6 +68,38 @@ void test_start_drives(struct BlockDevice* first, struct BlockDevice* second) {
     assert(fat_mount(&drives[1].volume, second, 0, second->num_sectors));
     assert(open_files_init(&task));
     task.folder = (struct Location) { .drive = &drives[0], .path = "/" };
+}
+
+// Use a drive of Linux as hd1 for a while.
+static uint8_t* linux_disk;
+static uint64_t linux_sectors;
+static bool linux_read(struct BlockDevice* device, uint64_t sector, void* data) { (void) device; assert(sector < linux_sectors); memcpy(data, linux_disk + sector * 512, 512); return true; }
+static bool linux_write(struct BlockDevice* device, uint64_t sector, const void* data) { (void) device; assert(sector < linux_sectors); memcpy(linux_disk + sector * 512, data, 512); return true; }
+static bool linux_read_many(struct BlockDevice* device, uint64_t sector, uint32_t count, void* data) {
+    for (uint32_t i = 0; i < count; i++) { linux_read(device, sector + i, (uint8_t*) data + i * 512); }
+    return true;
+}
+static bool linux_write_many(struct BlockDevice* device, uint64_t sector, uint32_t count, const void* data) {
+    for (uint32_t i = 0; i < count; i++) { linux_write(device, sector + i, (const uint8_t*) data + i * 512); }
+    return true;
+}
+static bool linux_flush(struct BlockDevice* device) { (void) device; return true; }
+static struct BlockDevice linux_device = { .name = "Linux", .read = linux_read, .write = linux_write, .flush = linux_flush,
+    .read_many = linux_read_many, .write_many = linux_write_many };
+uint64_t clock_ms() { return 1798854900000; }
+
+void test_plug_in_linux(const char* path) {
+    linux_disk = load_drive_image(path, &linux_sectors);
+    assert(linux_disk != NULL);
+    linux_device.num_sectors = linux_sectors;
+    assert(other_mount(&drives[1].volume, &linux_device, 0, linux_sectors) && drives[1].volume.can_write);
+}
+
+void test_pull_out_linux(struct BlockDevice* before) {
+    assert(fat_set_clean(&drives[1].volume));
+    other_unmount(&drives[1].volume);
+    free(linux_disk);
+    assert(fat_mount(&drives[1].volume, before, 0, before->num_sectors));
 }
 
 void test_log_in(const char* name, bool is_admin) {

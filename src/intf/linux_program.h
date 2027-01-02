@@ -106,6 +106,8 @@ struct LinuxProgram {
     char* arguments; // each with a 0 after it
     uint32_t arguments_size;
 
+    uint32_t forbidden; // what others may not do with the files that it makes, like 022 (umask)
+
     uint64_t memory_end; // of what brk gave
     uint64_t start_time;
 

@@ -1,6 +1,7 @@
 #include "work.h"
 #include "things.h"
 #include "../../lib/folder.h"
+#include "../../lib/links.h"
 
 #define BUFFER_SIZE (64 * 1024)
 #define SHOW_TIME 100 // ms between showing how far it is
@@ -161,8 +162,21 @@ static int64_t copy_file() {
     return closed;
 }
 
+// A link becomes a link with the same path, if the other drive can have those. Otherwise what
+// it leads to is copied.
+static int64_t copy_link(const struct PathDetails* details) {
+    int64_t result = link_make(details->target, target);
+
+    return result == PROBLEM_NO_LINKS ? copy_file() : result;
+}
+
 static int64_t copy_thing(bool is_folder, uint64_t size, bool is_after) {
+    static struct PathDetails details;
+
     (void) size;
+    if (!is_folder && path_details(source, &details) == 0 && details.is_link) {
+        return copy_link(&details);
+    }
     return is_after ? 0 : is_folder ? folder_make(target) : copy_file();
 }
 

@@ -8,6 +8,7 @@
 #include "disk_call.h"
 #include "folder_call.h"
 #include "game.h"
+#include "labels.h"
 #include "mouse_call.h"
 #include "network_call.h"
 #include "open_files.h"
@@ -103,6 +104,9 @@ enum SystemCall {
     CALL_SERVICE = 72,
     CALL_SERVICE_CHANGE = 73,
     CALL_IS_STOP_WANTED = 74,
+    CALL_PATH_DETAILS = 75,
+    CALL_LINK = 76,
+    CALL_PATH_CHANGE = 77,
 };
 
 // Let others run after this much work
@@ -392,6 +396,12 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return service_call_do(a, b);
         case CALL_IS_STOP_WANTED:
             return is_stop_wanted();
+        case CALL_PATH_DETAILS:
+            return labels_call_details(a, b);
+        case CALL_LINK:
+            return labels_call_link(a, b, c);
+        case CALL_PATH_CHANGE:
+            return labels_call_change(a, b, c);
         case CALL_WHO_EXACTLY:
             return socket_call_who_exactly(a, b);
         default:

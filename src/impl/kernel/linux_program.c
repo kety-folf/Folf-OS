@@ -195,6 +195,7 @@ const char* linux_program_init(struct Task* task, const struct LinuxImage* image
         return "not enough memory";
     }
     program->memory_end = USER_HEAP_START;
+    program->forbidden = NEW_FILE_LIMITS;
     program->start_time = timer_ms();
     task->wants_control_keys = true;
     return make_stack(task, image, plan);
@@ -251,6 +252,7 @@ void linux_program_take(struct LinuxProgram* to, struct LinuxProgram* from) {
     to->input = from->input;
     from->input = NULL;
     to->session = from->session;
+    to->forbidden = from->forbidden;
     to->terminal = from->terminal;
     from->terminal = NULL;
     linux_move_locks(to, from);

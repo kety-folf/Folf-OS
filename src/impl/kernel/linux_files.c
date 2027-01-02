@@ -22,6 +22,7 @@
 #define FLAG_EMPTY 01000
 #define FLAG_APPEND 02000
 #define FLAG_FOLDER 0200000
+#define FLAG_KEEP_LINK 0400000 // a link isn't followed, and is a problem
 #define FLAG_CLOSE_ON_START 02000000
 #define FLAG_DONT_WAIT 04000 // only for pipes and sockets
 #define FLAGS_THAT_CHANGE (FLAG_APPEND | FLAG_DONT_WAIT)
@@ -93,12 +94,12 @@ static enum LinuxFileKind find_device(const char* name) {
 }
 
 // Open what is at a location, which may have to be made first.
-static int64_t open_location(struct LinuxFile* file, const struct Location* location) {
+static int64_t open_location(struct LinuxFile* file, const struct Location* location, uint32_t mode) {
     struct FatVolume* volume = &location->drive->volume;
     struct FatEntry entry;
     bool is_writing = linux_can_write(file) || (file->flags & FLAG_EMPTY);
     bool is_new = false;
-    enum FatResult result = permissions_check(location, ACCESS_READ);
+    enum FatResult result = permissions_check(location, ACCESS_SEE);
 
     if (result == FAT_OK) {
         result = fat_find(volume, location->path, &entry);
@@ -119,17 +120,26 @@ static int64_t open_location(struct LinuxFile* file, const struct Location* loca
         return linux_problem(result);
     }
 
-    if (entry.is_folder) {
-        if (is_writing || (file->flags & FLAG_CREATE)) {
-            return LINUX_IS_A_FOLDER;
+    if (entry.is_link) {
+        return file->flags & FLAG_FOLDER ? LINUX_NOT_A_FOLDER : LINUX_LOOP;
+    }
+    if (entry.is_folder && (is_writing || (file->flags & FLAG_CREATE))) {
+        return LINUX_IS_A_FOLDER;
+    }
+    if (!entry.is_folder && (file->flags & FLAG_FOLDER)) {
+        return LINUX_NOT_A_FOLDER;
+    }
+    if (linux_can_read(file) && !is_new) {
+        result = permissions_check(location, ACCESS_READ);
+        if (result != FAT_OK) {
+            return linux_problem(result);
         }
+    }
+    if (entry.is_folder) {
         file->kind = LINUX_FOLDER;
         file->folder = *location;
         fat_tell(volume, &entry, FAT_WAS_OPENED);
         return 0;
-    }
-    if (file->flags & FLAG_FOLDER) {
-        return LINUX_NOT_A_FOLDER;
     }
 
     if (is_writing) {
@@ -146,6 +156,14 @@ static int64_t open_location(struct LinuxFile* file, const struct Location* loca
     file->file = shared_file_open(location, &result);
     if (file->file == NULL) {
         return result == FAT_OK ? LINUX_NO_MEMORY : linux_problem(result);
+    }
+    mode &= 07777 & ~program()->forbidden;
+    if (is_new && entry.has_access && entry.mode != mode) {
+        result = shared_file_set_mode(file->file, mode); // whoever makes it can write to it anyway
+        if (result != FAT_OK) {
+            shared_file_close(file->file);
+            return linux_problem(result);
+        }
     }
     if (file->flags & FLAG_EMPTY) {
         result = shared_file_cut(file->file, 0);
@@ -307,7 +325,7 @@ static int64_t open_proc(const char* name, int flags, struct LinuxFile* same) {
     return number;
 }
 
-int64_t linux_open(int folder, uint64_t path, int flags) {
+int64_t linux_open(int folder, uint64_t path, int flags, uint32_t mode) {
     struct Location location = { 0 };
     char start[48]; // enough for all special names
     char name[LINUX_TEXT_SIZE];
@@ -330,9 +348,13 @@ int64_t linux_open(int folder, uint64_t path, int flags) {
         return LINUX_NO_MEMORY;
     }
     if (device == LINUX_NOTHING) {
-        int64_t result = linux_find_path(folder, path, &location);
+        bool is_exact = ((flags & FLAG_KEEP_LINK) && !linux_has_slash(path)) || ((flags & FLAG_CREATE) && ((flags & FLAG_NEW) || linux_has_slash(path)));
+        int64_t result = is_exact ? linux_find_name(folder, path, &location) : linux_find_path(folder, path, &location);
+        if (result == 0 && (flags & FLAG_CREATE) && linux_has_slash(path)) {
+            result = LINUX_IS_A_FOLDER;
+        }
         if (result == 0) {
-            result = open_location(file, &location);
+            result = open_location(file, &location, mode);
         }
         if (result == LINUX_NOT_FOUND && !linux_can_write(file) && user_memory_copy_text(path, start, sizeof(start)) && make_text(start, file)) {
             file->kind = LINUX_TEXT;
@@ -389,7 +411,7 @@ int64_t linux_make_memory_file(uint64_t name, int flags) {
         text[sizeof(start) - 1 + i] = "0123456789abcdef"[random >> (4 * i) & 15];
     }
     text[sizeof(start) + 7] = '\0';
-    int64_t result = linux_find_shared_name(text, &location) ? open_location(file, &location) : LINUX_NOT_FOUND;
+    int64_t result = linux_find_shared_name(text, &location) ? open_location(file, &location, 0600) : LINUX_NOT_FOUND;
     if (result < 0) {
         memory_free(file);
         return result;

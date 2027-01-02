@@ -48,17 +48,38 @@ permissions of the person who runs them.
 | Other folders in `/home` | Nothing | Everything |
 | `/boot` | Nothing | Everything, except the accounts file |
 | Anywhere else, like `/programs` | Read and run | Everything |
-| Other drives, and `ram:` | Everything | Everything |
+| `ram:`, and other drives with FAT, exFAT or NTFS | Everything | Everything |
+| Other drives with ext4 or Btrfs | What the drive says | Everything |
 
 FAT has no place to store who owns a file, so permissions depend on the folder.
+
+### ext4 and Btrfs
+
+These know who each file belongs to, and what others may do with it. The rules are the same as on
+Linux. In `ls -l`, and in Properties of the file explorer, it looks like `rw-r--r--`: read, write
+and run, for the owner, the group, and everyone else. A dash means no.
+
+| Command | What it does |
+|---|---|
+| `ls -l` | Also show who can use the files, and who they belong to |
+| `chmod 644 a.txt` | Set who can do what. Each digit is 4 for read, 2 for write and 1 for run, added up |
+| `chown bob a.txt` | Give a file to someone (admin only) |
+
+- Each account has a number, which is what the drive stores. The first one is 1000, as on most
+  Linux PCs, so your files there are often yours here too. A number is never used again after
+  its account is deleted.
+- Number 0 is `root`, the admin of Linux.
+- What you make is yours. What an admin makes belongs to whoever the folder belongs to, so that
+  the owner of a Linux disk can use it there.
+- A file that nobody may write to is also protected from admins. Use `chmod` first.
 
 ## What this doesn't protect against
 
 - **Seeing who has an account.** The login screen shows all names.
 - **Another way of starting the computer.** The disk isn't encrypted. Anyone who
   can start the computer from the boot disc or another system can read it all.
-- **Shared places.** Files on `ram:` and other drives can be read by everyone,
-  and stay there after you log out.
+- **Shared places.** Files on `ram:`, and on other drives with FAT, exFAT or NTFS, can be read by
+  everyone, and stay there after you log out.
 
 ## If you can't log in
 
@@ -73,6 +94,7 @@ portable, copy your files to another drive, and install again.
 | `kernel/accounts.c` | Keeps the list of accounts |
 | `kernel/sha256.c` | Hashes passwords (PBKDF2, 600,000 rounds) |
 | `kernel/permissions.c` | Decides who can use what |
+| `kernel/labels.c` | Links, owners and permissions for commands and programs |
 | `kernel/login_screen.c` | The login screen |
 | `kernel/account_call.c` | Lets Settings change accounts |
 | `kernel/login.c` | Logging in on the text screen, and the commands |

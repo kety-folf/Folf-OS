@@ -24,7 +24,9 @@
 #define CHANGE_READ_ONLY 1
 #define CHANGE_DATE 2
 #define CHANGE_PLACE 4 // and the size
-#define CHANGE_ALL 7
+#define CHANGE_ALL 7 // of what every file system has
+#define CHANGE_MODE 8
+#define CHANGE_OWNER 16
 
 static inline uint16_t get16(const uint8_t* data) {
     return data[0] | data[1] << 8;

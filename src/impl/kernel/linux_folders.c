@@ -13,10 +13,17 @@
 
 #define EMPTY_PATH 0x1000 // AT_EMPTY_PATH: it is about the open file itself
 #define KEEP_LINK 0x100 // AT_SYMLINK_NOFOLLOW: it is about the link, not where it leads to
+#define FOLLOW_LINK 0x400 // AT_SYMLINK_FOLLOW, for the one call that normally doesn't
 #define RENAME_KEEP 1 // don't replace another file
+
+#define WANTS_READ 4
+#define WANTS_WRITE 2
+#define WANTS_RUN 1
+#define SAME_OWNER UINT32_MAX // don't change this one
 
 #define TYPE_FOLDER 0040000
 #define TYPE_FILE 0100000
+#define TYPE_LINK 0120000
 #define TYPE_DEVICE 0020000
 #define TYPE_PIPE 0010000
 #define TYPE_SOCKET 0140000
@@ -69,6 +76,8 @@ int64_t linux_problem(enum FatResult result) {
         case FAT_TOO_BIG: return LINUX_FILE_TOO_BIG;
         case FAT_BAD_NAME: return LINUX_BAD_VALUE;
         case FAT_FULL: return LINUX_DISK_FULL;
+        case FAT_NO_LABELS: return LINUX_NOT_PERMITTED;
+        case FAT_OTHER_PART: return LINUX_OTHER_DRIVE;
         default: return LINUX_DEVICE_ERROR;
     }
 }
@@ -156,7 +165,7 @@ void linux_find_other_program(struct Location* location) {
     }
 }
 
-int64_t linux_find_path(int folder, uint64_t path, struct Location* location) {
+static int64_t find_any_path(int folder, uint64_t path, struct Location* location, bool keep_link) {
     char text[PATH_SIZE] = { 0 };
     const char* rest = text;
     struct Location start = *location_current();
@@ -200,9 +209,40 @@ int64_t linux_find_path(int folder, uint64_t path, struct Location* location) {
         }
     }
 
-    const char* problem = location_find(rest, location);
+    const char* problem = keep_link ? location_find_name(rest, location) : location_find(rest, location);
     *location_current() = start;
-    return problem == NULL ? 0 : LINUX_NOT_FOUND;
+    return problem == NULL ? 0 : problem == location_loop ? LINUX_LOOP : problem == location_not_folder ? LINUX_NOT_A_FOLDER
+        : problem == location_not_allowed ? LINUX_NO_PERMISSION : LINUX_NOT_FOUND;
+}
+
+// A path that ends with a slash can only be a folder.
+bool linux_has_slash(uint64_t path) {
+    char text[PATH_SIZE];
+
+    return user_memory_copy_text(path, text, sizeof(text)) && text[0] != '\0' && text[strlen(text) - 1] == '/';
+}
+
+static int64_t find_path(int folder, uint64_t path, struct Location* location, bool keep_link) {
+    struct FatEntry entry;
+    int64_t result = find_any_path(folder, path, location, keep_link);
+
+    if (result == 0 && !keep_link && linux_has_slash(path) && linux_find_entry(location, &entry) == 0 && !entry.is_folder) {
+        return LINUX_NOT_A_FOLDER;
+    }
+    return result;
+}
+
+int64_t linux_find_path(int folder, uint64_t path, struct Location* location) {
+    return find_path(folder, path, location, false);
+}
+
+int64_t linux_find_name(int folder, uint64_t path, struct Location* location) {
+    return find_path(folder, path, location, true);
+}
+
+// With a slash at the end, it is about the folder that a link leads to.
+static int64_t find_to_look(int folder, uint64_t path, struct Location* location, bool keep_link) {
+    return find_path(folder, path, location, keep_link && !linux_has_slash(path));
 }
 
 // ---- Information ----
@@ -259,6 +299,12 @@ static int64_t give_info(uint64_t address, enum LinuxFileKind kind, const struct
         info.device = location->drive->id + 1;
         info.number = get_number(entry);
         info.mode = (entry->is_folder ? TYPE_FOLDER : TYPE_FILE) | (is_private(location) ? OWNER_READ : EVERYONE_READ) | (entry->is_read_only ? 0 : OWNER_WRITE);
+        if (entry->has_access) {
+            info.mode = (entry->is_folder ? TYPE_FOLDER : entry->is_link ? TYPE_LINK : TYPE_FILE) | entry->mode;
+            info.user = entry->user;
+            info.group = entry->group;
+            info.names = entry->names;
+        }
         info.size = size;
         info.blocks = (size + SECTOR_SIZE - 1) / SECTOR_SIZE;
         for (int i = 0; i < 6; i += 2) {
@@ -284,7 +330,7 @@ int64_t linux_give_proc_info(uint64_t address, uint32_t mode, uint64_t number) {
 }
 
 int64_t linux_find_entry(const struct Location* location, struct FatEntry* entry) {
-    enum FatResult result = permissions_check(location, ACCESS_READ);
+    enum FatResult result = permissions_check(location, ACCESS_SEE);
 
     if (result == FAT_OK) {
         result = fat_find(&location->drive->volume, location->path, entry);
@@ -335,7 +381,7 @@ int64_t linux_get_info(int folder, uint64_t path, uint64_t address, int flags) {
         }
     }
 
-    int64_t result = linux_find_path(folder, path, &location);
+    int64_t result = find_to_look(folder, path, &location, flags & KEEP_LINK);
     if (result == 0) {
         result = linux_find_entry(&location, &entry);
     }
@@ -356,7 +402,7 @@ int64_t linux_get_info(int folder, uint64_t path, uint64_t address, int flags) {
         }
 
         // the devices only exist by name
-        int64_t number = linux_open(folder, path, 0);
+        int64_t number = linux_open(folder, path, 0, 0);
         if (number < 0) {
             return result;
         }
@@ -368,7 +414,7 @@ int64_t linux_get_info(int folder, uint64_t path, uint64_t address, int flags) {
     // it may be open, and bigger than on the disk
     uint64_t size = entry.size;
     enum FatResult open_result;
-    struct SharedFile* file = entry.is_folder ? NULL : shared_file_open(&location, &open_result);
+    struct SharedFile* file = entry.is_folder || entry.is_link ? NULL : shared_file_open(&location, &open_result);
     if (file != NULL) {
         size = shared_file_size(file);
         entry.changed = shared_file_entry(file)->changed;
@@ -391,13 +437,20 @@ int64_t linux_check_access(int folder, uint64_t path, int access) {
     if (result == 0) {
         result = linux_find_entry(&location, &entry);
     }
-    if (result == LINUX_NOT_FOUND && !(access & 2)) {
-        int64_t number = linux_open(folder, path, 0); // it may not be on the disk
+    if (result == LINUX_NOT_FOUND && !(access & WANTS_WRITE)) {
+        int64_t number = linux_open(folder, path, 0, 0); // it may not be on the disk
 
         return number < 0 ? result : linux_close(number);
     }
-    if (result == 0 && (access & 2)) { // writing
+    if (result == 0 && (access & WANTS_WRITE)) {
         result = linux_problem(entry.is_read_only ? FAT_READ_ONLY : permissions_check(&location, ACCESS_WRITE));
+    }
+    if (result == 0 && (access & WANTS_READ)) {
+        result = linux_problem(permissions_check(&location, ACCESS_READ));
+    }
+    if (result == 0 && (access & WANTS_RUN)) {
+        bool is_program = entry.is_folder || !entry.has_access || (entry.mode & 0111) != 0;
+        result = is_program ? linux_problem(permissions_check(&location, ACCESS_ENTER)) : LINUX_NO_PERMISSION;
     }
     return result;
 }
@@ -411,7 +464,7 @@ static bool read_times(const int64_t times[4], uint32_t* date) {
     return true;
 }
 
-int64_t linux_set_times(int folder, uint64_t path, uint64_t address) {
+int64_t linux_set_times(int folder, uint64_t path, uint64_t address, int flags) {
     int64_t times[4] = { 0, TIME_NOW, 0, TIME_NOW }; // last used, which isn't kept, and changed
     struct Location location;
     struct FatEntry entry;
@@ -443,12 +496,18 @@ int64_t linux_set_times(int folder, uint64_t path, uint64_t address) {
             : linux_problem(shared_files_set_date(shared_file_drive(file->file), shared_file_entry(file->file), date));
     }
 
-    result = linux_find_path(folder, path, &location);
+    result = find_to_look(folder, path, &location, flags & KEEP_LINK);
     if (result == 0) {
         result = linux_find_entry(&location, &entry);
     }
+    if (result == 0 && entry.is_read_only && !entry.has_access) {
+        result = LINUX_NO_PERMISSION;
+    }
     if (result == 0) {
-        result = linux_problem(entry.is_read_only ? FAT_READ_ONLY : permissions_check(&location, ACCESS_WRITE));
+        bool is_now = times[1] == TIME_NOW && times[3] == TIME_NOW; // then it is enough to be able to write to it
+        enum FatResult problem = permissions_check(&location, ACCESS_OWN);
+
+        result = linux_problem(problem == FAT_NOT_ALLOWED && is_now ? permissions_check(&location, ACCESS_WRITE) : problem);
     }
     return result != 0 || !read_times(times, &date) ? result : linux_problem(shared_files_set_date(location.drive, &entry, date));
 }
@@ -458,20 +517,37 @@ int64_t linux_set_times(int folder, uint64_t path, uint64_t address) {
 // Positions in a folder: 0 is ".", 1 is "..", and then the entries on the disk.
 #define NUM_DOTS 2
 
-// The disk only knows if a file can be changed, and not by whom. Folders have no such
-// label, so nothing happens there.
-int64_t linux_set_access(int folder, uint64_t path, uint32_t mode) {
+// Only the owner can change who may use a file. Linux has another problem for this than for
+// other things that aren't allowed.
+static int64_t check_owner(const struct Location* location) {
+    enum FatResult result = permissions_check(location, ACCESS_OWN);
+
+    return result == FAT_NOT_ALLOWED ? LINUX_NOT_PERMITTED : linux_problem(result);
+}
+
+int64_t linux_set_access(int folder, uint64_t path, uint32_t mode, int flags) {
     struct Location location;
     struct FatEntry entry;
-    int64_t result = linux_find_path(folder, path, &location);
+    int64_t result = find_to_look(folder, path, &location, flags & KEEP_LINK);
 
     if (result == 0) {
         result = linux_find_entry(&location, &entry);
     }
     if (result == 0) {
-        result = linux_problem(permissions_check(&location, ACCESS_WRITE));
+        result = check_owner(&location);
     }
-    if (result == 0 && !entry.is_folder && entry.is_read_only != !(mode & OWNER_WRITE)) {
+    if (result != 0) {
+        return result;
+    }
+    if (entry.is_link) {
+        return LINUX_NOT_SUPPORTED;
+    }
+    if (entry.has_access) {
+        return linux_problem(shared_files_set_mode(location.drive, &entry, mode & 07777));
+    }
+    // FAT only knows if a file can be changed, and not by whom. Folders have no such label, so
+    // nothing happens there.
+    if (!entry.is_folder && entry.is_read_only != !(mode & OWNER_WRITE)) {
         result = linux_problem(shared_files_set_read_only(location.drive, &entry, !(mode & OWNER_WRITE)));
     }
     return result;
@@ -479,9 +555,21 @@ int64_t linux_set_access(int folder, uint64_t path, uint32_t mode) {
 
 int64_t linux_set_open_access(uint64_t number, uint32_t mode) {
     struct LinuxFile* file = linux_get_file(number);
+    struct FatEntry entry;
 
     if (file == NULL) {
         return LINUX_BAD_FILE;
+    }
+    if (file->kind == LINUX_FOLDER) {
+        int64_t result = linux_find_entry(&file->folder, &entry);
+
+        if (result != 0 || !entry.has_access) {
+            return result;
+        }
+        return permissions_is_owner(&entry) ? linux_problem(fat_set_mode(&file->folder.drive->volume, &entry, mode & 07777)) : LINUX_NOT_PERMITTED;
+    }
+    if (file->kind == LINUX_FILE && shared_file_entry(file->file)->has_access) {
+        return permissions_is_owner(shared_file_entry(file->file)) ? linux_problem(shared_file_set_mode(file->file, mode & 07777)) : LINUX_NOT_PERMITTED;
     }
     if (file->kind != LINUX_FILE || shared_file_entry(file->file)->is_read_only == !(mode & OWNER_WRITE)) {
         return 0;
@@ -492,15 +580,125 @@ int64_t linux_set_open_access(uint64_t number, uint32_t mode) {
     return linux_problem(shared_file_set_read_only(file->file, !(mode & OWNER_WRITE)));
 }
 
+// Fill in what stays the same, and check if this user can give it to those. As on Linux, only
+// admins can give files away.
+static int64_t check_new_owner(const struct FatEntry* entry, uint32_t* user, uint32_t* group) {
+    uint32_t own = linux_get_user();
+    uint32_t old_user = entry->has_access ? entry->user : own;
+    uint32_t old_group = entry->has_access ? entry->group : own;
+
+    *user = *user == SAME_OWNER ? old_user : *user;
+    *group = *group == SAME_OWNER ? old_group : *group;
+    if (*user == old_user && *group == old_group) {
+        return 0;
+    }
+    if (!entry->has_access) {
+        return LINUX_NOT_PERMITTED; // as Linux says for FAT
+    }
+    bool can_give = permissions_is_portable() || permissions_is_admin();
+    return can_give || (permissions_is_owner(entry) && *user == old_user && *group == own) ? 0 : LINUX_NOT_PERMITTED;
+}
+
+int64_t linux_set_owner(int folder, uint64_t path, uint32_t user, uint32_t group, int flags) {
+    struct Location location;
+    struct FatEntry entry;
+
+    if ((flags & EMPTY_PATH) && user_memory_check(path, 1, false) && *(const char*) path == '\0') {
+        return linux_set_open_owner(folder, user, group);
+    }
+    int64_t result = find_to_look(folder, path, &location, flags & KEEP_LINK);
+    if (result == 0) {
+        result = linux_find_entry(&location, &entry);
+    }
+    if (result == 0) {
+        result = check_new_owner(&entry, &user, &group);
+    }
+    return result == 0 && entry.has_access ? linux_problem(shared_files_set_owner(location.drive, &entry, user, group)) : result;
+}
+
+int64_t linux_set_open_owner(uint64_t number, uint32_t user, uint32_t group) {
+    struct LinuxFile* file = linux_get_file(number);
+    struct FatEntry entry;
+    int64_t result = 0;
+
+    if (file == NULL) {
+        return LINUX_BAD_FILE;
+    }
+    if (file->kind != LINUX_FILE && file->kind != LINUX_FOLDER) {
+        return 0;
+    }
+    if (file->kind == LINUX_FILE) {
+        entry = *shared_file_entry(file->file);
+    } else {
+        result = linux_find_entry(&file->folder, &entry);
+    }
+    if (result == 0) {
+        result = check_new_owner(&entry, &user, &group);
+    }
+    if (result != 0 || !entry.has_access) {
+        return result;
+    }
+    return linux_problem(file->kind == LINUX_FILE ? shared_file_set_owner(file->file, user, group)
+        : fat_set_owner(&file->folder.drive->volume, &entry, user, group));
+}
+
+// ---- Links ----
+
 int64_t linux_read_link(int folder, uint64_t path, uint64_t address, uint64_t size) {
     char name[LINUX_TEXT_SIZE];
+    char target[FAT_NAME_SIZE];
+    struct Location location;
+    struct FatEntry entry;
 
     if (linux_proc_find(folder, path, false, name)) {
         return linux_proc_read_link(name, address, size);
     }
-    int64_t result = linux_check_access(folder, path, 0);
+    int64_t result = find_to_look(folder, path, &location, true);
+    if (result == 0) {
+        result = linux_find_entry(&location, &entry);
+    }
+    if (result == LINUX_NOT_FOUND) { // it may not be on the disk
+        result = linux_check_access(folder, path, 0);
+        return result == 0 ? LINUX_BAD_VALUE : result;
+    }
+    if (result != 0) {
+        return result;
+    }
+    if (!entry.is_link || size == 0) {
+        return LINUX_BAD_VALUE;
+    }
+    result = linux_problem(fat_read_link(&location.drive->volume, &entry, target));
+    if (result != 0) {
+        return result;
+    }
+    size = size < strlen(target) ? size : strlen(target);
+    if (!user_memory_check(address, size, true)) {
+        return LINUX_BAD_ADDRESS;
+    }
+    memcpy((void*) address, target, size);
+    return size;
+}
 
-    return result == 0 ? LINUX_BAD_VALUE : result; // it exists, but isn't a link
+int64_t linux_make_link(uint64_t target_address, int folder, uint64_t path) {
+    char target[FAT_NAME_SIZE];
+    struct Location location;
+    struct FatEntry entry;
+
+    if (!user_memory_copy_text(target_address, target, sizeof(target))) {
+        return user_memory_check(target_address, 1, false) ? LINUX_NAME_TOO_LONG : LINUX_BAD_ADDRESS;
+    }
+    int64_t result = linux_find_name(folder, path, &location);
+    if (result != 0) {
+        return result;
+    }
+    if (linux_find_entry(&location, &entry) == 0) {
+        return LINUX_EXISTS;
+    }
+    if (linux_has_slash(path)) {
+        return LINUX_NOT_FOUND;
+    }
+    result = linux_problem(permissions_check(&location, ACCESS_NAME));
+    return result == 0 ? linux_problem(fat_make_link(&location.drive->volume, location.path, target)) : result;
 }
 
 bool linux_add_item(uint64_t address, uint64_t size, uint64_t* used, uint64_t number, uint64_t next, int type, const char* name) {
@@ -561,7 +759,7 @@ int64_t linux_list_folder(uint64_t number, uint64_t address, uint64_t size) {
             name = entry.name;
         }
 
-        if (!linux_add_item(address, size, &used, get_number(&entry), next, entry.is_folder ? 4 : 8, name)) {
+        if (!linux_add_item(address, size, &used, get_number(&entry), next, entry.is_folder ? 4 : entry.is_link ? 10 : 8, name)) {
             return used > 0 ? (int64_t) used : LINUX_BAD_VALUE;
         }
         file->position = next;
@@ -570,10 +768,11 @@ int64_t linux_list_folder(uint64_t number, uint64_t address, uint64_t size) {
     return used;
 }
 
-int64_t linux_make_folder(int folder, uint64_t path) {
+int64_t linux_make_folder(int folder, uint64_t path, uint32_t mode) {
     struct Location location;
     struct FatEntry entry;
-    int64_t result = linux_find_path(folder, path, &location);
+    struct FatVolume* volume;
+    int64_t result = linux_find_name(folder, path, &location);
 
     if (result != 0) {
         return result;
@@ -581,8 +780,16 @@ int64_t linux_make_folder(int folder, uint64_t path) {
     if (linux_find_entry(&location, &entry) == 0) {
         return LINUX_EXISTS;
     }
-    result = linux_problem(permissions_check(&location, ACCESS_WRITE));
-    return result == 0 ? linux_problem(fat_make_folder(&location.drive->volume, location.path)) : result;
+    volume = &location.drive->volume;
+    result = linux_problem(permissions_check(&location, ACCESS_NAME));
+    if (result == 0) {
+        result = linux_problem(fat_make_folder(volume, location.path));
+    }
+    if (result == 0) {
+        result = linux_problem(fat_find(volume, location.path, &entry));
+    }
+    mode = (mode & 01777 & ~tasks_current()->linux_program->forbidden) | (entry.mode & 02000); // that one comes from the folder above
+    return result == 0 && entry.has_access && entry.mode != mode ? linux_problem(fat_set_mode(volume, &entry, mode)) : result;
 }
 
 // The name of a socket isn't on the disk, but programs remove it like a file.
@@ -600,6 +807,13 @@ static enum FatResult make_writable(struct Drive* drive, struct FatEntry* entry)
     if (!entry->is_read_only) {
         return FAT_OK;
     }
+    if (entry->has_access) { // the drive only has to know if it can be changed at all
+        if ((entry->mode & 0222) != 0) {
+            return FAT_READ_ONLY;
+        }
+        entry->is_read_only = false;
+        return FAT_OK;
+    }
 
     enum FatResult result = shared_files_set_read_only(drive, entry, false);
     if (result == FAT_OK) {
@@ -611,7 +825,7 @@ static enum FatResult make_writable(struct Drive* drive, struct FatEntry* entry)
 int64_t linux_remove(int folder, uint64_t path, bool is_folder) {
     struct Location location;
     struct FatEntry entry;
-    int64_t result = linux_find_path(folder, path, &location);
+    int64_t result = linux_find_name(folder, path, &location);
 
     if (result == 0) {
         result = linux_find_entry(&location, &entry);
@@ -620,13 +834,13 @@ int64_t linux_remove(int folder, uint64_t path, bool is_folder) {
         return 0;
     }
     if (result == 0) {
-        result = linux_problem(permissions_check(&location, ACCESS_WRITE));
+        result = linux_problem(permissions_check(&location, ACCESS_NAME));
     }
     if (result != 0) {
         return result;
     }
-    if (entry.is_folder != is_folder) {
-        return is_folder ? LINUX_NOT_A_FOLDER : LINUX_IS_A_FOLDER;
+    if (entry.is_folder != is_folder || (!entry.is_folder && linux_has_slash(path))) {
+        return is_folder || !entry.is_folder ? LINUX_NOT_A_FOLDER : LINUX_IS_A_FOLDER;
     }
     if (!is_folder && open_files_is_read(&location, &entry)) {
         return LINUX_BUSY;
@@ -659,22 +873,22 @@ static bool is_inside(const char* path, const char* folder) {
 int64_t linux_rename(int old_folder, uint64_t old_path, int new_folder, uint64_t new_path, uint32_t flags) {
     struct Location old, new;
     struct FatEntry entry, replaced;
-    int64_t result = linux_find_path(old_folder, old_path, &old);
+    int64_t result = linux_find_name(old_folder, old_path, &old);
 
     if (flags & ~RENAME_KEEP) {
         return LINUX_BAD_VALUE;
     }
     if (result == 0) {
-        result = linux_find_path(new_folder, new_path, &new);
+        result = linux_find_name(new_folder, new_path, &new);
     }
     if (result == 0) {
         result = linux_find_entry(&old, &entry);
     }
     if (result == 0) {
-        result = linux_problem(permissions_check(&old, ACCESS_WRITE));
+        result = linux_problem(permissions_check(&old, ACCESS_NAME));
     }
     if (result == 0) {
-        result = linux_problem(permissions_check(&new, ACCESS_WRITE));
+        result = linux_problem(permissions_check(&new, ACCESS_NAME));
     }
     if (result != 0) {
         return result;
@@ -686,6 +900,9 @@ int64_t linux_rename(int old_folder, uint64_t old_path, int new_folder, uint64_t
         return LINUX_BUSY;
     }
 
+    if (!entry.is_folder && (linux_has_slash(old_path) || linux_has_slash(new_path))) {
+        return LINUX_NOT_A_FOLDER;
+    }
     result = linux_find_entry(&new, &replaced);
     if ((result == 0 || result == LINUX_NOT_FOUND) && entry.is_folder && is_inside(new.path, old.path)) {
         return LINUX_BAD_VALUE;
@@ -695,7 +912,7 @@ int64_t linux_rename(int old_folder, uint64_t old_path, int new_folder, uint64_t
     }
     bool is_replacing = result == 0;
     if (is_replacing && fat_is_same(&replaced, &entry)) {
-        if (strcmp(last_part(new.path), entry.name) == 0) {
+        if (!fat_is_same_name(&replaced, &entry) || strcmp(last_part(new.path), entry.name) == 0) {
             return flags & RENAME_KEEP ? LINUX_EXISTS : 0; // it has that name already
         }
         is_replacing = false; // only other capital letters
@@ -724,7 +941,7 @@ int64_t linux_rename(int old_folder, uint64_t old_path, int new_folder, uint64_t
         if (!fat_is_in(&parent, &entry)) {
             return LINUX_OTHER_DRIVE;
         }
-        linux_find_path(new_folder, new_path, &new);
+        linux_find_name(new_folder, new_path, &new);
 
         // only an empty one can be replaced
         if (is_replacing) {
@@ -750,21 +967,54 @@ int64_t linux_rename(int old_folder, uint64_t old_path, int new_folder, uint64_t
     if (renamed == FAT_OK) {
         renamed = shared_files_rename(old.drive, &entry, new.path, is_replacing ? &replaced : NULL);
     }
-    if (was_read_only && !entry.is_read_only) { // also if it didn't work
+    if (was_read_only && !entry.is_read_only && !entry.has_access) { // also if it didn't work
         enum FatResult result = shared_files_set_read_only(old.drive, &entry, true);
         renamed = renamed == FAT_OK ? result : renamed;
     }
     return linux_problem(renamed);
 }
 
-int64_t linux_add_name(int old_folder, uint64_t old_path, int new_folder, uint64_t new_path) {
-    char old[10] = { 0 }, new[10] = { 0 };
+int64_t linux_add_name(int old_folder, uint64_t old_path, int new_folder, uint64_t new_path, int flags) {
+    char old_start[10] = { 0 }, new_start[10] = { 0 };
+    struct Location old, new;
+    struct FatEntry entry, other;
 
-    user_memory_copy_text(old_path, old, sizeof(old) - 1); // the start is enough
-    user_memory_copy_text(new_path, new, sizeof(new) - 1);
-    old[8] = old[8] == '/' ? '\0' : old[8];
-    new[8] = new[8] == '/' ? '\0' : new[8];
-    return is_shared_name(old) && is_shared_name(new) ? linux_rename(old_folder, old_path, new_folder, new_path, RENAME_KEEP) : LINUX_NOT_PERMITTED;
+    user_memory_copy_text(old_path, old_start, sizeof(old_start) - 1); // the start is enough
+    user_memory_copy_text(new_path, new_start, sizeof(new_start) - 1);
+    old_start[8] = old_start[8] == '/' ? '\0' : old_start[8];
+    new_start[8] = new_start[8] == '/' ? '\0' : new_start[8];
+    if (is_shared_name(old_start) && is_shared_name(new_start)) {
+        return linux_rename(old_folder, old_path, new_folder, new_path, RENAME_KEEP);
+    }
+
+    int64_t result = find_to_look(old_folder, old_path, &old, !(flags & FOLLOW_LINK));
+    if (result == 0) {
+        result = linux_find_entry(&old, &entry);
+    }
+    if (result == 0) {
+        result = linux_find_name(new_folder, new_path, &new);
+    }
+    if (result != 0) {
+        return result;
+    }
+    if (linux_find_entry(&new, &other) == 0) {
+        return LINUX_EXISTS;
+    }
+    if (linux_has_slash(new_path)) {
+        return LINUX_NOT_FOUND;
+    }
+    if (old.drive != new.drive) {
+        return LINUX_OTHER_DRIVE;
+    }
+    if (entry.is_folder || !entry.has_access) {
+        return LINUX_NOT_PERMITTED;
+    }
+    // Otherwise somebody could keep a file that its owner wants to get rid of.
+    if (!permissions_is_owner(&entry) && (permissions_check(&old, ACCESS_READ) != FAT_OK || permissions_check(&old, ACCESS_WRITE) != FAT_OK)) {
+        return LINUX_NOT_PERMITTED;
+    }
+    result = linux_problem(permissions_check(&new, ACCESS_NAME));
+    return result == 0 ? linux_problem(shared_files_add_name(new.drive, &entry, new.path)) : result;
 }
 
 int64_t linux_get_folder(uint64_t address, uint64_t size) {
@@ -787,6 +1037,9 @@ static int64_t enter(const struct Location* location) {
 
     if (result == 0 && !entry.is_folder) {
         result = LINUX_NOT_A_FOLDER;
+    }
+    if (result == 0) {
+        result = linux_problem(permissions_check(location, ACCESS_RUN));
     }
     if (result == 0) {
         *location_current() = *location;

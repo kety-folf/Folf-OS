@@ -58,6 +58,9 @@ For Folf-OS 2.8 or newer, [clipboard.h](../programs/lib/clipboard.h) has copy an
 the wheel of the mouse, and a question before the window closes. The [text editor](editor.md) shows how.
 `file_size` in files.h also works for files over 4 GB, which folders can't show.
 
+Links, owners and permissions are in [links.h](../programs/lib/links.h), from Folf-OS 3.3 on. They
+only work on ext4 and Btrfs drives. In a folder, a link is shown as a file.
+
 To start other programs, or to read what `|` and `<` give, there is
 [start.h](../programs/lib/start.h), for Folf-OS 1.4 or newer. What you `print` goes to
 the right place by itself.

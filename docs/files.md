@@ -60,6 +60,7 @@ it is:
 | WAV sound | Its quality |
 | Folder, or several things | How many files and folders are in it, and their size together |
 | Drive | The device, and how much is free |
+| Anything on ext4 or Btrfs | Its owner, who can use it, and where it leads to if it is a [link](other-drives.md#links) |
 
 If nothing is marked, it is about the folder that is open. It looks into the file, so a wrong
 name doesn't matter. It also knows ZIP, gzip, PDF, MP3 and a few more, but only their name.

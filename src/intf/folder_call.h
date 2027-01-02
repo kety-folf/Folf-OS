@@ -21,11 +21,16 @@ int64_t folder_call_next(uint64_t path_address, uint64_t item_address);
 // have these two as well (see programs/lib/files.h).
 #define FOLDER_AT_ONCE 16
 
+// A link counts as a file, so that programs don't walk in circles. What it leads to gives the
+// size and date. These are added to is_read_only.
+#define FOLDER_LINK 2
+#define FOLDER_LINK_TO_FOLDER 4
+
 struct FolderDetails {
     uint32_t size;
     uint32_t date; // see file_date.h
     uint32_t is_folder;
-    uint32_t is_read_only;
+    uint32_t is_read_only; // and more, as below
     char name[256];
 };
 

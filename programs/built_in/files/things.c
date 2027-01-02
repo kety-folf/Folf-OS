@@ -2,6 +2,10 @@
 #include "../../lib/folder.h"
 #include "../../lib/picture.h"
 
+// In is_read_only of what the kernel says about a folder
+#define FOLDER_LINK 2
+#define FOLDER_LINK_TO_FOLDER 4
+
 #define NAMES_SIZE (160 * 1024)
 
 struct Thing things[MOST_THINGS];
@@ -128,9 +132,9 @@ int64_t things_read(const char* path) {
     }
     while ((count = folder_details(path, &next, items)) > 0 && !are_things_missing) {
         for (int i = 0; i < count; i++) {
-            struct Thing thing = { .size = items[i].size, .date = items[i].date, .kind = KIND_FOLDER, .is_read_only = items[i].is_read_only };
+            struct Thing thing = { .size = items[i].size, .date = items[i].date, .kind = KIND_FOLDER, .is_read_only = items[i].is_read_only & 1, .is_link = items[i].is_read_only & FOLDER_LINK };
 
-            if (!items[i].is_folder) {
+            if (!items[i].is_folder && !(items[i].is_read_only & FOLDER_LINK_TO_FOLDER)) {
                 thing.kind = find_kind(items[i].name, &thing.is_unsure);
                 thing.size = things_size(path, items[i].name, items[i].size);
             }
@@ -186,4 +190,8 @@ int things_find(const char* name) {
         }
     }
     return -1;
+}
+
+bool is_real_folder(const struct Thing* thing) {
+    return thing->kind == KIND_FOLDER && !thing->is_link;
 }

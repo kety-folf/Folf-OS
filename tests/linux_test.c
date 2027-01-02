@@ -19,6 +19,8 @@
 #include "streams.h"
 #include "string.h"
 #include "tasks.h"
+#include "other_files.h"
+#include "drive_image.h"
 
 #include <errno.h>
 #include <poll.h>
@@ -33,6 +35,9 @@
 #include <stdlib.h>
 #include <time.h>
 int chdir(const char* path);
+char* getcwd(char* text, size_t size);
+unsigned getuid();
+char* strcpy(char* to, const char* from);
 char* mkdtemp(char* text);
 long syscall(long number, ...);
 char* strstr(const char* text, const char* find);
@@ -47,6 +52,7 @@ char* strstr(const char* text, const char* find);
 // ---- The rest of the kernel ----
 
 #define NUM_SECTORS 20000
+static uint64_t disk_sectors = NUM_SECTORS;
 static uint8_t* disk;
 static int writes_left = -1; // -1 for no limit
 static uint32_t used_clusters;
@@ -56,14 +62,14 @@ static int memory_count_now = 0;
 
 static bool disk_read(struct BlockDevice* device, uint64_t sector, void* data) {
     (void) device;
-    CHECK(sector < NUM_SECTORS);
+    CHECK(sector < disk_sectors);
     memcpy(data, disk + sector * SECTOR_SIZE, SECTOR_SIZE);
     return true;
 }
 
 static bool disk_write(struct BlockDevice* device, uint64_t sector, const void* data) {
     (void) device;
-    CHECK(sector < NUM_SECTORS);
+    CHECK(sector < disk_sectors);
     if (writes_left == 0) return false;
     if (writes_left > 0) writes_left--;
     memcpy(disk + sector * SECTOR_SIZE, data, SECTOR_SIZE);
@@ -72,7 +78,7 @@ static bool disk_write(struct BlockDevice* device, uint64_t sector, const void* 
 
 static bool disk_read_many(struct BlockDevice* device, uint64_t sector, uint32_t count, void* data) {
     (void) device;
-    CHECK(count > 1 && count <= BLOCK_MOST_SECTORS && sector + count <= NUM_SECTORS);
+    CHECK(count > 1 && count <= BLOCK_MOST_SECTORS && sector + count <= disk_sectors);
     memcpy(data, disk + sector * SECTOR_SIZE, count * SECTOR_SIZE);
     return true;
 }
@@ -89,9 +95,18 @@ struct Location* location_current() { return &task.folder; }
 struct Drive* drives_get(int number) { (void) number; return &drive; }
 struct Drive* drives_find(const char* name) { return strcmp(name, "hd0") == 0 ? &drive : NULL; }
 static bool is_allowed = true;
+
+// The real ones are only used for links, owners and permissions.
+static struct Account account = { .name = "ben", .number = 1000 };
+static bool has_labels = false;
+const struct Account* accounts_find(const char* name) { return strcmp(name, "ben") == 0 ? &account : NULL; }
+const struct Account* accounts_find_number(uint32_t number) { return number == account.number ? &account : NULL; }
+#define permissions_check real_permissions_check
+#include "../src/impl/kernel/permissions.c"
+#undef permissions_check
 enum FatResult permissions_check(const struct Location* location, enum Access access) {
-    (void) location;
-    return is_allowed || access == ACCESS_READ ? FAT_OK : FAT_NOT_ALLOWED;
+    if (has_labels) return real_permissions_check(location, access);
+    return is_allowed || access == ACCESS_READ || access == ACCESS_SEE || access == ACCESS_RUN || access == ACCESS_ENTER ? FAT_OK : FAT_NOT_ALLOWED;
 }
 bool open_files_is_read(const struct Location* location, const struct FatEntry* entry) { (void) location; (void) entry; return false; }
 void tasks_yield() {}
@@ -122,7 +137,7 @@ static uint64_t clock_seconds = 1798854900;
 uint64_t clock_ms() { return clock_seconds * 1000; }
 const uint8_t* built_in_certificates(uint32_t* size) { *size = 12; return (const uint8_t*) "certificates"; }
 int64_t linux_get_priority(uint64_t a) { return a; }
-int64_t linux_get_user() { return 1000; }
+int64_t linux_get_user() { return account.number; }
 
 struct Console* console_current() { return NULL; }
 int console_number(const struct Console* console) { (void) console; return 0; }
@@ -840,7 +855,7 @@ static void test_special_cases() {
     CHECK(temporary >= 0 && fat_find(&drive.volume, "/tmp/tmpfAb3xYz", &entry) == FAT_OK);
     CHECK(run(87, ADDRESS("/tmp/tmpfAb3xYz"), 0, 0, 0) == 0 && run(1, temporary, ADDRESS(data), 100, 0) == 100 && run(3, temporary, 0, 0, 0) == 0);
 
-    // files have no permissions or links
+    // files have no permissions or links here
     CHECK(run(90, ADDRESS("/sub/new.txt"), 0600, 0, 0) == 0 && run(90, ADDRESS("none"), 0600, 0, 0) == -2);
     CHECK(run(91, folder, 0600, 0, 0) == 0 && run(91, 31, 0600, 0, 0) == -9 && run(268, folder, ADDRESS("new.txt"), 0600, 0) == 0);
     CHECK(run(89, ADDRESS("/sub/new.txt"), ADDRESS(data), 100, 0) == real(89, ADDRESS("/etc/passwd"), ADDRESS(data), 100, 0));
@@ -849,7 +864,7 @@ static void test_special_cases() {
 
     // without permission
     is_allowed = false;
-    CHECK(run(90, ADDRESS("/sub/new.txt"), 0600, 0, 0) == -13);
+    CHECK(run(90, ADDRESS("/sub/new.txt"), 0600, 0, 0) == -1);
     CHECK(run(2, ADDRESS("/sub/new.txt"), 1, 0, 0) == -13 && run(2, ADDRESS("/sub/new.txt"), 01000, 0, 0) == -13);
     CHECK(run(2, ADDRESS("x"), 0101, 0, 0) == -13 && run(87, ADDRESS("/sub/new.txt"), 0, 0, 0) == -13);
     CHECK(run(82, ADDRESS("/sub/new.txt"), ADDRESS("y"), 0, 0) == -13 && run(83, ADDRESS("y"), 0, 0, 0) == -13);
@@ -2215,10 +2230,242 @@ static void test_dates() {
     }
 }
 
-int main() {
+// ---- Links, owners and permissions ----
+// On a drive with ext4 or Btrfs, compared with what Linux does on its own drive.
+
+static const char* const link_names[] = { "a", "b", "c", "d", "e", "d/a", "d/b", "e/a", "e/d", "d/../b", "../out", "./c", "a/b", "d/e/a", "b/", "d/" };
+static const char* const link_targets[] = { "a", "b", "d", "e", "../out", "../top/d", "d/a", "../d", "missing", "./c", ".", "..", "../b", "e/a" };
+#define NUM_LINK_NAMES ((int) (sizeof(link_names) / sizeof(link_names[0])))
+
+static int link_step;
+static int64_t real_top;
+static const char* real_folder;
+static char drives_folder[250];
+static char link_text[200];
+
+static void same_link(int64_t ours, int64_t theirs) {
+    if (ours != theirs) {
+        printf("FAILED step %d: %s: %ld, and Linux says %ld\n", link_step, link_text, (long) ours, (long) theirs);
+        exit(1);
+    }
+}
+
+// With two paths, several things can be wrong, and it isn't the same one that is found first.
+static void same_if_done(int64_t ours, int64_t theirs) {
+    if (ours >= 0 || theirs >= 0) same_link(ours, theirs);
+}
+
+static void compare_links() {
+    static struct stat info[NUM_LINK_NAMES][2][2];
+    static int64_t results[NUM_LINK_NAMES][2];
+    char before[200];
+
+    memcpy(before, link_text, sizeof(before));
+    for (int i = 0; i < NUM_LINK_NAMES; i++) {
+        for (int keep = 0; keep < 2; keep++) {
+            struct stat* ours = &info[i][keep][0];
+            struct stat* theirs = &info[i][keep][1];
+
+            snprintf(link_text, sizeof(link_text), "%.150s, then %s %s", before, keep ? "lstat" : "stat", link_names[i]);
+            results[i][keep] = OURS(keep ? 6 : 4, ADDRESS(link_names[i]), ADDRESS(ours));
+            same_link(results[i][keep], real(keep ? 6 : 4, ADDRESS(link_names[i]), ADDRESS(theirs), 0, 0));
+            if (results[i][keep] != 0) continue;
+            same_link(ours->st_mode, theirs->st_mode);
+            same_link(ours->st_uid == account.number, theirs->st_uid == getuid());
+            if (!S_ISDIR(ours->st_mode)) { same_link(ours->st_nlink, theirs->st_nlink); same_link(ours->st_size, theirs->st_size); }
+            for (int j = 0; j < i * 2 + keep; j++) { // which ones are the same file?
+                if (results[j / 2][j % 2] == 0) same_link(info[j / 2][j % 2][0].st_ino == ours->st_ino, info[j / 2][j % 2][1].st_ino == theirs->st_ino);
+            }
+        }
+        for (int mode = 0; mode < 8 && link_step % 9 == 0; mode++) {
+            snprintf(link_text, sizeof(link_text), "%.150s, then access %s %d", before, link_names[i], mode);
+            same_link(OURS(21, ADDRESS(link_names[i]), mode), real(21, ADDRESS(link_names[i]), mode, 0, 0));
+        }
+    }
+}
+
+// We look at the whole path of the current folder each time, and Linux doesn't.
+static bool is_above(const char* name) {
+    char path[40] = ".";
+    struct stat info, above;
+
+    if (syscall(4, name, &info) != 0) return false;
+    for (int i = 0; i < 7; i++) {
+        CHECK(syscall(4, path, &above) == 0);
+        if (above.st_ino == info.st_ino) return true;
+        strcpy(path + strlen(path), "/..");
+    }
+    return false;
+}
+
+static void do_link_step() {
+    const char* name = link_names[rand() % NUM_LINK_NAMES];
+    const char* other = link_names[rand() % NUM_LINK_NAMES];
+    const char* target = link_targets[rand() % (sizeof(link_targets) / sizeof(link_targets[0]))];
+    char text[2][300] = { "", "" };
+    int call = rand() % 15;
+    bool is_root = getuid() == 0;
+    struct stat info;
+
+#define AS_LINUX(number, a, b, c, d) same_link(OURS(number, a, b, c, d), real(number, a, b, c, d))
+#define TELL(...) snprintf(link_text, sizeof(link_text), __VA_ARGS__)
+    switch (call) {
+        case 0: case 1: TELL("symlink %s at %s", target, name); AS_LINUX(88, ADDRESS(target), ADDRESS(name), 0, 0); break;
+        case 2: TELL("link %s at %s", name, other); same_if_done(OURS(86, ADDRESS(name), ADDRESS(other)), real(86, ADDRESS(name), ADDRESS(other), 0, 0)); break;
+        case 3: TELL("linkat %s at %s, followed", name, other); same_if_done(OURS(265, -100, ADDRESS(name), -100, ADDRESS(other), 0x400), syscall(265, -100, name, -100, other, 0x400) < 0 ? -errno : 0); break;
+        case 4: TELL("rename %s to %s", name, other);
+            // we never move a folder to another one
+            if (syscall(6, name, &info) == 0 && S_ISDIR(info.st_mode) && (strstr(name, "/") != NULL || strstr(other, "/") != NULL)) break;
+            same_if_done(OURS(82, ADDRESS(name), ADDRESS(other)), real(82, ADDRESS(name), ADDRESS(other), 0, 0)); break;
+        case 5: TELL("unlink %s", name); AS_LINUX(87, ADDRESS(name), 0, 0, 0); break;
+        case 6: TELL("rmdir %s", name); AS_LINUX(84, ADDRESS(name), 0, 0, 0); break;
+        case 7: TELL("mkdir %s", name); AS_LINUX(83, ADDRESS(name), link_step % 2 ? 0777 : 0700, 0, 0); break;
+        case 8: {
+            int mode = rand() % 3 == 0 ? rand() % 01000 : 0700 | rand() % 0100;
+            mode |= is_root ? 0200 : rand() % 10 == 0 ? 01000 : 0;
+            if (is_above(name)) break;
+            TELL("chmod %o %s", mode, name);
+            AS_LINUX(90, ADDRESS(name), mode, 0, 0);
+            break;
+        }
+        case 9: {
+            int64_t ours, theirs;
+            TELL("readlink %s", name);
+            ours = OURS(89, ADDRESS(name), ADDRESS(text[0]), 100);
+            theirs = real(89, ADDRESS(name), ADDRESS(text[1]), 100, 0);
+            same_link(ours, theirs);
+            CHECK(strcmp(text[0], text[1]) == 0);
+            break;
+        }
+        case 10: TELL("chdir %s", name); same_link(OURS(80, ADDRESS(name)), real(80, ADDRESS(name), 0, 0, 0));
+            CHECK(OURS(80, ADDRESS("/x/x/x/x/x/top")) == 0 && real(81, real_top, 0, 0, 0) == 0);
+            break;
+        case 11: { // give it to itself, which only its owner may do
+            TELL("lchown %s", name);
+            same_link(OURS(94, ADDRESS(name), account.number, -1), real(94, ADDRESS(name), getuid(), -1, 0));
+            break;
+        }
+        default: {
+            static const int flags[] = { 0, 1, 2, 0101, 0102, 0301, 01101, 01001, 0400000, 0400101, 0200000, 0600000, 02001, 02101 };
+            int flag = flags[rand() % (sizeof(flags) / sizeof(flags[0]))], mode = rand() % 2 ? 0666 : 0600;
+            TELL("open %s with %o", name, flag);
+            int64_t ours = OURS(2, ADDRESS(name), flag, mode), theirs = real(2, ADDRESS(name), flag, mode, 0);
+            same_link(ours < 0 ? ours : 0, theirs < 0 ? theirs : 0);
+            if (ours < 0) break;
+            snprintf(text[0], sizeof(text[0]), "text %d", rand());
+            if (flag & 3) same_link(OURS(1, ours, ADDRESS(text[0]), strlen(text[0])), real(1, theirs, ADDRESS(text[0]), strlen(text[0]), 0));
+            memset(text, 0, sizeof(text));
+            same_link(OURS(0, ours, ADDRESS(text[0]), 200), real(0, theirs, ADDRESS(text[1]), 200, 0));
+            CHECK(memcmp(text[0], text[1], 300) == 0);
+            if (rand() % 3 == 0 && !is_above(name)) {
+                TELL("open %s with %o, and fchmod", name, flag);
+                same_link(OURS(91, ours, 0640), real(91, theirs, 0640, 0, 0));
+            }
+            same_link(OURS(3, ours), real(3, theirs, 0, 0, 0));
+        }
+    }
+}
+
+static int count_allocated;
+static bool other_read_many(struct BlockDevice* of, uint64_t sector, uint32_t count, void* data) {
+    (void) of;
+    CHECK(sector + count <= disk_sectors);
+    memcpy(data, disk + sector * SECTOR_SIZE, count * SECTOR_SIZE);
+    return true;
+}
+
+static void test_links(const char* name, int seed) {
+    static struct Drive installed = { .name = "hd9" };
+    uint8_t* fat_disk = disk;
+    struct BlockDevice fat_device = device;
+    char path[300];
+
+    srand(seed);
+    snprintf(path, sizeof(path), "%s/%s.drive", drives_folder, name);
+    disk = load_drive_image(path, &disk_sectors);
+    CHECK(disk != NULL);
+    device.num_sectors = disk_sectors;
+    device.read_many = other_read_many;
+    count_allocated = memory_count_now;
+    CHECK(other_mount(&drive.volume, &device, 0, disk_sectors) && drive.volume.can_write);
+    memset(&task, 0, sizeof(task));
+    task.folder = (struct Location) { .drive = &drive, .path = "/" };
+    task.linux_program = calloc(1, sizeof(struct LinuxProgram));
+    task.linux_program->input = &window;
+    task.linux_program->forbidden = 022;
+    task.linux_thread = calloc(1, sizeof(struct LinuxThread));
+    has_labels = true;
+    account.number = getuid() == 0 ? 0 : getuid();
+    permissions_set_user(&installed, "ben", true);
+    fat_use_owner(permissions_get_owner);
+
+    // both start in an empty folder
+    real(95, 022, 0, 0, 0);
+    for (int i = 0; i < 6; i++) { // deep enough that no link leads out of it
+        const char* part = i < 5 ? "x" : "top";
+        CHECK(OURS(83, ADDRESS(part), 0777) == 0 && OURS(92, ADDRESS(part), account.number, account.number) == 0 && OURS(80, ADDRESS(part)) == 0);
+        CHECK(real(83, ADDRESS(part), 0777, 0, 0) == 0 && real(80, ADDRESS(part), 0, 0, 0) == 0);
+    }
+    CHECK(OURS(90, ADDRESS("/"), 0755) == 0 && OURS(92, ADDRESS("/"), account.number, account.number) == 0);
+    permissions_set_user(&installed, "ben", getuid() == 0);
+    CHECK((real_top = real(2, ADDRESS("."), 0200000, 0, 0)) >= 0 && real(81, real_top, 0, 0, 0) == 0);
+
+    for (link_step = 0; link_step < 700; link_step++) {
+        do_link_step();
+        if (link_step % 3 == 0) compare_links(); // it takes a while
+        if (rand() % 200 == 0) {
+            CHECK(fat_set_clean(&drive.volume));
+            other_unmount(&drive.volume);
+            CHECK(other_mount(&drive.volume, &device, 0, disk_sectors) && drive.volume.can_write);
+        }
+    }
+    real(3, real_top, 0, 0, 0);
+    CHECK(chdir(real_folder) == 0 && system("chmod -R u+rwx x; rm -rf x") == 0);
+
+    // things that only admins can do
+    struct stat info;
+    permissions_set_user(&installed, "ben", false);
+    account.number = 1000;
+    permissions_set_user(&installed, "ben", true);
+    CHECK(OURS(92, ADDRESS("/"), 1000, 1000) == 0);
+    permissions_set_user(&installed, "ben", false);
+    CHECK(OURS(2, ADDRESS("/own"), 0101, 0666) >= 0);
+    CHECK(OURS(92, ADDRESS("/own"), 1001, -1) == -1);
+    permissions_set_user(&installed, "ben", true);
+    CHECK(OURS(92, ADDRESS("/own"), 1001, 70000) == 0 && OURS(4, ADDRESS("/own"), ADDRESS(&info)) == 0 && info.st_uid == 1001 && info.st_gid == 70000);
+    permissions_set_user(&installed, "ben", false);
+    CHECK(OURS(90, ADDRESS("/own"), 0600) == -1 && OURS(2, ADDRESS("/own"), 1) == -13 && OURS(2, ADDRESS("/own"), 0) >= 0);
+
+    linux_close_all(task.linux_program);
+    free(task.linux_program);
+    free(task.linux_thread);
+    CHECK(fat_set_clean(&drive.volume));
+    other_unmount(&drive.volume);
+    CHECK(memory_count_now == count_allocated);
+    fat_use_owner(NULL);
+    has_labels = false;
+    account.number = 1000;
+    free(disk);
+    disk = fat_disk;
+    disk_sectors = NUM_SECTORS;
+    device = fat_device;
+}
+
+int main(int argc, char** argv) {
     char folder[] = "/tmp/folf-linux-XXXXXX";
     disk = malloc(NUM_SECTORS * SECTOR_SIZE);
+    CHECK(getcwd(drives_folder, 200) != NULL);
+    strcpy(drives_folder + strlen(drives_folder), "/tests/drives");
     CHECK(mkdtemp(folder) != NULL && chdir(folder) == 0);
+    real_folder = folder;
+
+    bool is_only_links = argc == 4; // linux_test links <first> <count>, to try more of them
+    int first = is_only_links ? atoi(argv[2]) : 1;
+    for (int seed = first; seed < first + (is_only_links ? atoi(argv[3]) : 1); seed++) {
+        test_links("ext4-new", seed);
+        test_links("btrfs", seed);
+    }
+    if (is_only_links) return 0;
 
     test_locks();
     test_program_locks();

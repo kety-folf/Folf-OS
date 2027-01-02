@@ -91,6 +91,9 @@ enum LinuxCall {
     CALL_readlink = 89,
     CALL_chmod = 90,
     CALL_fchmod = 91,
+    CALL_chown = 92,
+    CALL_fchown = 93,
+    CALL_lchown = 94,
     CALL_umask = 95,
     CALL_gettimeofday = 96,
     CALL_getrlimit = 97,
@@ -138,6 +141,7 @@ enum LinuxCall {
     CALL_waitid = 247,
     CALL_openat = 257,
     CALL_mkdirat = 258,
+    CALL_fchownat = 260,
     CALL_newfstatat = 262,
     CALL_unlinkat = 263,
     CALL_renameat = 264,
@@ -170,6 +174,7 @@ enum LinuxCall {
     CALL_memfd_create = 319,
     CALL_close_range = 436,
     CALL_faccessat2 = 439,
+    CALL_fchmodat2 = 452,
     CALL_epoll_pwait2 = 441,
 };
 
@@ -178,7 +183,6 @@ enum LinuxCall {
 #define CLOSE_ON_START 02000000 // O_CLOEXEC
 #define KEEP_LINK 0x100 // AT_SYMLINK_NOFOLLOW
 #define REMOVE_FOLDER 0x200 // AT_REMOVEDIR
-#define NEW_FILE_LIMITS 022
 
 // These two can block other signals while they wait.
 static int64_t wait_time(uint64_t address, uint64_t count, uint64_t time, uint64_t signals, uint64_t size) {
@@ -221,9 +225,9 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         // files
         case CALL_read: return linux_read(a, b, c);
         case CALL_write: return linux_write(a, b, c);
-        case CALL_open: return linux_open(HERE, a, b);
-        case CALL_openat: return linux_open(a, b, c);
-        case CALL_creat: return linux_open(HERE, a, CREATE_FLAGS);
+        case CALL_open: return linux_open(HERE, a, b, c);
+        case CALL_openat: return linux_open(a, b, c, d);
+        case CALL_creat: return linux_open(HERE, a, CREATE_FLAGS, b);
         case CALL_close: return linux_close(a);
         case CALL_close_range: return linux_close_range(a, b, c);
         case CALL_lseek: return linux_seek(a, b, c);
@@ -297,25 +301,30 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_faccessat2: return linux_check_access(a, b, c);
         case CALL_readlink: return linux_read_link(HERE, a, b, (int) c);
         case CALL_readlinkat: return linux_read_link(a, b, c, (int) d);
-        case CALL_chmod: return linux_set_access(HERE, a, b);
-        case CALL_fchmodat: return linux_set_access(a, b, c);
+        case CALL_chmod: return linux_set_access(HERE, a, b, 0);
+        case CALL_fchmodat: return linux_set_access(a, b, c, 0);
+        case CALL_fchmodat2: return linux_set_access(a, b, c, d);
+        case CALL_chown: return linux_set_owner(HERE, a, b, c, 0);
+        case CALL_lchown: return linux_set_owner(HERE, a, b, c, KEEP_LINK);
+        case CALL_fchownat: return linux_set_owner(a, b, c, d, e);
+        case CALL_fchown: return linux_set_open_owner(a, b, c);
         case CALL_fchmod: return linux_set_open_access(a, b);
-        case CALL_utimensat: return linux_set_times(a, b, c);
+        case CALL_utimensat: return linux_set_times(a, b, c, d);
         case CALL_fadvise64: // only advice
             return linux_get_file(a) != NULL ? 0 : LINUX_BAD_FILE;
         case CALL_getdents64: return linux_list_folder(a, b, c);
-        case CALL_mkdir: return linux_make_folder(HERE, a);
-        case CALL_mkdirat: return linux_make_folder(a, b);
+        case CALL_mkdir: return linux_make_folder(HERE, a, b);
+        case CALL_mkdirat: return linux_make_folder(a, b, c);
         case CALL_unlink: return linux_remove(HERE, a, false);
         case CALL_rmdir: return linux_remove(HERE, a, true);
         case CALL_unlinkat: return linux_remove(a, b, c & REMOVE_FOLDER);
         case CALL_rename: return linux_rename(HERE, a, HERE, b, 0);
         case CALL_renameat: return linux_rename(a, b, c, d, 0);
         case CALL_renameat2: return linux_rename(a, b, c, d, e);
-        case CALL_link: return linux_add_name(HERE, a, HERE, b);
-        case CALL_linkat: return linux_add_name(a, b, c, d);
-        case CALL_symlink:
-        case CALL_symlinkat: return LINUX_NOT_PERMITTED; // as Linux says for such drives
+        case CALL_link: return linux_add_name(HERE, a, HERE, b, 0);
+        case CALL_linkat: return linux_add_name(a, b, c, d, e);
+        case CALL_symlink: return linux_make_link(a, HERE, b);
+        case CALL_symlinkat: return linux_make_link(a, b, c);
         case CALL_memfd_create: return linux_make_memory_file(a, b);
         case CALL_getcwd: return linux_get_folder(a, b);
         case CALL_chdir: return linux_change_folder(a);
@@ -375,7 +384,11 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_kill: return linux_send_signal((int) a, b);
         case CALL_tkill: return linux_send_thread_signal(-1, (int) a, b);
         case CALL_tgkill: return (int) a > 0 ? linux_send_thread_signal((int) a, (int) b, c) : LINUX_BAD_VALUE;
-        case CALL_umask: return NEW_FILE_LIMITS; // files have no permissions of their own
+        case CALL_umask: {
+            uint32_t old = tasks_current()->linux_program->forbidden;
+            tasks_current()->linux_program->forbidden = a & 0777;
+            return old;
+        }
 
         // other programs
         case CALL_fork:

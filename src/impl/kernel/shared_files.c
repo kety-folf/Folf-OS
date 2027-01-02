@@ -323,6 +323,50 @@ enum FatResult shared_files_set_read_only(struct Drive* drive, const struct FatE
     return file != NULL ? shared_file_set_read_only(file, is_read_only) : fat_set_read_only(&drive->volume, entry, is_read_only);
 }
 
+// On these drives, a file without a name can still change.
+enum FatResult shared_file_set_mode(struct SharedFile* file, uint16_t mode) {
+    enum FatResult result = fat_set_mode(&file->drive->volume, &file->entry, mode);
+
+    if (result == FAT_OK) {
+        file->entry.mode = mode;
+        file->entry.is_read_only = (mode & 0222) == 0;
+    }
+    return result;
+}
+
+enum FatResult shared_files_set_mode(struct Drive* drive, const struct FatEntry* entry, uint16_t mode) {
+    struct SharedFile* file = find(drive, entry);
+
+    return file != NULL ? shared_file_set_mode(file, mode) : fat_set_mode(&drive->volume, entry, mode);
+}
+
+enum FatResult shared_file_set_owner(struct SharedFile* file, uint32_t user, uint32_t group) {
+    enum FatResult result = fat_set_owner(&file->drive->volume, &file->entry, user, group);
+
+    if (result == FAT_OK) {
+        file->entry.user = user;
+        file->entry.group = group;
+        file->entry.mode &= ~06000; // as the drive does it
+    }
+    return result;
+}
+
+enum FatResult shared_files_set_owner(struct Drive* drive, const struct FatEntry* entry, uint32_t user, uint32_t group) {
+    struct SharedFile* file = find(drive, entry);
+
+    return file != NULL ? shared_file_set_owner(file, user, group) : fat_set_owner(&drive->volume, entry, user, group);
+}
+
+enum FatResult shared_files_add_name(struct Drive* drive, const struct FatEntry* entry, const char* path) {
+    struct SharedFile* file = find(drive, entry);
+    enum FatResult result = fat_add_name(&drive->volume, entry, path);
+
+    if (result == FAT_OK && file != NULL) {
+        file->entry.names++;
+    }
+    return result;
+}
+
 enum FatResult shared_files_set_date(struct Drive* drive, const struct FatEntry* entry, uint32_t date) {
     struct SharedFile* file = find(drive, entry);
 
@@ -335,7 +379,11 @@ enum FatResult shared_files_set_date(struct Drive* drive, const struct FatEntry*
 }
 
 // Another file can get the place where its name was.
-static void set_removed(struct SharedFile* file) {
+static void lose_name(struct SharedFile* file) {
+    if (file->entry.names > 1) {
+        file->entry.names--; // it still has another one
+        return;
+    }
     file->is_removed = true;
     file->entry.last_index = UINT32_MAX;
 }
@@ -349,7 +397,8 @@ enum FatResult shared_files_remove(struct Drive* drive, const struct FatEntry* e
 
     enum FatResult result = fat_remove_name(&drive->volume, entry);
     if (result == FAT_OK) {
-        set_removed(file);
+        file->entry.names = entry->names; // Linux may have known more than when it was opened
+        lose_name(file);
     }
     return result;
 }
@@ -366,7 +415,10 @@ enum FatResult shared_files_rename(struct Drive* drive, struct FatEntry* entry, 
     // what is on the disk must be up to date, since that gets copied
     if (file != NULL) {
         result = shared_file_save(file);
-        *entry = file->entry;
+        entry->cluster = file->entry.cluster; // it may have been opened by another name
+        entry->size = file->entry.size;
+        entry->written = file->entry.written;
+        entry->changed = file->entry.changed;
     }
     if (result == FAT_OK) {
         result = fat_rename(&drive->volume, entry, path, replaced);
@@ -376,7 +428,8 @@ enum FatResult shared_files_rename(struct Drive* drive, struct FatEntry* entry, 
     }
 
     if (old != NULL) {
-        set_removed(old);
+        old->entry.names = replaced->names;
+        lose_name(old);
     } else if (replaced != NULL) {
         struct FatChain chain = fat_chain_start(&drive->volume, replaced);
         result = fat_chain_free(&chain);

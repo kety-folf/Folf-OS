@@ -5,6 +5,7 @@
 #include "files/work.h"
 #include "../lib/clipboard.h"
 #include "../lib/folder.h"
+#include "../lib/links.h"
 #include "../lib/paint.h"
 #include "../lib/picture.h"
 #include "../lib/words.h"
@@ -82,7 +83,8 @@ static void add_count(char* text, size_t size, int count) {
 }
 
 static const char* result_text(int64_t result) {
-    return result == WORK_STOPPED ? "stopped" : result == WORK_INSIDE_ITSELF ? "a folder can't go into itself" : problem_name(result);
+    return result == WORK_STOPPED ? "stopped" : result == WORK_INSIDE_ITSELF ? "a folder can't go into itself"
+        : result == PROBLEM_NO_LINKS ? "only ext4 and Btrfs drives can have links" : problem_name(result);
 }
 
 // "cat.png: the disk is full"
@@ -730,7 +732,7 @@ static bool take_names(char* names, size_t* used) {
         }
         memcpy(names + *used, things[i].name, length);
         *used += length;
-        if (things[i].kind == KIND_FOLDER) {
+        if (is_real_folder(&things[i])) {
             names[(*used)++] = '/';
         }
         names[(*used)++] = '\0';
@@ -1058,6 +1060,38 @@ static void show_drive(int number) {
     dialog_details(drive->name, &details);
 }
 
+// Whose it is, and what the owner, the group and others can do
+static void add_access(struct Details* details, const char* path, bool is_folder) {
+    static struct PathDetails access;
+
+    if (path_details(path, &access) != 0) {
+        return;
+    }
+    if (access.is_link) {
+        add_text(details_add(details, "Link to"), PATH_SIZE, access.target);
+    }
+    if (!access.has_access) {
+        return;
+    }
+    add_text(details_add(details, "Owner"), PATH_SIZE, access.user_name);
+    if (!access.is_link) {
+        static const char letters[] = "rwxrwxrwx";
+        char text[12] = "";
+        int length = 0;
+
+        for (int i = 0; i < 9; i++) {
+            text[length++] = access.mode >> (8 - i) & 1 ? letters[i] : '-';
+            if (i % 3 == 2 && i < 8) {
+                text[length++] = ' ';
+            }
+        }
+        add_text(details_add(details, "Access"), PATH_SIZE, text);
+    }
+    if (access.names > 1 && !access.is_link && !is_folder) {
+        add_number(details_add(details, "Names"), PATH_SIZE, access.names);
+    }
+}
+
 static void show_folder_properties(const char* path, const struct Thing* thing) {
     struct Details details = { .count = 0 };
     struct Contents contents = { .bytes = 0 };
@@ -1075,6 +1109,7 @@ static void show_folder_properties(const char* path, const struct Thing* thing) 
     if (date[0] != '\0') {
         add_text(details_add(&details, "Changed"), PATH_SIZE, date + (date[0] == ' '));
     }
+    add_access(&details, path, true);
     dialog_details(thing != NULL ? thing->name : path_name(path)[0] != '\0' ? path_name(path) : path, &details);
 }
 
@@ -1092,6 +1127,7 @@ static void show_file_properties(const char* path, const struct Thing* thing) {
     if (thing->is_read_only) {
         add_text(details_add(&details, "Read-only"), PATH_SIZE, "Yes, so it can't be changed");
     }
+    add_access(&details, path, false);
     dialog_details(thing->name, &details);
 }
 
@@ -1108,7 +1144,7 @@ static void show_many_properties(int count) {
         if (!things[i].is_marked) {
             continue;
         }
-        if (things[i].kind != KIND_FOLDER) {
+        if (!is_real_folder(&things[i])) {
             contents.files++;
             contents.bytes += things[i].size;
             continue;
