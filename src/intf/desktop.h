@@ -33,6 +33,23 @@ bool desktop_end_trial(bool is_good);
 // folder. Both can be up to PATH_SIZE. False if there is no desktop.
 bool desktop_open_window(const char* program, const char* file);
 
+// Windows whose programs draw every pixel (see pixel_windows.h, which also checks what
+// programs ask for). They have the same frame as all others. The owner is the first thread of
+// a program, and can only use its own windows. What the window became is written back.
+struct Task;
+struct PixelWindow;
+struct PixelPart;
+struct PixelEvent;
+int desktop_open_pixels(struct Task* owner, struct PixelWindow* wanted); // its number, or 0
+bool desktop_change_pixels(const struct Task* owner, uint64_t number, struct PixelWindow* wanted, uint32_t what);
+bool desktop_show_pixels(const struct Task* owner, uint64_t number, const struct PixelPart* part);
+bool desktop_close_pixels(const struct Task* owner, uint64_t number);
+void desktop_close_all_pixels(const struct Task* owner);
+void desktop_read_pointer(struct PixelEvent* event); // where it is, and what is held down
+
+// Start the X11 server soon, if it isn't running (see x11.h). False without a desktop.
+bool desktop_start_x11();
+
 // For a command line in a window: leave the desktop.
 void desktop_end(enum DesktopEnd end);
 

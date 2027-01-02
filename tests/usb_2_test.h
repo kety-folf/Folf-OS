@@ -241,14 +241,14 @@ static void run_chip() {
     for (int i = 0; i < num_held; i++) work(head_at(held[i]), false);
     uint32_t link = CHIP(0x18) | 2;
     if (!(command & 1 << 6)) num_held = 0;
-    do {
+    if (!(status & 1 << 5)) do { // some wait until the driver has seen that they told it
         volatile uint32_t* head = head_at(link);
         work(head, false);
         CHECK(num_held < 200);
         held[num_held++] = link;
         link = head[0];
     } while (link != (CHIP(0x18) | 2));
-    if (command & 1 << 6) {
+    if (command & 1 << 6 && !(status & 1 << 5)) {
         if (++told_in >= TOLD_AFTER) { told_in = 0; num_held = 0; CHIP(0) = command & ~(1u << 6); CHIP(4) |= 1 << 5; }
     }
 

@@ -14,6 +14,7 @@
 #include "keyboard.h"
 #include "pages.h"
 #include "permissions.h"
+#include "pixel_windows.h"
 #include "print.h"
 #include "processors.h"
 #include "net.h"
@@ -948,6 +949,7 @@ static void end(enum Ending ending, int exit_code) {
     linux_program_end(tasks_current());
     game_end();
     app_screen_end();
+    pixel_windows_end();
     stream_release(tasks_current()->input);
     stream_release(tasks_current()->output);
     tasks_current()->input = NULL;

@@ -61,6 +61,40 @@ the wheel of the mouse, and a question before the window closes. The [text edito
 Links, owners and permissions are in [links.h](../programs/lib/links.h), from Folf-OS 3.3 on. They
 only work on ext4 and Btrfs drives. In a folder, a link is shown as a file.
 
+A program can open windows of its own and draw every pixel with
+[pixels.h](../programs/lib/pixels.h), for Folf-OS 3.5 or newer. It hears where the mouse is and when keys
+go down and up. Folf-OS draws the frame, and its buttons work by themselves: a program only hears
+that someone wants to close the window.
+
+```c
+#include "connect.h"
+#include "pixels.h"
+
+static uint32_t colors[100 * 300];
+
+int main() {
+    struct PixelWindow window = { .x = PIXELS_ANYWHERE, .width = 300, .height = 100, .title = "Blue" };
+    struct PixelPart all = { 0, 0, 300, 100, 300, colors };
+    struct PixelEvent event = { 0 };
+    int mine = MY_WINDOWS;
+
+    for (int i = 0; i < 300 * 100; i++) {
+        colors[i] = 0x2040C0;
+    }
+    int number = pixels_open(&window);
+    if (number < 0) {
+        print("This needs the desktop.\n");
+        return 1;
+    }
+    pixels_show(number, &all);
+    while (event.kind != PIXELS_ASK_CLOSE) {
+        wait_for_any(&mine, 1, 10000);
+        pixels_next_event(&event);
+    }
+    return 0;
+}
+```
+
 To start other programs, or to read what `|` and `<` give, there is
 [start.h](../programs/lib/start.h), for Folf-OS 1.4 or newer. What you `print` goes to
 the right place by itself.
@@ -115,6 +149,7 @@ freed, and files it hadn't finished writing are thrown away.
 | `kernel/system_calls.c` | Does what programs ask for |
 | `kernel/program_call.c` | Input, output and starting other programs |
 | `kernel/open_files.c` | Files and pipes that a program has open |
+| `kernel/pixel_windows.c` | Windows that a program draws itself |
 | `kernel/app_screen.c` | Whole windows of text, and all keys |
 | `kernel/web_call.c` | Gets something from the web for a program |
 | `X86_64/user_memory.c` | A program's memory |

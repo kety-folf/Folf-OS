@@ -78,6 +78,13 @@ static volatile uint8_t desktop_keys[DESKTOP_KEYS];
 static volatile size_t desktop_start = 0;
 static volatile size_t desktop_end = 0;
 
+// Each key as it goes down and up, for the programs of some windows
+#define RAW_KEYS 64
+static volatile bool is_raw_wanted = false;
+static volatile struct RawKey raw_keys[RAW_KEYS];
+static volatile size_t raw_start = 0;
+static volatile size_t raw_end = 0;
+
 // Keys come from interrupts of the first processor, and the desktop types on any of them.
 static volatile bool is_adding = false;
 
@@ -229,6 +236,39 @@ static bool handle_desktop_key(uint8_t key, bool was_extended, bool pressed) {
     return true;
 }
 
+uint8_t keyboard_held() {
+    return (left_shift || right_shift ? 1 : 0) | (caps_lock ? 2 : 0) | (left_control || right_control ? 4 : 0) | (alt ? 8 : 0);
+}
+
+static void add_raw_key(uint8_t key, bool was_extended, bool pressed) {
+    size_t next = (raw_end + 1) % RAW_KEYS;
+
+    if (next != raw_start) {
+        raw_keys[raw_end].key = key | (was_extended ? RAW_EXTENDED : 0);
+        raw_keys[raw_end].is_pressed = pressed;
+        raw_keys[raw_end].held = keyboard_held();
+        raw_end = next;
+    }
+}
+
+void keyboard_keep_raw(bool is_wanted) {
+    if (is_wanted && !is_raw_wanted) {
+        raw_start = raw_end;
+    }
+    is_raw_wanted = is_wanted;
+}
+
+bool keyboard_next_raw(struct RawKey* key) {
+    if (raw_start == raw_end) {
+        return false;
+    }
+    key->key = raw_keys[raw_start].key;
+    key->is_pressed = raw_keys[raw_start].is_pressed;
+    key->held = raw_keys[raw_start].held;
+    raw_start = (raw_start + 1) % RAW_KEYS;
+    return true;
+}
+
 static bool is_crashing = false;
 
 void keyboard_start_crash() {
@@ -244,6 +284,9 @@ void keyboard_handle_key(uint8_t key, bool was_extended, bool pressed) {
     }
     if (handle_desktop_key(key, was_extended, pressed)) {
         return;
+    }
+    if (is_raw_wanted) {
+        add_raw_key(key, was_extended, pressed);
     }
     handle_game_key(get_game_key(key, was_extended), pressed);
 

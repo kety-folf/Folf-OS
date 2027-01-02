@@ -75,6 +75,7 @@ static uint32_t numbers[4] __attribute__((aligned(8)));
 #define WAIT 0
 #define WAKE 1
 #define MOVE 3
+#define WAKE_CHANGE 5
 #define MOVE_IF 4
 #define WAIT_BITS 9
 #define WAKE_BITS 10
@@ -178,6 +179,25 @@ static void test_wake() {
     CHECK(use(ADDRESS(&numbers[1]), MOVE, 0, INT32_MAX, ADDRESS(&numbers[2]), 0) == 0);
     CHECK(use(ADDRESS(&numbers[1]), MOVE, 0, 1, ADDRESS(&numbers[2]) + 2, 0) == LINUX_BAD_VALUE);
     CHECK(use(ADDRESS(&numbers[2]), WAKE, INT32_MAX, 0, 0, 0) == 3);
+
+    // change the second number, and wake those who wait for it too if it was as it should be
+#define CHANGE(what, value, test, with) ((uint32_t) (what) << 28 | (uint32_t) (test) << 24 | ((value) & 0xFFF) << 12 | ((with) & 0xFFF))
+    put(waiting[0], 1, UINT32_MAX, 1);
+    put(waiting[1], 2, UINT32_MAX, 2);
+    numbers[2] = 2;
+    CHECK(use(ADDRESS(&numbers[1]), WAKE_CHANGE | PRIVATE, 1, 1, ADDRESS(&numbers[2]), CHANGE(0, 0, 4, 2)) == 1 && numbers[2] == 0);
+    CHECK(waiting[0]->linux_thread->waits_for == 0 && waiting[1]->linux_thread->waits_for != 0);
+    CHECK(use(ADDRESS(&numbers[1]), WAKE_CHANGE, 1, 1, ADDRESS(&numbers[2]), CHANGE(1, -5, 0, 0)) == 1 && numbers[2] == (uint32_t) -5);
+    CHECK(waiting[1]->linux_thread->waits_for == 0);
+    put(waiting[1], 2, UINT32_MAX, 2);
+    CHECK(use(ADDRESS(&numbers[1]), WAKE_CHANGE, 1, 1, ADDRESS(&numbers[2]), CHANGE(0, 12, 2, -4)) == 1 && numbers[2] == 12);
+    CHECK(use(ADDRESS(&numbers[1]), WAKE_CHANGE, 1, 1, ADDRESS(&numbers[2]), CHANGE(2, 3, 5, 13)) == 0 && numbers[2] == 15);
+    CHECK(use(ADDRESS(&numbers[1]), WAKE_CHANGE, 1, 1, ADDRESS(&numbers[2]), CHANGE(3 | 8, 1, 1, 15)) == 0 && numbers[2] == 13);
+    CHECK(use(ADDRESS(&numbers[1]), WAKE_CHANGE, 1, 1, ADDRESS(&numbers[2]), CHANGE(4, 1, 3, 12)) == 0 && numbers[2] == 12);
+    CHECK(use(ADDRESS(&numbers[1]), WAKE_CHANGE, 1, 1, ADDRESS(&numbers[2]), CHANGE(5, 1, 3, 12)) == LINUX_UNKNOWN_CALL);
+    CHECK(use(ADDRESS(&numbers[1]), WAKE_CHANGE, 1, 1, ADDRESS(&numbers[2]), CHANGE(1, 1, 6, 12)) == LINUX_UNKNOWN_CALL);
+    CHECK(use(ADDRESS(&numbers[1]), WAKE_CHANGE, 1, 1, ADDRESS(&numbers[2]) + 1, 0) == LINUX_BAD_VALUE && numbers[2] == 12);
+    CHECK(use(ADDRESS(&numbers[1]), WAKE_CHANGE, 1, 1, 16, 0) == LINUX_BAD_ADDRESS);
 
     // in shared memory, another program can wait for the same number, at another address
     shared_start = ADDRESS(numbers); shared_real = 0x7000;

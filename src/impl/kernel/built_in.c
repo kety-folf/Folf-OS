@@ -16,6 +16,8 @@ extern const uint8_t taskmanager_start[];
 extern const uint8_t taskmanager_end[];
 extern const uint8_t disks_start[];
 extern const uint8_t disks_end[];
+extern const uint8_t x11_start[];
+extern const uint8_t x11_end[];
 extern const uint8_t edit_start[];
 extern const uint8_t edit_end[];
 extern const uint8_t certificates_start[];
@@ -34,6 +36,7 @@ static const struct {
     { "taskmanager", "Task manager", taskmanager_start, taskmanager_end },
     { "edit", "Text editor", edit_start, edit_end },
     { "disks", "Disks", disks_start, disks_end },
+    { "x11", "Windows of Linux programs", x11_start, x11_end },
 };
 
 const uint8_t* built_in_certificates(uint32_t* size) {

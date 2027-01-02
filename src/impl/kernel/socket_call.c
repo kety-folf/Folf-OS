@@ -2,12 +2,14 @@
 #include "keyboard.h"
 #include "net.h"
 #include "open_files.h"
+#include "pixel_windows.h"
 #include "sockets.h"
 #include "streams.h"
 #include "string.h"
 #include "tasks.h"
 #include "timer.h"
 #include "user_memory.h"
+#include "x11.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -15,6 +17,7 @@
 #define NAME_SIZE 256
 #define MOST_TO_WAIT_FOR 32
 #define MY_INPUT -1
+#define MY_WINDOWS -2
 #define MOST_WAITING 16
 
 // Names of our own programs start with a zero, so that they never look like the path
@@ -69,6 +72,9 @@ int64_t socket_call_connect(uint64_t name_address, uint64_t port) {
         if (result != 0) {
             return result;
         }
+        if (x11_is_server(&to) && !x11_is_allowed()) {
+            return PROBLEM_NOBODY;
+        }
     } else {
         result = problem_from_stream(socket_find(name, addresses, &count));
         if (result != 0 || tasks_current()->is_stop_wanted) {
@@ -120,6 +126,9 @@ int64_t socket_call_serve(uint64_t name_address, uint64_t port) {
         if (problem != 0) {
             return problem;
         }
+        if (x11_is_server(&address) && !x11_is_allowed()) {
+            return PROBLEM_NAME_TAKEN;
+        }
     } else if (name_address != 0) {
         if (strcmp(name, "localhost") != 0) {
             return PROBLEM_BAD_CALL;
@@ -155,6 +164,10 @@ int64_t socket_call_accept(uint64_t number) {
 
 // Returns 1, 0 or a problem.
 static int64_t is_ready(int32_t number) {
+    if (number == MY_WINDOWS) {
+        return pixel_events_waiting();
+    }
+
     const struct Stream* stream = number == MY_INPUT ? tasks_current()->input : open_files_get_pipe(number, false);
 
     if (stream != NULL) {

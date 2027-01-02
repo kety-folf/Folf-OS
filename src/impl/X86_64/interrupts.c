@@ -56,7 +56,7 @@ void interrupts_init_processor() {
         .limit = sizeof(idt) - 1,
         .base = (uint64_t) idt,
     };
-    __asm__ volatile ("lidt %0" : : "m"(pointer));
+    __asm__ volatile ("lidt %0" : : "m"(pointer) : "memory");
 }
 
 void interrupts_set_processor_handler(uint8_t vector, InterruptHandler handler) {
@@ -117,7 +117,7 @@ uint8_t interrupts_irq_vector(uint8_t irq) {
 }
 
 void interrupts_enable() {
-    __asm__ volatile ("sti");
+    __asm__ volatile ("sti" : : : "memory");
 }
 
 void interrupts_end_irq(uint8_t irq) {
@@ -135,7 +135,7 @@ void interrupts_end_irq(uint8_t irq) {
 static uint8_t held_irqs[2];
 
 static void set_priority(uint64_t priority) {
-    __asm__ volatile ("mov %0, %%cr8" : : "r"(priority));
+    __asm__ volatile ("mov %0, %%cr8" : : "r"(priority) : "memory");
 }
 
 void interrupts_hold() {

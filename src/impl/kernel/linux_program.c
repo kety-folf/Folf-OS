@@ -1,5 +1,6 @@
 #include "console.h"
 #include "linux_program.h"
+#include "desktop.h"
 #include "elf.h"
 #include "folder_call.h"
 #include "linux_calls.h"
@@ -12,10 +13,11 @@
 #include "string.h"
 #include "terminals.h"
 #include "timer.h"
+#include "x11.h"
 #include "user_memory.h"
 
 #define TEXTS_SIZE (40 * PAGE_SIZE) // of the stack, for arguments and settings
-#define NORMAL_SETTINGS 5
+#define NORMAL_SETTINGS 6
 
 // What the kernel tells a program when it starts, as pairs of a number and a value
 enum StartValue {
@@ -106,6 +108,9 @@ static bool fill_stack(struct Task* task, const struct LinuxImage* image, const 
         list[count++] = push_text(&stack, "PWD=", location_current()->path);
         list[count++] = push_text(&stack, "PATH=", LINUX_PROGRAMS ":/programs");
         list[count++] = push_text(&stack, "TERM=", "linux"); // see linux_screen.c
+        if (desktop_is_running() && x11_is_allowed()) {
+            list[count++] = push_text(&stack, "DISPLAY=", ":0"); // see x11.h
+        }
     }
     list[count++] = 0;
 

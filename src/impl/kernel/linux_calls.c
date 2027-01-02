@@ -102,12 +102,22 @@ enum LinuxCall {
     CALL_times = 100,
     CALL_getuid = 102,
     CALL_getgid = 104,
+    CALL_setuid = 105,
+    CALL_setgid = 106,
     CALL_geteuid = 107,
     CALL_getegid = 108,
     CALL_setpgid = 109,
     CALL_getppid = 110,
     CALL_getpgrp = 111,
     CALL_setsid = 112,
+    CALL_setreuid = 113,
+    CALL_setregid = 114,
+    CALL_getgroups = 115,
+    CALL_setgroups = 116,
+    CALL_setresuid = 117,
+    CALL_getresuid = 118,
+    CALL_setresgid = 119,
+    CALL_getresgid = 120,
     CALL_getpgid = 121,
     CALL_setfsuid = 122,
     CALL_setfsgid = 123,
@@ -362,6 +372,16 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_getegid:
         case CALL_setfsuid: // these two give the old one, and never a problem
         case CALL_setfsgid: return linux_get_user();
+        case CALL_setuid:
+        case CALL_setgid: return linux_set_users(a, a, a);
+        case CALL_setreuid:
+        case CALL_setregid: return linux_set_users(a, b, b);
+        case CALL_setresuid:
+        case CALL_setresgid: return linux_set_users(a, b, c);
+        case CALL_getresuid:
+        case CALL_getresgid: return linux_get_users(a, b, c);
+        case CALL_getgroups: return linux_get_groups(a, b);
+        case CALL_setgroups: return linux_set_groups(a, b);
 
         // the program itself
         case CALL_exit: linux_exit_thread(a & 0xFF);

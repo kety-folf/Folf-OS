@@ -53,8 +53,8 @@ void gdt_init_processor(int number, uint64_t spare_stack_top) {
         .limit = sizeof(gdt) - 1,
         .base = (uint64_t) gdt,
     };
-    __asm__ volatile ("lgdt %0" : : "m"(pointer));
-    __asm__ volatile ("ltr %w0" : : "r"(place * 8));
+    __asm__ volatile ("lgdt %0" : : "m"(pointer) : "memory");
+    __asm__ volatile ("ltr %w0" : : "r"(place * 8) : "memory");
 }
 
 int gdt_get_processor() {

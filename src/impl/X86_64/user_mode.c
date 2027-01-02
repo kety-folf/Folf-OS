@@ -20,7 +20,7 @@ extern void linux_call_entry();
 #define FLAGS_TO_CLEAR 0x47700
 
 static void write_register(uint32_t number, uint64_t value) {
-    __asm__ volatile ("wrmsr" : : "c"(number), "a"((uint32_t) value), "d"((uint32_t) (value >> 32)));
+    __asm__ volatile ("wrmsr" : : "c"(number), "a"((uint32_t) value), "d"((uint32_t) (value >> 32)) : "memory");
 }
 
 static uint64_t read_register(uint32_t number) {

@@ -89,7 +89,7 @@ void paging_init_processor() {
     // Without this setting, the kernel may write to read-only pages.
     uint64_t cr0;
     __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
-    __asm__ volatile ("mov %0, %%cr0" : : "r"(cr0 | 1 << 16));
+    __asm__ volatile ("mov %0, %%cr0" : : "r"(cr0 | 1 << 16) : "memory");
 
     uint32_t a = 1, b, c, d;
     __asm__ volatile ("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
