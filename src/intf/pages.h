@@ -29,6 +29,13 @@ void pages_free(void* start, uint64_t count);
 void pages_keep_for_programs(uint64_t start, uint64_t end);
 void* pages_alloc_for_program(uint64_t keep_free);
 
+// Several programs can have one page, as long as nobody changes it. Each pages_share is for one
+// more program, and false if that isn't possible. Give such a page back with pages_release: the
+// last one frees it. That also works for pages that were never shared.
+bool pages_share(void* page);
+bool pages_is_shared(const void* page);
+void pages_release(void* page);
+
 uint64_t pages_total();
 uint64_t pages_available();
 uint64_t pages_available_for_kernel();

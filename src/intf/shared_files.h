@@ -24,9 +24,13 @@ enum FatResult shared_file_save(struct SharedFile* file);
 // The same, and after that not even a power cut can undo it.
 enum FatResult shared_file_save_now(struct SharedFile* file);
 
+// Call this each time before something in an open file changes.
+void shared_files_use_listener(void (*function)(const struct SharedFile* file));
+
 uint64_t shared_file_size(const struct SharedFile* file);
 const struct FatEntry* shared_file_entry(const struct SharedFile* file);
 struct Drive* shared_file_drive(const struct SharedFile* file);
+bool shared_file_is_removed(const struct SharedFile* file); // it has no name any more
 
 // *done is how much was read, less than size only at the end of the file.
 enum FatResult shared_file_read(struct SharedFile* file, uint64_t position, uint8_t* data, uint32_t size, uint32_t* done);

@@ -20,6 +20,17 @@ struct SharedFile {
 };
 
 static struct SharedFile* first = NULL;
+static void (*listener)(const struct SharedFile* file) = NULL;
+
+void shared_files_use_listener(void (*function)(const struct SharedFile* file)) {
+    listener = function;
+}
+
+static void tell(const struct SharedFile* file) {
+    if (listener != NULL) {
+        listener(file);
+    }
+}
 
 static struct SharedFile* find(const struct Drive* drive, const struct FatEntry* entry) {
     struct SharedFile* file = first;
@@ -139,6 +150,10 @@ struct Drive* shared_file_drive(const struct SharedFile* file) {
     return file->drive;
 }
 
+bool shared_file_is_removed(const struct SharedFile* file) {
+    return file->is_removed;
+}
+
 // Get a sector into file->data. One after the end is empty.
 static enum FatResult load_sector(struct SharedFile* file, uint64_t sector) {
     if (file->has_sector && file->sector == sector) {
@@ -222,6 +237,7 @@ enum FatResult shared_file_write(struct SharedFile* file, uint64_t position, con
     if (position > most || size > most - position) {
         return FAT_TOO_BIG;
     }
+    tell(file);
 
     while (*done < size) {
         uint64_t place = position + *done;
@@ -262,6 +278,7 @@ enum FatResult shared_file_cut(struct SharedFile* file, uint64_t size) {
     if (size >= file->size) {
         return FAT_OK;
     }
+    tell(file);
 
     enum FatResult result = write_sector(file);
     if (result != FAT_OK) {

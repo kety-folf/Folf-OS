@@ -46,7 +46,8 @@ void user_memory_create();
 void user_memory_destroy();
 
 // Make a copy of all memory of the current program. Returns its number, as below, or 0
-// if there isn't enough. Others can run meanwhile.
+// if there isn't enough. Others can run meanwhile. Both have the same pages until one of them
+// writes to a page: then it gets its own.
 uint64_t user_memory_copy();
 
 // Use the memory of another task. Returns a number for the old memory, to
@@ -78,7 +79,8 @@ bool user_memory_set_page(uint64_t address, bool can_read, bool can_write, bool 
 // 0 if there is no memory left.
 uint64_t user_memory_promise(uint64_t start, uint64_t end, bool can_read, bool can_write, bool can_run);
 
-// The program touched this. Add the page if it was promised.
+// The program touched this. Add the page if it was promised, or copy it if it is still the same
+// one as that of another program. False if neither was the reason, or there is no memory left.
 bool user_memory_keep_promise(uint64_t address, uint64_t error_code);
 
 // Throw away what is in these pages, so that they are full of zeros. Returns where it ended, like
@@ -103,6 +105,9 @@ bool user_memory_next_part(uint64_t memory, struct MemoryPart* part);
 // Put a page of shared memory in a free place (see shared_memory.h). If it must not change,
 // the program can't get the right to write to it later either.
 bool user_memory_set_shared(uint64_t address, uint64_t page, bool can_read, bool can_write, bool can_run, bool is_protected);
+
+// The same, but others never see what this program writes: then it gets its own page.
+bool user_memory_set_loaded(uint64_t address, uint64_t page, bool can_read, bool can_write, bool can_run);
 
 // The real address of something in shared memory, or 0 if it isn't shared.
 uint64_t user_memory_find_shared(uint64_t address);

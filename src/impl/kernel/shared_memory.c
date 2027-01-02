@@ -3,12 +3,14 @@
 #include "pages.h"
 #include "program.h"
 #include "string.h"
+#include "tasks.h"
 #include "user_memory.h"
 
 // Real memory is found in two ways: by its address, for what is in the tables of a program,
 // and by its number in the shared memory. So each page is in two lists out of many.
 
-#define NUM_LISTS 1024
+#define NUM_LISTS 4096
+#define LOADED_AT_ONCE 8 // pages
 
 struct SharedPage {
     struct SharedPage* next_address; // with almost the same address
@@ -21,9 +23,17 @@ struct SharedPage {
     bool can_change; // some program can write to it, or could before
 };
 
+// Which file something was read from
+struct LoadedFile {
+    const struct FatVolume* volume;
+    uint32_t drive; // its number
+    struct FatEntry entry;
+};
+
 struct SharedMemory {
     struct SharedMemory* next;
     struct SharedFile* file; // or NULL
+    struct LoadedFile* loaded; // or NULL, also if that file has changed since
     struct SharedPage* pages;
     uint32_t keepers;
     uint64_t users; // of all pages
@@ -93,6 +103,47 @@ struct SharedMemory* shared_memory_of_file(struct SharedFile* file) {
     if (memory != NULL) {
         memory->file = shared_file_open_again(file);
     }
+    return memory;
+}
+
+// This file isn't the same any more. Programs that have loaded it keep what they have.
+static void forget_loaded(const struct FatVolume* volume, const struct FatEntry* entry) {
+    for (struct SharedMemory* memory = memories; memory != NULL; memory = memory->next) {
+        if (memory->loaded != NULL && memory->loaded->volume == volume && fat_is_same(&memory->loaded->entry, entry)) {
+            memory_free(memory->loaded);
+            memory->loaded = NULL;
+        }
+    }
+}
+
+static void forget_changed(const struct SharedFile* file) {
+    forget_loaded(&shared_file_drive(file)->volume, shared_file_entry(file));
+}
+
+struct SharedMemory* shared_memory_of_loaded(struct SharedFile* file) {
+    const struct Drive* drive = shared_file_drive(file);
+    const struct FatEntry* entry = shared_file_entry(file);
+
+    fat_use_place_listener(forget_loaded);
+    shared_files_use_listener(forget_changed);
+    if (shared_file_is_removed(file) || find_file(file) != NULL) {
+        return NULL; // another file could be in its place, or programs are changing it
+    }
+    for (struct SharedMemory* memory = memories; memory != NULL; memory = memory->next) {
+        if (memory->loaded != NULL && memory->loaded->drive == drive->id && fat_is_same(&memory->loaded->entry, entry)) {
+            memory->keepers++;
+            return memory;
+        }
+    }
+
+    struct LoadedFile* loaded = memory_alloc(sizeof(*loaded));
+    struct SharedMemory* memory = loaded != NULL ? shared_memory_new() : NULL;
+    if (memory == NULL) {
+        memory_free(loaded);
+        return NULL;
+    }
+    *loaded = (struct LoadedFile) { .volume = &drive->volume, .drive = drive->id, .entry = *entry };
+    memory->loaded = loaded;
     return memory;
 }
 
@@ -172,46 +223,82 @@ void shared_memory_clean() {
         if (memory->file != NULL) {
             shared_file_close(memory->file);
         }
+        memory_free(memory->loaded);
         memory_free(memory);
     }
 }
 
 // ---- Pages ----
 
-uint64_t shared_memory_get_page(struct SharedMemory* memory, uint64_t number, bool can_write) {
-    struct SharedPage* page = find_number(memory, number);
-
-    if (page != NULL) {
-        page->can_change |= can_write;
-        return page->address;
-    }
-
-    page = memory_alloc(sizeof(*page));
+// Add a page with nothing in it. NULL if there is no memory left.
+static struct SharedPage* add_page(struct SharedMemory* memory, uint64_t number) {
+    struct SharedPage* page = memory_alloc(sizeof(*page));
     void* address = page != NULL ? pages_alloc_for_program(PROGRAM_KEEP_FREE_PAGES) : NULL;
-    uint32_t done;
 
     if (address == NULL) {
         memory_free(page);
-        return 0;
+        return NULL;
     }
-    uint8_t* data = user_memory_reach((uint64_t) address);
-    memset(data, 0, PAGE_SIZE);
-    if (memory->file != NULL && shared_file_read(memory->file, number * PAGE_SIZE, data, PAGE_SIZE, &done) != FAT_OK) {
-        pages_free(address, 1);
-        memory_free(page);
-        return 0;
-    }
-
+    memset(user_memory_reach((uint64_t) address), 0, PAGE_SIZE);
     *page = (struct SharedPage) {
         .next_address = *address_list((uint64_t) address),
         .next_number = *number_list(memory, number),
         .next = memory->pages,
-        .memory = memory, .address = (uint64_t) address, .number = number, .can_change = can_write,
+        .memory = memory, .address = (uint64_t) address, .number = number,
     };
     *address_list(page->address) = page;
     *number_list(memory, number) = page;
     memory->pages = page;
+    return page;
+}
+
+uint64_t shared_memory_get_page(struct SharedMemory* memory, uint64_t number, bool can_write) {
+    struct SharedPage* page = find_number(memory, number);
+    uint32_t done;
+
+    if (page == NULL) {
+        page = add_page(memory, number);
+        if (page == NULL) {
+            return 0;
+        }
+        if (memory->file != NULL && shared_file_read(memory->file, number * PAGE_SIZE, user_memory_reach(page->address), PAGE_SIZE, &done) != FAT_OK) {
+            memory->pages = page->next; // it was just put there
+            free_page(page);
+            return 0;
+        }
+    }
+    page->can_change |= can_write;
     return page->address;
+}
+
+bool shared_memory_load(struct SharedMemory* memory, struct SharedFile* file, uint64_t first, uint64_t count) {
+    uint8_t* data = memory_alloc(LOADED_AT_ONCE * PAGE_SIZE);
+    bool is_fine = data != NULL;
+
+    for (uint64_t done = 0; is_fine && done < count;) {
+        uint32_t size;
+
+        if (find_number(memory, first + done) != NULL) {
+            done++;
+            continue;
+        }
+        memset(data, 0, LOADED_AT_ONCE * PAGE_SIZE);
+        is_fine = !tasks_current()->is_stop_wanted
+            && shared_file_read(file, (first + done) * PAGE_SIZE, data, LOADED_AT_ONCE * PAGE_SIZE, &size) == FAT_OK;
+        for (int i = 0; is_fine && i < LOADED_AT_ONCE && done < count; i++, done++) {
+            // another program can have loaded it meanwhile
+            struct SharedPage* page = find_number(memory, first + done) == NULL ? add_page(memory, first + done) : NULL;
+
+            if (page != NULL) {
+                memcpy(user_memory_reach(page->address), data + i * PAGE_SIZE, PAGE_SIZE);
+            } else {
+                is_fine = find_number(memory, first + done) != NULL;
+            }
+        }
+        tasks_yield();
+    }
+    memory_free(data);
+    return is_fine;
 }
 
 void shared_memory_add_user(uint64_t address) {

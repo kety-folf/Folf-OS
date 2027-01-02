@@ -185,6 +185,25 @@ static int64_t map_shared_file(struct LinuxFile* file, int64_t address, uint64_t
     return result;
 }
 
+// A file that only this program can change in its memory. Most of them are libraries that others
+// have as well.
+static int64_t map_loaded(struct SharedMemory* memory, struct LinuxFile* file, uint64_t address, uint64_t size, uint64_t first, int access) {
+    bool is_fine = shared_memory_load(memory, file->file, first, size / PAGE_SIZE);
+
+    for (uint64_t done = 0; is_fine && done < size; done += PAGE_SIZE) {
+        uint64_t page = shared_memory_get_page(memory, first + done / PAGE_SIZE, false);
+
+        is_fine = page != 0 && user_memory_set_loaded(address + done, page, access & CAN_READ, access & CAN_WRITE, access & CAN_RUN);
+    }
+    user_memory_changed();
+    if (!is_fine) {
+        user_memory_remove(address, address + size);
+    }
+    shared_memory_release(memory);
+    shared_memory_clean();
+    return is_fine ? (int64_t) address : LINUX_NO_MEMORY;
+}
+
 static int64_t map(uint64_t address, uint64_t size, int access, int flags, uint64_t number, uint64_t position) {
     int kind = flags & MAP_KIND;
     bool is_shared = kind == MAP_SHARED || kind == MAP_SHARED_CHECKED;
@@ -219,6 +238,10 @@ static int64_t map(uint64_t address, uint64_t size, int access, int flags, uint6
         return map_shared_file(file, address, size, position / PAGE_SIZE, access);
     }
 
+    struct SharedMemory* loaded = file != NULL ? shared_memory_of_loaded(file->file) : NULL;
+    if (loaded != NULL) {
+        return map_loaded(loaded, file, address, size, position / PAGE_SIZE, access);
+    }
     if (access != 0 && (file != NULL || !(flags & MAP_NO_LIMIT)) && !is_enough_free(size)) {
         return LINUX_NO_MEMORY;
     }

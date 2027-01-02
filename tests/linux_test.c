@@ -649,6 +649,101 @@ static void test_program_locks() {
     }
 }
 
+// Programs that load a file must get what is in it now, whatever happened to it or to its name before.
+static void test_loaded_files() {
+    static uint8_t right[4][40000], data[40000];
+    static const char* const names[] = { "one", "two", "three", "four" };
+    for (int round = 0; round < 150; round++) {
+        uint64_t size[4] = { 0 }, kept[30]; // pages that programs still have
+        static uint8_t was[30][4096]; // and what must stay in them
+        bool is_there[4] = { false };
+        int num_kept = 0;
+        srand(round);
+        new_disk();
+        for (int i = 0; i < 200; i++) {
+            int a = rand() % 4, b = rand() % 4, call = rand() % 8;
+            uint64_t position = rand() % 30000, length = rand() % 9000;
+            if (!is_there[a] || call == 0) { // new, or with other things in it, and often of the same size
+                if (is_there[a] && rand() % 2) { CHECK(OURS(87, ADDRESS(names[a])) == 0); is_there[a] = false; }
+                int64_t file = OURS(2, ADDRESS(names[a]), 01102);
+                CHECK(file >= 0);
+                size[a] = rand() % 2 ? 20000 : rand() % 40000;
+                for (uint64_t j = 0; j < size[a]; j++) right[a][j] = rand();
+                CHECK(OURS(1, file, ADDRESS(right[a]), size[a]) == (int64_t) size[a] && OURS(3, file) == 0);
+                is_there[a] = true;
+            } else if (call == 1 && a != b) {
+                CHECK(OURS(82, ADDRESS(names[a]), ADDRESS(names[b])) == 0);
+                memcpy(right[b], right[a], size[a]); size[b] = size[a]; is_there[b] = true; is_there[a] = false;
+            } else if (call == 2) {
+                int64_t file = OURS(2, ADDRESS(names[a]), 2);
+                if (position > size[a]) position = size[a];
+                for (uint64_t j = 0; j < length; j++) data[j] = rand();
+                CHECK(OURS(18, file, ADDRESS(data), length, position) == (int64_t) length);
+                memcpy(right[a] + position, data, length); if (position + length > size[a]) size[a] = position + length;
+                CHECK(OURS(3, file) == 0);
+            } else if (call == 3 && position < size[a]) {
+                CHECK(OURS(76, ADDRESS(names[a]), position) == 0);
+                size[a] = position;
+            } else if (call == 4 && num_kept > 0) {
+                int which = rand() % num_kept;
+                CHECK(memcmp((void*) kept[which], was[which], 4096) == 0);
+                shared_memory_remove_user(kept[which]); shared_memory_clean();
+                kept[which] = kept[--num_kept]; memcpy(was[which], was[num_kept], 4096);
+            } else {
+                int64_t file = OURS(2, ADDRESS(names[a]), 0);
+                struct SharedFile* shared = task.linux_program->numbers[file]->file;
+                struct SharedMemory* memory = shared_memory_of_loaded(shared);
+                struct SharedMemory* again = shared_memory_of_loaded(shared);
+                CHECK(memory != NULL && again == memory);
+                shared_memory_release(again);
+                uint64_t first = rand() % 10, count = rand() % 5 + 1;
+                CHECK(shared_memory_load(memory, shared, first, count));
+                for (uint64_t page = first; page < first + count; page++) {
+                    uint64_t address = shared_memory_get_page(memory, page, false), start = page * 4096;
+                    uint64_t good = start < size[a] ? size[a] - start < 4096 ? size[a] - start : 4096 : 0;
+                    memset(data, 0, 4096); memcpy(data, right[a] + start, good);
+                    CHECK(address != 0 && memcmp((void*) address, data, 4096) == 0);
+                    if (num_kept == 30) { shared_memory_remove_user(kept[--num_kept]); }
+                    { shared_memory_add_user(address); kept[num_kept] = address; memcpy(was[num_kept++], data, 4096); }
+                }
+                shared_memory_release(memory); shared_memory_clean();
+                CHECK(OURS(3, file) == 0 && !shared_files_is_drive_used(&drive));
+            }
+        }
+        while (num_kept > 0) shared_memory_remove_user(kept[--num_kept]);
+        shared_memory_clean();
+        end_program();
+    }
+    new_disk();
+    // while programs share a file to change it, its memory can't be loaded
+    int64_t file = OURS(2, ADDRESS("shared"), 0102);
+    struct SharedFile* shared = task.linux_program->numbers[file]->file;
+    struct SharedMemory* memory = shared_memory_of_file(shared);
+    CHECK(shared_memory_of_loaded(shared) == NULL);
+    shared_memory_release(memory); shared_memory_clean();
+    CHECK(OURS(87, ADDRESS("shared")) == 0 && shared_memory_of_loaded(shared) == NULL && OURS(3, file) == 0);
+
+    // another program that opens the same file later gets the same page, but not after a change
+    uint64_t pages[4];
+    for (int i = 0; i < 4; i++) {
+        file = OURS(2, ADDRESS("library"), i == 0 ? 0102 : 2);
+        CHECK(i != 0 || OURS(1, file, ADDRESS(right[0]), 9000) == 9000);
+        if (i == 3) CHECK(OURS(18, file, ADDRESS("x"), 1, 5000) == 1);
+        shared = task.linux_program->numbers[file]->file;
+        memory = shared_memory_of_loaded(shared);
+        CHECK(memory != NULL && shared_memory_load(memory, shared, 1, 1));
+        pages[i] = shared_memory_get_page(memory, 1, false);
+        shared_memory_add_user(pages[i]);
+        shared_memory_release(memory); shared_memory_clean();
+        CHECK(OURS(3, file) == 0);
+    }
+    CHECK(pages[0] == pages[1] && pages[1] == pages[2] && shared_memory_users(pages[0]) == 3 && pages[3] != pages[0]);
+    CHECK(((uint8_t*) pages[3])[5000 - 4096] == 'x' && memcmp((void*) pages[0], right[0] + 4096, 9000 - 2 * 4096) == 0);
+    for (int i = 0; i < 4; i++) shared_memory_remove_user(pages[i]);
+    shared_memory_clean();
+    end_program();
+}
+
 // A file that is in the memory of programs. Whoever reads it must always get the newest.
 static void test_shared_memory() {
     static uint8_t right[70000], data[20000];
@@ -2643,6 +2738,7 @@ int main(int argc, char** argv) {
     test_locks();
     test_program_locks();
     test_shared_memory();
+    test_loaded_files();
     test_special_cases();
     test_program_folders();
     test_read_only();
