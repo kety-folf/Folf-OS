@@ -61,6 +61,8 @@ the wheel of the mouse, and a question before the window closes. The [text edito
 Links, owners and permissions are in [links.h](../programs/lib/links.h), from Folf-OS 3.3 on. They
 only work on ext4 and Btrfs drives. In a folder, a link is shown as a file.
 
+[sound.h](../programs/lib/sound.h) plays sound, for Folf-OS 4.0 or newer. See [sound.md](sound.md).
+
 A program can open windows of its own and draw every pixel with
 [pixels.h](../programs/lib/pixels.h), for Folf-OS 3.5 or newer. It hears where the mouse is and when keys
 go down and up. Folf-OS draws the frame, and its buttons work by themselves: a program only hears

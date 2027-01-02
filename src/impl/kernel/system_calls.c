@@ -24,6 +24,7 @@
 #include "socket_call.h"
 #include "streams.h"
 #include "string.h"
+#include "sound_call.h"
 #include "swap_call.h"
 #include "tasks.h"
 #include "timer.h"
@@ -120,6 +121,9 @@ enum SystemCall {
     CALL_FIREWALL_CHANGE = 84,
     CALL_SWAP = 85,
     CALL_SWAP_CHANGE = 86,
+    CALL_SOUND = 87,
+    CALL_SOUND_PLAY = 88,
+    CALL_SOUND_CHANGE = 89,
 };
 
 // Let others run after this much work
@@ -245,6 +249,7 @@ static bool needs_person(uint64_t number) {
         case CALL_SCREEN_PIXELS:
         case CALL_CLICK:
         case CALL_BACKGROUND_SET:
+        case CALL_SOUND_CHANGE:
         case CALL_SCREEN_CHOOSE:
         case CALL_OPEN_WINDOW:
         case CALL_ASK_FOR:
@@ -464,6 +469,12 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return swap_call_get(a, b, c);
         case CALL_SWAP_CHANGE:
             return swap_call_change(a);
+        case CALL_SOUND:
+            return sound_call_get(a, b);
+        case CALL_SOUND_PLAY:
+            return sound_call_write(a, b, c);
+        case CALL_SOUND_CHANGE:
+            return sound_call_change(a, b);
         case CALL_DATE:
             return call_date(a);
         default:

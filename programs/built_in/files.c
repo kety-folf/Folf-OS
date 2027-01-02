@@ -8,6 +8,7 @@
 #include "../lib/links.h"
 #include "../lib/paint.h"
 #include "../lib/picture.h"
+#include "../lib/wave.h"
 #include "../lib/words.h"
 
 // The file explorer, a part of Folf-OS.
@@ -687,6 +688,8 @@ static void open_file(const char* path, const char* name) {
         open_window(path, "", name);
     } else if (picture_is_name(name)) {
         open_window("pictures", path, name);
+    } else if (wave_is_name(name)) {
+        open_window("play", path, name);
     } else if (kind_of_start(start, size) == KIND_TEXT) {
         open_window("edit", path, name);
     } else {

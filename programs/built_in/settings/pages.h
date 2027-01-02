@@ -7,5 +7,6 @@ void background_show();
 void screen_show();
 void swap_show();
 void mouse_show();
+void sound_show();
 void users_show();
 void updates_show();

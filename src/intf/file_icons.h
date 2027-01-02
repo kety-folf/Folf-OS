@@ -11,6 +11,7 @@ enum Kind {
     KIND_TEXT,
     KIND_PROGRAM,
     KIND_OTHER,
+    KIND_SOUND,
 };
 
 // 16 rows of 16 letters. Each is a color: 'a' is the first. A space shows what is behind it.

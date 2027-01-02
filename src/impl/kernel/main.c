@@ -27,6 +27,7 @@
 #include "screen_size.h"
 #include "services.h"
 #include "shell.h"
+#include "sound.h"
 #include "startup_check.h"
 #include "startup_drive.h"
 #include "string.h"
@@ -181,6 +182,7 @@ void kernel_main(uint64_t boot_info_address) {
     net_init(NULL);
     network_drivers_start();
     usb_start();
+    sound_start();
     keyboard_set_idle(idle);
     if (!keyboard_exists()) {
         print_str("\nNo keyboard was found. You can plug in one with USB now.\n");

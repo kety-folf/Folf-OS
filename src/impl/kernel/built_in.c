@@ -16,6 +16,10 @@ extern const uint8_t taskmanager_start[];
 extern const uint8_t taskmanager_end[];
 extern const uint8_t disks_start[];
 extern const uint8_t disks_end[];
+extern const uint8_t play_start[];
+extern const uint8_t play_end[];
+extern const uint8_t volume_start[];
+extern const uint8_t volume_end[];
 extern const uint8_t x11_start[];
 extern const uint8_t x11_end[];
 extern const uint8_t edit_start[];
@@ -36,6 +40,8 @@ static const struct {
     { "taskmanager", "Task manager", taskmanager_start, taskmanager_end },
     { "edit", "Text editor", edit_start, edit_end },
     { "disks", "Disks", disks_start, disks_end },
+    { "play", "Sound", play_start, play_end },
+    { "volume", "Volume", volume_start, volume_end },
     { "x11", "Windows of Linux programs", x11_start, x11_end },
 };
 

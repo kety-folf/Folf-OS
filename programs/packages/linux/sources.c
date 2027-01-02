@@ -8,6 +8,7 @@
 #define RELEASE_ROOM 1000000
 #define LIST_NAME "main/binary-amd64/Packages.xz"
 #define ADDRESS_SIZE 1000
+#define TRIES 6
 
 // This is Debian 13, its small updates, and its security updates.
 static const struct Source {
@@ -28,13 +29,36 @@ static bool say(const char* name, const char* problem) {
     return false;
 }
 
+// Problems that are often gone a moment later. See net_error() and http.c in the kernel.
+static bool can_pass(const char* problem) {
+    static const char* const problems[] = {
+        "no answer", "the connection was lost", "the server stopped halfway", "can't be reached", "nothing is listening there",
+        "the network cable is not connected", "the network did not give us an address", "the network card could not send",
+        "another window is using the network", "the server answered with error 500", "the server answered with error 502",
+        "the server answered with error 503", "the server answered with error 504",
+    };
+
+    for (size_t i = 0; i < sizeof(problems) / sizeof(problems[0]); i++) {
+        if (strcmp(problem, problems[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool download(const char* address, size_t room, struct Buffer* data) {
     static struct WebAnswer answer;
 
     data->size = 0;
     buffer_make_room(data, room);
-    if (!web_get(address, data->data, room, &answer)) {
-        return say(address, answer.problem);
+    for (int i = 1; !web_get(address, data->data, room, &answer); i++) {
+        if (i == TRIES || !can_pass(answer.problem)) {
+            return say(address, answer.problem);
+        }
+        print("  ");
+        print(answer.problem);
+        print(". Trying again...\n");
+        sleep_ms(i * 2000);
     }
     if (answer.is_cut) {
         return say(address, "it is bigger than it should be");

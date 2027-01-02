@@ -1,6 +1,7 @@
 #include "things.h"
 #include "../../lib/folder.h"
 #include "../../lib/picture.h"
+#include "../../lib/wave.h"
 
 // In is_read_only of what the kernel says about a folder
 #define FOLDER_LINK 2
@@ -39,6 +40,9 @@ static enum Kind find_kind(const char* name, bool* is_unsure) {
     *is_unsure = false;
     if (picture_is_name(name)) {
         return KIND_PICTURE;
+    }
+    if (wave_is_name(name)) {
+        return KIND_SOUND;
     }
     for (const char* letter = name; *letter != '\0'; letter++) {
         dot = *letter == '.' ? letter : dot;

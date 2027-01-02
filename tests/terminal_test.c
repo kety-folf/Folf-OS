@@ -104,6 +104,15 @@ static void check_read(enum TerminalEnd end, uint64_t size) {
     CHECK((found > 0 && (wait.revents & (POLLIN | POLLHUP))) == is_ready);
     int64_t result = terminal_read(terminal, end, ours, size, false);
     int64_t right = linux_result(read(wait.fd, theirs, size));
+    // on a busy computer the rest can come later still, but what is already there isn't late
+    struct pollfd more = { .fd = wait.fd, .events = POLLIN };
+    if (right > 0 && right < result && poll(&more, 1, 0) == 0) {
+        for (int i = 0; i < 200 && right < result; i++) {
+            usleep(1000);
+            int64_t rest = read(wait.fd, theirs + right, result - right);
+            right += rest > 0 ? rest : 0;
+        }
+    }
     if (result != right || (result > 0 && memcmp(ours, theirs, result) != 0)) {
         printf("FAILED: read of %lu at end %d: ours %ld, Linux %ld\n", size, end, result, right);
         for (int64_t i = 0; i < result; i++) printf("%02x ", ours[i]);

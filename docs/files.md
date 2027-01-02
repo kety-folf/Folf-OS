@@ -35,6 +35,7 @@ What opens depends on what is in the file, and not on its name:
 |---|---|
 | Program, also for Linux, or a script | Starts in a new window |
 | Picture | Opens in [Pictures](settings.md#pictures) |
+| Sound (WAV) | Is [played](sound.md) |
 | Text | Opens in the [text editor](editor.md) |
 
 ## Dragging

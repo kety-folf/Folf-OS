@@ -16,6 +16,7 @@
 #include "processors.h"
 #include "tasks.h"
 #include "program.h"
+#include "sound.h"
 #include "speaker.h"
 #include "text_screen.h"
 #include "user_memory.h"
@@ -128,6 +129,7 @@ static void start_screen(const char* reason) {
     user_memory_switch(0); // it may cover what GRUB told us
 
     speaker_stop();
+    sound_halt();
     console_start_crash();
     if (!gui_is_open()) {
         vga_end_game();
