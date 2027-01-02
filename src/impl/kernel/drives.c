@@ -121,6 +121,9 @@ void drives_init() {
 
     // nothing uses them now
     for (int i = 0; i < num_drives; i++) {
+        if (drives[i]->volume.other != NULL) {
+            fat_set_clean(&drives[i]->volume);
+        }
         other_unmount(&drives[i]->volume);
         memory_free(drives[i]);
     }
@@ -201,6 +204,9 @@ void drives_remove(struct Drive* drive) {
         return;
     }
 
+    if (drive->volume.other != NULL) {
+        fat_set_clean(&drive->volume); // what it still has in memory
+    }
     if (broken.read == NULL) {
         disk_cache_break(&broken);
     }

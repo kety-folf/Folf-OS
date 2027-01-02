@@ -2,8 +2,8 @@
 
 #include "fat.h"
 
-// The file systems of Linux and Windows: ext4, NTFS and Btrfs. They can only be read, and
-// nothing here ever writes to the drive. fat.c uses them, and all others use fat.h.
+// The file systems of Linux and Windows: ext4, NTFS and Btrfs. All can be read, and some can be
+// changed. fat.c uses them, and all others use fat.h.
 //
 // A FatPlace is the number that a file has there. 0 is the root folder.
 
@@ -12,6 +12,28 @@ struct OtherPiece {
     uint64_t length; // how many there are from here, at least 1
     const uint8_t* data; // in memory, if it isn't NULL
     uint64_t place; // or in bytes from the start of the drive. 0 if all of them are zeros.
+};
+
+// For those that can be changed. What is written can stay in memory until commit, but then it is
+// complete: after a power cut, the drive is as it was at the last one.
+struct OtherChanges {
+    // Give a name to a new file or folder. Place is 0 if nothing was written to it yet.
+    enum FatResult (*make)(struct FatVolume* volume, FatPlace folder, const char* name, bool is_folder, FatPlace place);
+
+    // A file without names stays until free, which does nothing if it still has one.
+    enum FatResult (*remove_name)(struct FatVolume* volume, const struct FatEntry* entry);
+    enum FatResult (*free)(struct FatVolume* volume, FatPlace place);
+
+    // FAT_NOT_ALLOWED for folders that can't go there.
+    enum FatResult (*rename)(struct FatVolume* volume, const struct FatEntry* entry, FatPlace folder, const char* name, const struct FatEntry* replaced);
+
+    // If place is 0, this makes a new file without a name.
+    enum FatResult (*write)(struct FatVolume* volume, FatPlace* place, uint64_t sector, uint32_t count, const uint8_t* data);
+    enum FatResult (*reserve)(struct FatVolume* volume, FatPlace place, uint64_t sector);
+    enum FatResult (*cut)(struct FatVolume* volume, FatPlace place, uint64_t num_sectors);
+    enum FatResult (*save)(struct FatVolume* volume, FatPlace place, uint64_t size, uint32_t date);
+    enum FatResult (*set_details)(struct FatVolume* volume, const struct FatEntry* entry, int changes); // from fat_parts.h
+    enum FatResult (*commit)(struct FatVolume* volume);
 };
 
 struct OtherKind {
@@ -24,6 +46,7 @@ struct OtherKind {
     enum FatResult (*find_piece)(struct FatVolume* volume, FatPlace file, uint64_t position, struct OtherPiece* piece);
     enum FatResult (*read)(struct FatVolume* volume, FatPlace file, uint64_t sector, uint32_t count, uint8_t* data); // other_read
     enum FatResult (*count_free)(struct FatVolume* volume, uint32_t* start, uint32_t count, uint32_t* num_free);
+    const struct OtherChanges* changes; // NULL if it can only be read
 };
 
 extern const struct OtherKind ext4_kind;
@@ -38,6 +61,9 @@ void other_unmount(struct FatVolume* volume);
 
 // Read any bytes of the drive.
 enum FatResult other_read_bytes(struct FatVolume* volume, uint64_t position, uint64_t size, void* to);
+
+// Write whole sectors.
+enum FatResult other_write_bytes(struct FatVolume* volume, uint64_t position, uint64_t size, const uint8_t* data);
 
 // Read whole sectors of a file, with find_piece. After its end, they are zeros.
 enum FatResult other_read(struct FatVolume* volume, FatPlace file, uint64_t sector, uint32_t count, uint8_t* data);

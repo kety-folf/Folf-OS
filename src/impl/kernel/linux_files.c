@@ -1027,7 +1027,7 @@ int64_t linux_save(uint64_t number) {
         return LINUX_BAD_VALUE;
     }
     enum FatResult result = shared_memory_save(file->file);
-    return linux_problem(result != FAT_OK ? result : shared_file_save(file->file));
+    return linux_problem(result != FAT_OK ? result : shared_file_save_now(file->file));
 }
 
 #define SETTING_COPY 0

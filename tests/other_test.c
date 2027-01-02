@@ -263,6 +263,7 @@ static void test_small(const char* name) {
     device.num_sectors = start_sector + get32(packed);
     CHECK(!fat_mount(&volume, &device, start_sector, get32(packed)));
     CHECK(other_mount(&volume, &device, start_sector, get32(packed)));
+    volume.can_write = false; // other_write_test.c is for changes
     snprintf(path, sizeof(path), "tests/drives/%s.txt", name);
     file = fopen(path, "rb");
     CHECK(file != NULL);
@@ -287,6 +288,7 @@ static void test_small(const char* name) {
             damage[i] = ((uint32_t) rand() * 32768u + rand()) % (num_sectors * SECTOR_SIZE);
         }
         if (other_mount(&volume, &device, start_sector, get32(packed))) {
+            volume.can_write = false;
             uint32_t start = 2, num_free = 0;
             struct FatEntry entry;
 
@@ -318,6 +320,7 @@ int main(int argc, char** argv) {
             printf("FAILED: it can't be used\n");
             return 1;
         }
+        volume.can_write = false;
         check_list(&volume, list);
         other_unmount(&volume);
         CHECK(num_allocated == 0);

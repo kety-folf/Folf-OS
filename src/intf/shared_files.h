@@ -21,6 +21,9 @@ enum FatResult shared_file_close(struct SharedFile* file);
 // Make sure that everything is on the disk.
 enum FatResult shared_file_save(struct SharedFile* file);
 
+// The same, and after that not even a power cut can undo it.
+enum FatResult shared_file_save_now(struct SharedFile* file);
+
 uint64_t shared_file_size(const struct SharedFile* file);
 const struct FatEntry* shared_file_entry(const struct SharedFile* file);
 struct Drive* shared_file_drive(const struct SharedFile* file);

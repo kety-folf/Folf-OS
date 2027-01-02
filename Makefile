@@ -125,7 +125,7 @@ build-x86_64: $(kernel_object_files) $(x86_64_object_files) $(program_files) $(p
 TEST_CC := gcc -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover -I src/intf
 
 # ext4, NTFS and Btrfs
-other_file_systems := $(patsubst %, src/impl/kernel/%.c, other_files ext4 ntfs btrfs unpack unpack_zlib unpack_zstd file_date date)
+other_file_systems := $(patsubst %, src/impl/kernel/%.c, other_files ext4 ntfs btrfs btrfs_tree btrfs_space btrfs_write unpack unpack_zlib unpack_zstd file_date date)
 
 .PHONY: test
 test:
@@ -133,6 +133,7 @@ test:
 	$(TEST_CC) -O1 tests/drive_check_test.c src/impl/kernel/drive_check.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c -o build/tests/drive_check_test && \
 	$(TEST_CC) -O1 tests/exfat_test.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c -o build/tests/exfat_test && \
 	$(TEST_CC) -O1 tests/other_test.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/other_test && \
+	$(TEST_CC) -O1 tests/other_write_test.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/other_write_test && \
 	$(TEST_CC) tests/fat_test.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c -o build/tests/fat_test && \
 	$(TEST_CC) -O1 -fno-strict-aliasing tests/network_card_test.c src/impl/x86_64/intel.c src/impl/x86_64/realtek.c -o build/tests/network_card_test && \
 	$(TEST_CC) tests/net_test.c src/impl/kernel/net.c src/impl/kernel/net_address.c src/impl/kernel/ip6.c src/impl/kernel/udp.c src/impl/kernel/connections.c src/impl/kernel/tcp.c src/impl/kernel/http.c src/impl/kernel/tls.c src/impl/kernel/cipher.c src/impl/kernel/x25519.c src/impl/kernel/number25519.c src/impl/kernel/sha256.c src/impl/kernel/dhcp.c src/impl/kernel/dns.c src/impl/kernel/names.c src/impl/kernel/network_cards.c src/impl/kernel/network_setup.c src/impl/kernel/fat.c src/impl/kernel/exfat.c -o build/tests/net_test && \
@@ -173,6 +174,7 @@ test:
 	build/tests/exfat_test && \
 	build/tests/drive_check_test && \
 	build/tests/other_test && \
+	build/tests/other_write_test && \
 	build/tests/network_card_test && \
 	build/tests/net_test && \
 	build/tests/ip6_test && \

@@ -72,6 +72,27 @@ enum FatResult other_read_bytes(struct FatVolume* volume, uint64_t position, uin
     return FAT_OK;
 }
 
+enum FatResult other_write_bytes(struct FatVolume* volume, uint64_t position, uint64_t size, const uint8_t* data) {
+    struct BlockDevice* device = volume->device;
+    uint64_t end = volume->num_sectors * SECTOR_SIZE;
+
+    if (!volume->can_write || position % SECTOR_SIZE != 0 || size % SECTOR_SIZE != 0 || position > end || size > end - position) {
+        return FAT_DAMAGED;
+    }
+    for (uint64_t sector = volume->start + position / SECTOR_SIZE; size > 0;) {
+        uint64_t count = size / SECTOR_SIZE;
+
+        count = device->write_many == NULL ? 1 : count < BLOCK_MOST_SECTORS ? count : BLOCK_MOST_SECTORS;
+        if (!(count == 1 ? device->write(device, sector, data) : device->write_many(device, sector, count, data))) {
+            return FAT_DEVICE_ERROR;
+        }
+        sector += count;
+        data += count * SECTOR_SIZE;
+        size -= count * SECTOR_SIZE;
+    }
+    return FAT_OK;
+}
+
 enum FatResult other_read(struct FatVolume* volume, FatPlace file, uint64_t sector, uint32_t count, uint8_t* data) {
     uint64_t position = sector * SECTOR_SIZE;
     uint64_t left = (uint64_t) count * SECTOR_SIZE;

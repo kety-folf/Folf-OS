@@ -34,8 +34,9 @@ struct OtherKind;
 
 struct FatVolume {
     struct BlockDevice* device;
-    const struct OtherKind* other; // not NULL for ext4, NTFS and Btrfs, which are only read
+    const struct OtherKind* other; // not NULL for ext4, NTFS and Btrfs
     void* other_data;
+    bool can_write; // only for those
     bool is_fat32;
     bool is_exfat;
     uint32_t sectors_per_cluster;
@@ -187,6 +188,7 @@ enum FatResult fat_set_date(struct FatVolume* volume, const struct FatEntry* ent
 // A drive that is being changed says so, and then others check it if the power went
 // off. Call this when everything is complete, to say that it is fine. Does nothing if it was
 // dirty from the start, or if something couldn't be written. False if the disk has an error.
+// Btrfs keeps the last changes in memory until then.
 bool fat_set_clean(struct FatVolume* volume);
 
 // Replace everything in a file of exactly one sector, in one step.
@@ -216,6 +218,9 @@ enum FatResult fat_chain_write(struct FatChain* chain, uint64_t sector, const ui
 enum FatResult fat_chain_write_many(struct FatChain* chain, uint64_t sector, uint32_t count, const uint8_t* data);
 enum FatResult fat_chain_reserve(struct FatChain* chain, uint64_t sector);
 
+// Free a file that has no name any more.
+enum FatResult fat_chain_free(struct FatChain* chain);
+
 // Free what comes after this many sectors.
 enum FatResult fat_chain_cut(struct FatChain* chain, uint64_t num_sectors);
 
@@ -223,7 +228,7 @@ enum FatResult fat_chain_cut(struct FatChain* chain, uint64_t num_sectors);
 // become the ones in entry.
 enum FatResult fat_save_file(struct FatVolume* volume, struct FatEntry* entry, FatPlace cluster, uint64_t size);
 
-// Remove only the name. The clusters stay in use until fat_chain_cut.
+// Remove only the name. The clusters stay in use until fat_chain_free.
 enum FatResult fat_remove_name(struct FatVolume* volume, const struct FatEntry* entry);
 
 // Give a file another name, or a folder in the same folder. Only other capital
