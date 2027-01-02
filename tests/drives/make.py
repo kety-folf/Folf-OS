@@ -173,19 +173,20 @@ def make(image, kind, megabytes, options, mount_options="", size=1, more=None, f
 
 
 # Only the sectors that have something in them
-def pack(image, name, list_text):
+def pack(image, name, list_text=None):
     data = open(image, "rb").read()
     parts = []
     for i in range(0, len(data), 512):
         sector = data[i:i + 512]
-        if sector != bytes(512) and sector != b"\xff" * 512:
+        if sector != bytes(512) and (sector != b"\xff" * 512 or list_text is None):
             parts.append(struct.pack("<I", i // 512) + sector)
     room = b"".join(parts)
     packed = zlib.compress(room, 9)
     with open(f"{HERE}/{name}.drive", "wb") as file:
         file.write(struct.pack("<II", len(data) // 512, len(room)) + packed)
-    with open(f"{HERE}/{name}.txt", "w", newline="\n") as file:
-        file.write(list_text)
+    if list_text is not None:
+        with open(f"{HERE}/{name}.txt", "w", newline="\n") as file:
+            file.write(list_text)
     print(name, len(packed), "bytes")
 
 
@@ -211,10 +212,37 @@ def add_btrfs(top, special):
     run("cp", "--reflink=always", top + "/text", top + "/shared")
 
 
+# For tests/other_write_test.c
+def add_ext4(top, special):
+    top += "/ext4 only"
+    os.mkdir(top)
+    os.mkdir(top + "/many")  # enough for an index
+    for i in range(600):
+        write(f"{top}/many/{i:03} {'name' * (i % 9)}", b"%d" % i if i % 50 == 0 else b"")
+    os.link(top + "/many/100 name", top + "/second name")
+    os.symlink("small.txt", top + "/link")
+    os.symlink("folder/" * 20, top + "/long link")
+    for name in ("a", "b", "c"):
+        write(f"{top}/labels {name}", b"same labels\n")
+        os.setxattr(f"{top}/labels {name}", "user.label", b"x" * 400)
+    with open(top + "/holes", "wb") as file:
+        for i in range(1, 30):
+            file.seek(i * 20000)
+            file.write(b"here")
+    if subprocess.run(["fallocate", "-l", "300000", top + "/before"], stderr=subprocess.DEVNULL).returncode == 0:
+        with open(top + "/before", "r+b") as file:
+            file.seek(70000)
+            file.write(b"here")
+
+
 def main():
     with tempfile.TemporaryDirectory() as folder:
         image = folder + "/image"
         pack(image, "ext4", make(image, "ext4", 16, ["-b", "1024", "-I", "256", "-O", "inline_data"]))
+        for name, options in (("ext4-new", ["-b", "1024"]), ("ext4-old", ["-b", "4096", "-O", "^metadata_csum,^orphan_file,^64bit,uninit_bg"]),
+                              ("ext3", ["-b", "1024", "-O", "^extent,^metadata_csum,^orphan_file,^64bit,^huge_file,^flex_bg,^dir_nlink,^extra_isize", "-I", "128"])):
+            make(image, "ext4", 64, options, more=add_ext4)
+            pack(image, name)
         pack(image, "ntfs", make(image, "NTFS", 16, ["-c", "4096"], "compression", more=add_ntfs))
         pack(image, "btrfs", make(image, "Btrfs", 128, [], more=add_btrfs, free=False))
 

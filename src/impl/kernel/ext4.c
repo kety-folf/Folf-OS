@@ -1,96 +1,13 @@
-#include "fat_parts.h"
+#include "ext4_parts.h"
 #include "file_date.h"
 #include "memory.h"
-#include "other_files.h"
 #include "string.h"
 
-#include <stddef.h>
+// Mounts and reads ext2, ext3 and ext4, the usual file systems of Linux (see ext4_parts.h).
 
-// Reads ext2, ext3 and ext4, the usual file systems of Linux. The drive is made of blocks.
-// Each file has an "inode" with its details and where its blocks are. Folders are files with
-// names and the numbers of inodes.
-
-#define HEADER_PLACE 1024
-#define HEADER_SIZE 1024
-#define ROOT_FOLDER 2
-#define NO_BLOCK UINT64_MAX
-
-// What the drive uses. If it is something that isn't in KNOWN, we can't read it.
-#define USES_RECOVERY 0x4
-#define USES_KINDS 0x2 // folders also say what kind of file it is
-#define USES_GROUPS_APART 0x10
-#define USES_64_BITS 0x80
-#define USES_BIG_FOLDERS 0x4000
-#define USES_KNOWN (USES_KINDS | USES_RECOVERY | USES_GROUPS_APART | 0x40 | USES_64_BITS | 0x100 | 0x200 | 0x400 | 0x2000 \
-    | USES_BIG_FOLDERS | 0x8000 | 0x10000 | 0x20000)
-#define OLD_FEW_COPIES 0x1
-#define NEW_TWO_COPIES 0x200
-
-#define KIND_MASK 0xF000
-#define KIND_FOLDER 0x4000
-#define KIND_FILE 0x8000
-#define KIND_LINK 0xA000
-
-#define FLAG_ENCRYPTED 0x800
-#define FLAG_PARTS 0x80000 // "extents": the parts that are next to each other
-#define FLAG_INSIDE 0x10000000 // the file is in the inode itself
-
-#define OLD_INODE_SIZE 128
-#define BLOCK_LIST 40 // in the inode
-#define BLOCK_LIST_SIZE 60
-#define PART_SIZE 12
-#define PARTS_MAGIC 0xF30A
-#define MOST_LEVELS 5
-#define MOST_PART_LENGTH 32768 // above this, it is space that nobody wrote to yet
 #define EXTRA_MAGIC 0xEA020000
 
-struct Inode {
-    uint64_t number; // 0 if none is loaded
-    uint8_t* data;
-};
-
-struct Ext4 {
-    uint32_t block_size;
-    uint64_t num_blocks;
-    uint64_t num_free;
-    uint32_t num_inodes;
-    uint32_t inodes_per_group;
-    uint32_t blocks_per_group;
-    uint32_t first_block;
-    uint32_t inode_size;
-    uint32_t group_size; // of what describes one
-    uint32_t first_apart; // with USES_GROUPS_APART
-    uint32_t old, uses, new; // the lists of what it uses
-    uint32_t copies[2];
-
-    // what was used last
-    struct Inode file;
-    struct Inode folder;
-    struct Inode item; // only for the details of something in a folder
-    uint64_t list_block;
-    uint8_t* list;
-    uint64_t names_block;
-    uint8_t* names;
-};
-
-static enum FatResult load_block(struct FatVolume* volume, uint64_t block, uint64_t* loaded, uint8_t* data) {
-    struct Ext4* drive = volume->other_data;
-
-    if (*loaded == block) {
-        return FAT_OK;
-    }
-    if (block == 0 || block >= drive->num_blocks) {
-        return FAT_DAMAGED;
-    }
-    *loaded = NO_BLOCK;
-    enum FatResult result = other_read_bytes(volume, block * drive->block_size, drive->block_size, data);
-    if (result == FAT_OK) {
-        *loaded = block;
-    }
-    return result;
-}
-
-// ---- Groups and inodes ----
+// ---- Groups ----
 
 static bool is_power_of(uint32_t number, uint32_t base) {
     while (number > 1 && number % base == 0) {
@@ -100,14 +17,14 @@ static bool is_power_of(uint32_t number, uint32_t base) {
 }
 
 // Some groups start with a copy of the header.
-static bool has_copy(const struct Ext4* drive, uint32_t group) {
+bool ext4_has_copy(const struct Ext4* drive, uint32_t group) {
     if (drive->new & NEW_TWO_COPIES) {
         return group == 0 || group == drive->copies[0] || group == drive->copies[1];
     }
     return group <= 1 || !(drive->old & OLD_FEW_COPIES) || is_power_of(group, 3) || is_power_of(group, 5) || is_power_of(group, 7);
 }
 
-static uint64_t find_group(const struct Ext4* drive, uint32_t group) {
+uint64_t ext4_find_group(const struct Ext4* drive, uint32_t group) {
     uint32_t per_block = drive->block_size / drive->group_size;
     uint32_t number = group / per_block;
     uint64_t block = (drive->block_size == 1024 ? 2 : 1) + (uint64_t) number;
@@ -115,57 +32,12 @@ static uint64_t find_group(const struct Ext4* drive, uint32_t group) {
     if ((drive->uses & USES_GROUPS_APART) && number >= drive->first_apart) {
         uint32_t first = number * per_block;
 
-        block = drive->first_block + (uint64_t) first * drive->blocks_per_group + has_copy(drive, first);
+        block = drive->first_block + (uint64_t) first * drive->blocks_per_group + ext4_has_copy(drive, first);
         if (drive->block_size == 1024 && first == 0 && drive->first_block == 0) {
             block++;
         }
     }
     return block * drive->block_size + group % per_block * drive->group_size;
-}
-
-static enum FatResult load_inode(struct FatVolume* volume, FatPlace place, struct Inode* inode) {
-    struct Ext4* drive = volume->other_data;
-    uint64_t number = place == 0 ? ROOT_FOLDER : place;
-    uint8_t group[64] = { 0 };
-
-    if (inode->number == number) {
-        return FAT_OK;
-    }
-    if (number > drive->num_inodes) {
-        return FAT_DAMAGED;
-    }
-
-    uint32_t size = drive->group_size < sizeof(group) ? drive->group_size : sizeof(group);
-    enum FatResult result = other_read_bytes(volume, find_group(drive, (number - 1) / drive->inodes_per_group), size, group);
-    if (result != FAT_OK) {
-        return result;
-    }
-    uint64_t table = get32(group + 8) | (uint64_t) get32(group + 40) << 32;
-    if (table == 0 || table >= drive->num_blocks) {
-        return FAT_DAMAGED;
-    }
-
-    inode->number = 0;
-    result = other_read_bytes(volume, table * drive->block_size + (number - 1) % drive->inodes_per_group * (uint64_t) drive->inode_size,
-        drive->inode_size, inode->data);
-    if (result == FAT_OK) {
-        inode->number = number;
-    }
-    return result;
-}
-
-static uint32_t get_kind(const struct Inode* inode) {
-    return get16(inode->data) & KIND_MASK;
-}
-
-static uint32_t get_flags(const struct Inode* inode) {
-    return get32(inode->data + 32);
-}
-
-static uint64_t get_size(const struct Ext4* drive, const struct Inode* inode) {
-    bool is_big = get_kind(inode) == KIND_FILE || (drive->uses & USES_BIG_FOLDERS);
-
-    return get32(inode->data + 4) | (is_big ? (uint64_t) get32(inode->data + 108) << 32 : 0);
 }
 
 static uint32_t get_date(const struct Ext4* drive, const struct Inode* inode) {
@@ -181,7 +53,7 @@ static uint32_t get_date(const struct Ext4* drive, const struct Inode* inode) {
 // ---- Where the blocks of a file are ----
 
 // A tree of parts. Each has a header, and then parts or where the next level is.
-static enum FatResult find_in_parts(struct FatVolume* volume, const struct Inode* inode, uint64_t wanted, uint64_t* block, uint64_t* count) {
+static enum FatResult find_in_parts(struct FatVolume* volume, const struct Inode* inode, uint64_t wanted, struct Mapping* mapping) {
     struct Ext4* drive = volume->other_data;
     const uint8_t* level = inode->data + BLOCK_LIST;
     uint32_t size = BLOCK_LIST_SIZE;
@@ -203,8 +75,8 @@ static enum FatResult find_in_parts(struct FatVolume* volume, const struct Inode
             }
             part = level + j * PART_SIZE;
         }
-        *block = 0;
-        *count = next - wanted;
+        mapping->block = 0;
+        mapping->count = next - wanted;
         if (part == NULL) {
             return FAT_OK; // nothing is there
         }
@@ -216,20 +88,25 @@ static enum FatResult find_in_parts(struct FatVolume* volume, const struct Inode
 
             length -= is_empty ? MOST_PART_LENGTH : 0;
             if (inside < length) {
-                *count = length - inside;
-                *block = is_empty ? 0 : (get32(part + 8) | (uint64_t) get16(part + 6) << 32) + inside;
-                if (!is_empty && (*block == inside || *block >= drive->num_blocks)) {
+                mapping->count = length - inside;
+                mapping->block = (get32(part + 8) | (uint64_t) get16(part + 6) << 32) + inside;
+                mapping->is_empty = is_empty;
+                if (mapping->block == inside || mapping->block >= drive->num_blocks || mapping->count > drive->num_blocks - mapping->block) {
                     return FAT_DAMAGED;
                 }
             }
             return FAT_OK;
         }
 
-        enum FatResult result = load_block(volume, get32(part + 4) | (uint64_t) get16(part + 8) << 32, &drive->list_block, drive->list);
+        struct Block* below;
+        enum FatResult result = ext4_load(volume, get32(part + 4) | (uint64_t) get16(part + 8) << 32, &below);
+        if (result == FAT_OK && !ext4_is_good(drive, below, BLOCK_PARTS, ext4_inode_seed(drive, inode))) {
+            result = FAT_DAMAGED;
+        }
         if (result != FAT_OK) {
             return result;
         }
-        level = drive->list;
+        level = below->data;
         size = drive->block_size;
     }
     return FAT_DAMAGED;
@@ -237,7 +114,7 @@ static enum FatResult find_in_parts(struct FatVolume* volume, const struct Inode
 
 // The older way: 12 blocks, then a block with the numbers of more, and two and three levels of
 // those.
-static enum FatResult find_in_list(struct FatVolume* volume, const struct Inode* inode, uint64_t wanted, uint64_t* block, uint64_t* count) {
+static enum FatResult find_in_list(struct FatVolume* volume, const struct Inode* inode, uint64_t wanted, struct Mapping* mapping) {
     struct Ext4* drive = volume->other_data;
     const uint8_t* list = inode->data + BLOCK_LIST;
     uint64_t per_block = drive->block_size / 4;
@@ -257,8 +134,8 @@ static enum FatResult find_in_list(struct FatVolume* volume, const struct Inode*
             levels++;
         }
         if (levels > 3) {
-            *block = 0;
-            *count = 1;
+            mapping->block = 0;
+            mapping->count = 1;
             return FAT_OK;
         }
         index = 11 + levels;
@@ -272,24 +149,33 @@ static enum FatResult find_in_list(struct FatVolume* volume, const struct Inode*
             return FAT_DAMAGED;
         }
         if (number == 0 || below == 1) {
-            *block = number;
-            *count = below == 1 ? 1 : below - left;
-            while (below == 1 && number != 0 && index + *count < end && get32(list + (index + *count) * 4) == number + *count) {
-                (*count)++;
+            mapping->block = number;
+            mapping->count = below == 1 ? 1 : below - left;
+            while (below == 1 && number != 0 && index + mapping->count < end && get32(list + (index + mapping->count) * 4) == number + mapping->count) {
+                mapping->count++;
             }
-            return number != 0 && number + *count > drive->num_blocks ? FAT_DAMAGED : FAT_OK;
+            return number != 0 && number + mapping->count > drive->num_blocks ? FAT_DAMAGED : FAT_OK;
         }
 
-        enum FatResult result = load_block(volume, number, &drive->list_block, drive->list);
+        struct Block* next;
+        enum FatResult result = ext4_load(volume, number, &next);
         if (result != FAT_OK) {
             return result;
         }
-        list = drive->list;
+        list = next->data;
         end = per_block;
         below /= per_block;
         index = left / below;
         left %= below;
     }
+}
+
+enum FatResult ext4_find_block(struct FatVolume* volume, const struct Inode* inode, uint64_t wanted, struct Mapping* mapping) {
+    *mapping = (struct Mapping) { 0 };
+    if (wanted >= 1ull << 32) {
+        return FAT_FULL;
+    }
+    return (ext4_flags(inode) & FLAG_PARTS ? find_in_parts : find_in_list)(volume, inode, wanted, mapping);
 }
 
 // Small files can be in the inode: 60 bytes instead of the list of blocks, and the rest after
@@ -327,10 +213,10 @@ static enum FatResult find_inside(const struct Ext4* drive, const struct Inode* 
     return FAT_DAMAGED;
 }
 
-static enum FatResult find_in_inode(struct FatVolume* volume, const struct Inode* inode, uint64_t position, struct OtherPiece* piece) {
+enum FatResult ext4_find_in_inode(struct FatVolume* volume, const struct Inode* inode, uint64_t position, struct OtherPiece* piece) {
     struct Ext4* drive = volume->other_data;
-    uint64_t size = get_size(drive, inode);
-    uint32_t flags = get_flags(inode);
+    uint64_t size = ext4_size(drive, inode);
+    uint32_t flags = ext4_flags(inode);
     enum FatResult result;
 
     piece->length = UINT64_MAX;
@@ -341,16 +227,26 @@ static enum FatResult find_in_inode(struct FatVolume* volume, const struct Inode
         return FAT_CANT_READ;
     }
 
-    if ((flags & FLAG_INSIDE) || (get_kind(inode) == KIND_LINK && size < BLOCK_LIST_SIZE)) {
+    if ((flags & FLAG_INSIDE) || (ext4_inode_kind(inode) == KIND_LINK && size < BLOCK_LIST_SIZE)) {
         result = find_inside(drive, inode, position, piece);
     } else {
-        uint64_t block = 0;
-        uint64_t count = 0;
+        struct Mapping mapping;
         uint32_t offset = position % drive->block_size;
+        const struct Moved* moved;
+        struct Block* block;
 
-        result = ((flags & FLAG_PARTS) ? find_in_parts : find_in_list)(volume, inode, position / drive->block_size, &block, &count);
-        piece->length = count * drive->block_size - offset;
-        piece->place = block == 0 ? 0 : block * drive->block_size + offset;
+        result = ext4_find_block(volume, inode, position / drive->block_size, &mapping);
+        bool is_there = result == FAT_OK && mapping.block != 0 && !mapping.is_empty;
+        moved = is_there ? ext4_find_moved(drive, mapping.block) : NULL;
+        if (moved != NULL && moved->block == mapping.block) { // the newest is in the journal
+            result = ext4_load(volume, mapping.block, &block);
+            piece->data = result == FAT_OK ? block->data + offset : NULL;
+            mapping.count = 1;
+        } else if (moved != NULL && moved->block - mapping.block < mapping.count) {
+            mapping.count = moved->block - mapping.block;
+        }
+        piece->length = mapping.count * drive->block_size - offset;
+        piece->place = is_there ? mapping.block * drive->block_size + offset : 0;
     }
     if (piece->length > size - position) {
         piece->length = size - position;
@@ -360,52 +256,61 @@ static enum FatResult find_in_inode(struct FatVolume* volume, const struct Inode
 
 static enum FatResult ext4_find_piece(struct FatVolume* volume, FatPlace file, uint64_t position, struct OtherPiece* piece) {
     struct Ext4* drive = volume->other_data;
-    enum FatResult result = load_inode(volume, file, &drive->file);
+    enum FatResult result = ext4_load_inode(volume, file, &drive->file);
 
-    return result == FAT_OK ? find_in_inode(volume, &drive->file, position, piece) : result;
+    return result == FAT_OK ? ext4_find_in_inode(volume, &drive->file, position, piece) : result;
 }
 
 // ---- Folders ----
+
+enum FatResult ext4_load_names(struct FatVolume* volume, const struct Inode* folder, uint64_t number, struct Block** block) {
+    const struct Ext4* drive = volume->other_data;
+    struct Mapping mapping;
+    enum FatResult result = ext4_find_block(volume, folder, number, &mapping);
+
+    *block = NULL;
+    if (result == FAT_OK && mapping.block != 0 && !mapping.is_empty) {
+        result = ext4_load(volume, mapping.block, block);
+    }
+    if (result != FAT_OK || *block == NULL) {
+        return result;
+    }
+    const uint8_t* data = (*block)->data;
+    bool is_index = (ext4_flags(folder) & FLAG_INDEX) && (number == 0 || (get32(data) == 0 && ext4_entry_length(drive, data) == drive->block_size));
+    return ext4_is_good(drive, *block, is_index ? BLOCK_INDEX : BLOCK_NAMES, ext4_inode_seed(drive, folder)) ? FAT_OK : FAT_DAMAGED;
+}
 
 // Get the names around a position: a block, or one of the two places in the inode. NULL if it
 // is empty.
 static enum FatResult load_names(struct FatVolume* volume, uint64_t position, const uint8_t** names, uint64_t* start, uint32_t* length) {
     struct Ext4* drive = volume->other_data;
     struct OtherPiece piece = { 0 };
-    bool is_inside = get_flags(&drive->folder) & FLAG_INSIDE;
+    struct Block* block;
+    enum FatResult result;
 
-    *start = is_inside ? (position < BLOCK_LIST_SIZE ? 4 : BLOCK_LIST_SIZE) : position - position % drive->block_size;
-    enum FatResult result = find_in_inode(volume, &drive->folder, *start, &piece);
-    if (result != FAT_OK) {
+    if (ext4_flags(&drive->folder) & FLAG_INSIDE) {
+        *start = position < BLOCK_LIST_SIZE ? 4 : BLOCK_LIST_SIZE;
+        result = ext4_find_in_inode(volume, &drive->folder, *start, &piece);
+        *names = piece.data;
+        *length = piece.length;
         return result;
     }
-    *names = piece.data;
-    *length = is_inside ? piece.length : drive->block_size;
-    if (!is_inside && piece.place != 0) {
-        *names = drive->names;
-        result = load_block(volume, piece.place / drive->block_size, &drive->names_block, drive->names);
-    }
+    *start = position - position % drive->block_size;
+    *names = NULL;
+    *length = drive->block_size;
+    result = ext4_flags(&drive->folder) & FLAG_ENCRYPTED ? FAT_CANT_READ : ext4_load_names(volume, &drive->folder, *start / drive->block_size, &block);
+    *names = result == FAT_OK && block != NULL ? block->data : NULL;
     return result;
 }
 
-static uint32_t get_entry_length(const struct Ext4* drive, const uint8_t* entry) {
-    uint32_t length = get16(entry + 4);
-
-    // 64 KB doesn't fit in 16 bits
-    if (drive->block_size == 65536) {
-        return length == 0 || length == 65535 ? 65536 : (length & 65532) | (length & 3) << 16;
-    }
-    return length;
-}
-
-static bool is_dots(const uint8_t* name, uint32_t length) {
+bool ext4_is_dots(const uint8_t* name, uint32_t length) {
     return name[0] == '.' && (length == 1 || (length == 2 && name[1] == '.'));
 }
 
 // Fill in an entry. Things like devices are not shown.
 static enum FatResult describe(struct FatVolume* volume, uint32_t number, FatPlace folder, struct FatEntry* entry, bool* is_shown) {
     struct Ext4* drive = volume->other_data;
-    enum FatResult result = load_inode(volume, number, &drive->item);
+    enum FatResult result = ext4_load_inode(volume, number, &drive->item);
 
     entry->is_read_only = true;
     entry->cluster = number == ROOT_FOLDER ? 0 : number;
@@ -418,28 +323,30 @@ static enum FatResult describe(struct FatVolume* volume, uint32_t number, FatPla
     if (result != FAT_OK) {
         return result;
     }
-    uint32_t kind = get_kind(&drive->item);
+    uint32_t kind = ext4_inode_kind(&drive->item);
 
     *is_shown = kind == KIND_FOLDER || kind == KIND_FILE || kind == KIND_LINK;
     entry->is_folder = kind == KIND_FOLDER;
-    entry->size = entry->is_folder ? 0 : get_size(drive, &drive->item);
+    entry->size = entry->is_folder ? 0 : ext4_size(drive, &drive->item);
     entry->written = entry->size;
     entry->changed = get_date(drive, &drive->item);
+    bool is_protected = kind == KIND_FILE && !(get16(drive->item.data) & 0200);
+    entry->is_read_only = !volume->can_write || is_protected || (ext4_flags(&drive->item) & FLAGS_FIXED) != 0;
     return FAT_OK;
 }
 
 // The index is the position in the folder, in steps of 4 bytes.
 static enum FatResult ext4_next_entry(struct FatVolume* volume, FatPlace folder, uint32_t* index, const char* name, struct FatEntry* entry) {
     struct Ext4* drive = volume->other_data;
-    enum FatResult result = load_inode(volume, folder, &drive->folder);
+    enum FatResult result = ext4_load_inode(volume, folder, &drive->folder);
 
     if (result != FAT_OK) {
         return result;
     }
-    if (get_kind(&drive->folder) != KIND_FOLDER) {
+    if (ext4_inode_kind(&drive->folder) != KIND_FOLDER) {
         return FAT_DAMAGED;
     }
-    uint64_t size = get_size(drive, &drive->folder);
+    uint64_t size = ext4_size(drive, &drive->folder);
     uint64_t position = (uint64_t) *index * 4;
 
     while (position < size) {
@@ -454,7 +361,7 @@ static enum FatResult ext4_next_entry(struct FatVolume* volume, FatPlace folder,
 
         for (uint32_t offset = 0; names != NULL && offset + 8 <= length;) {
             const uint8_t* item = names + offset;
-            uint32_t item_length = get_entry_length(drive, item);
+            uint32_t item_length = ext4_entry_length(drive, item);
             uint32_t name_length = drive->uses & USES_KINDS ? item[6] : get16(item + 6);
             uint32_t number = get32(item);
 
@@ -462,7 +369,7 @@ static enum FatResult ext4_next_entry(struct FatVolume* volume, FatPlace folder,
                 return FAT_DAMAGED;
             }
             offset += item_length;
-            if (start + offset <= position || number == 0 || name_length == 0 || is_dots(item + 8, name_length)) {
+            if (start + offset <= position || number == 0 || name_length == 0 || ext4_is_dots(item + 8, name_length)) {
                 continue;
             }
 
@@ -494,20 +401,29 @@ static enum FatResult ext4_next_entry(struct FatVolume* volume, FatPlace folder,
 
 static enum FatResult ext4_count_free(struct FatVolume* volume, uint32_t* start, uint32_t count, uint32_t* num_free) {
     struct Ext4* drive = volume->other_data;
+    uint64_t free = drive->num_free + drive->num_waiting;
 
     (void) count;
-    return other_give_free(volume, drive->num_free * drive->block_size, start, num_free);
+    free = free > drive->num_reserved ? free - drive->num_reserved : 0;
+    return other_give_free(volume, free * drive->block_size, start, num_free);
 }
 
 static void ext4_unmount(struct FatVolume* volume) {
     struct Ext4* drive = volume->other_data;
 
     if (drive != NULL) {
-        memory_free(drive->file.data);
-        memory_free(drive->folder.data);
-        memory_free(drive->item.data);
-        memory_free(drive->list);
-        memory_free(drive->names);
+        struct Inode* inodes[] = { &drive->file, &drive->folder, &drive->item, &drive->journal, &drive->one, &drive->above, &drive->other };
+
+        ext4_end_changes(drive);
+        ext4_forget_list(drive, &drive->changed);
+        ext4_forget_list(drive, &drive->clean);
+        for (size_t i = 0; i < sizeof(inodes) / sizeof(inodes[0]); i++) {
+            memory_free(inodes[i]->data);
+        }
+        memory_free(drive->journal_header);
+        memory_free(drive->moved);
+        memory_free(drive->longest);
+        memory_free(drive->spare);
         memory_free(drive);
     }
     volume->other_data = NULL;
@@ -517,19 +433,13 @@ static bool is_power_of_two(uint32_t number) {
     return number != 0 && (number & (number - 1)) == 0;
 }
 
-static bool ext4_mount(struct FatVolume* volume) {
-    uint8_t header[HEADER_SIZE];
-
-    if (other_read_bytes(volume, HEADER_PLACE, HEADER_SIZE, header) != FAT_OK || get16(header + 56) != 0xEF53 || get32(header + 24) > 6) {
-        return false;
-    }
-    struct Ext4* drive = memory_alloc(sizeof(*drive));
-    if (drive == NULL) {
-        return false;
-    }
-    volume->other_data = drive;
-
+static bool use_header(const struct FatVolume* volume, const uint8_t* header) {
+    struct Ext4* drive = volume->other_data;
     bool is_new = get32(header + 76) >= 1;
+
+    if (get16(header + 56) != 0xEF53 || get32(header + 24) > 6) {
+        return false;
+    }
     drive->new = is_new ? get32(header + 92) : 0;
     drive->uses = is_new ? get32(header + 96) : 0;
     drive->old = is_new ? get32(header + 100) : 0;
@@ -539,7 +449,9 @@ static bool ext4_mount(struct FatVolume* volume) {
     drive->block_size = 1024 << get32(header + 24);
     drive->num_inodes = get32(header);
     drive->num_blocks = get32(header + 4);
+    drive->num_reserved = get32(header + 8);
     drive->num_free = get32(header + 12);
+    drive->num_free_inodes = get32(header + 16);
     drive->first_block = get32(header + 20);
     drive->blocks_per_group = get32(header + 32);
     drive->inodes_per_group = get32(header + 40);
@@ -548,8 +460,10 @@ static bool ext4_mount(struct FatVolume* volume) {
     drive->first_apart = get32(header + 0x104);
     drive->copies[0] = get32(header + 0x24C);
     drive->copies[1] = get32(header + 0x250);
+    drive->seed = drive->uses & USES_SEED ? get32(header + 0x270) : crc32c(UINT32_MAX, header + 104, 16);
     if (drive->uses & USES_64_BITS) {
         drive->num_blocks |= (uint64_t) get32(header + 0x150) << 32;
+        drive->num_reserved |= (uint64_t) get32(header + 0x154) << 32;
         drive->num_free |= (uint64_t) get32(header + 0x158) << 32;
         drive->group_size = get16(header + 0xFE);
     }
@@ -560,19 +474,144 @@ static bool ext4_mount(struct FatVolume* volume) {
         || !is_power_of_two(drive->group_size) || drive->group_size < 32 || drive->group_size > drive->block_size) {
         return false;
     }
+    uint64_t num_groups = (drive->num_blocks - drive->first_block + drive->blocks_per_group - 1) / drive->blocks_per_group;
+    drive->num_groups = num_groups < UINT32_MAX ? num_groups : UINT32_MAX;
+    return true;
+}
 
-    drive->list_block = NO_BLOCK;
-    drive->names_block = NO_BLOCK;
-    drive->file.data = memory_alloc(drive->inode_size);
-    drive->folder.data = memory_alloc(drive->inode_size);
-    drive->item.data = memory_alloc(drive->inode_size);
-    drive->list = memory_alloc(drive->block_size);
-    drive->names = memory_alloc(drive->block_size);
-    if (drive->file.data == NULL || drive->folder.data == NULL || drive->item.data == NULL || drive->list == NULL || drive->names == NULL) {
+// Get the header as a block, and what is in the journal.
+static bool load_header(struct FatVolume* volume) {
+    struct Ext4* drive = volume->other_data;
+    uint64_t number = HEADER_PLACE / drive->block_size;
+    struct Block* block;
+
+    if (ext4_load(volume, number, &block) != FAT_OK) {
+        return false;
+    }
+    drive->header_block = block;
+    drive->header = block->data + HEADER_PLACE % drive->block_size;
+    block->users = 1;
+    return use_header(volume, drive->header);
+}
+
+static void forget_all(struct Ext4* drive) {
+    if (drive->header_block != NULL) {
+        drive->header_block->users = 0;
+    }
+    drive->header_block = NULL;
+    drive->header = NULL;
+    ext4_forget_list(drive, &drive->changed);
+    ext4_forget_list(drive, &drive->clean);
+    ext4_forget_inodes(drive);
+}
+
+static bool open_all(struct FatVolume* volume, bool* can_write) {
+    struct Ext4* drive = volume->other_data;
+
+    forget_all(drive);
+    drive->num_moved = 0;
+    if (!load_header(volume)) {
+        return false;
+    }
+    *can_write = ext4_open_journal(volume);
+    if (drive->num_moved > 0) { // everything can be different now
+        forget_all(drive);
+        return load_header(volume);
+    }
+    return true;
+}
+
+void ext4_read_again(struct FatVolume* volume) {
+    bool can_write;
+
+    if (!open_all(volume, &can_write)) {
+        // then nothing can be found any more, but the one in memory must still be fine
+        struct Ext4* drive = volume->other_data;
+        drive->num_inodes = 0;
+    }
+}
+
+// Linux can keep the numbers of files without a name in a file. We only use the older list, so
+// that file must be empty.
+static bool has_other_nameless(struct FatVolume* volume) {
+    struct Ext4* drive = volume->other_data;
+    struct Inode* inode = &drive->other;
+
+    if (!(drive->old & OLD_NAMELESS)) {
+        return false;
+    }
+    if (ext4_load_inode(volume, get32(drive->header + 0x280), inode) != FAT_OK || ext4_inode_kind(inode) != KIND_FILE) {
+        return true;
+    }
+    for (uint64_t i = 0; i < ext4_size(drive, inode) / drive->block_size; i++) {
+        struct Mapping mapping;
+        struct Block* block;
+
+        if (ext4_find_block(volume, inode, i, &mapping) != FAT_OK || mapping.block == 0 || ext4_load(volume, mapping.block, &block) != FAT_OK) {
+            return true;
+        }
+        for (uint32_t place = 0; place < drive->block_size - 8; place += 4) {
+            if (get32(block->data + place) != 0) {
+                return true;
+            }
+        }
+    }
+    drive->old &= ~OLD_NAMELESS;
+    set32(drive->header + 100, drive->old);
+    return false;
+}
+
+static bool can_change(struct FatVolume* volume) {
+    struct Ext4* drive = volume->other_data;
+    const uint8_t* header = drive->header;
+
+    if ((drive->uses & ~USES_WRITABLE) || (drive->old & ~(OLD_WRITABLE | OLD_NAMELESS)) || (drive->new & ~NEW_WRITABLE)
+        || (get16(header + 58) & STATE_ERRORS) || !ext4_is_good_header(drive, header) || ((drive->old & OLD_SUMS) && header[0x175] != 1)
+        || drive->first_block != (drive->block_size == 1024) || drive->blocks_per_group > drive->block_size * 8 || drive->blocks_per_group % 8 != 0
+        || drive->inodes_per_group > drive->block_size * 8 || drive->inodes_per_group % 8 != 0 || get32(header + 24) != get32(header + 28)
+        || drive->num_inodes != (uint64_t) drive->num_groups * drive->inodes_per_group || has_other_nameless(volume) || !ext4_count_all(volume)) {
+        return false;
+    }
+    drive->spare = memory_alloc(drive->block_size);
+    drive->longest = memory_alloc(drive->num_groups * sizeof(*drive->longest));
+    if (drive->spare == NULL || drive->longest == NULL) {
+        return false;
+    }
+    memset(drive->longest, 0xFF, drive->num_groups * sizeof(*drive->longest));
+    return true;
+}
+
+static bool ext4_mount(struct FatVolume* volume) {
+    uint8_t header[HEADER_SIZE];
+    bool can_write;
+
+    if (other_read_bytes(volume, HEADER_PLACE, HEADER_SIZE, header) != FAT_OK || get16(header + 56) != 0xEF53) {
+        return false;
+    }
+    struct Ext4* drive = memory_alloc(sizeof(*drive));
+    volume->other_data = drive;
+    if (drive == NULL || !use_header(volume, header)) {
+        return false;
+    }
+
+    struct Inode* inodes[] = { &drive->file, &drive->folder, &drive->item, &drive->journal, &drive->one, &drive->above, &drive->other };
+    for (size_t i = 0; i < sizeof(inodes) / sizeof(inodes[0]); i++) {
+        inodes[i]->data = memory_alloc(drive->inode_size);
+        if (inodes[i]->data == NULL) {
+            return false;
+        }
+    }
+    uint32_t block_size = drive->block_size;
+    uint32_t inode_size = drive->inode_size;
+    if (!open_all(volume, &can_write) || drive->block_size != block_size || drive->inode_size != inode_size) {
         return false;
     }
     other_set_size(volume, drive->num_blocks * drive->block_size, drive->block_size);
-    return load_inode(volume, 0, &drive->folder) == FAT_OK && get_kind(&drive->folder) == KIND_FOLDER;
+    if (ext4_load_inode(volume, 0, &drive->folder) != FAT_OK || ext4_inode_kind(&drive->folder) != KIND_FOLDER) {
+        return false;
+    }
+    volume->can_write = can_write && can_change(volume);
+    return true;
 }
 
 const struct OtherKind ext4_kind = {
@@ -581,6 +620,7 @@ const struct OtherKind ext4_kind = {
     .unmount = ext4_unmount,
     .next_entry = ext4_next_entry,
     .find_piece = ext4_find_piece,
-    .read = other_read,
+    .read = ext4_read,
     .count_free = ext4_count_free,
+    .changes = &ext4_changes,
 };

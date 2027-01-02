@@ -38,25 +38,6 @@ int btrfs_compare(struct Key a, struct Key b) {
     return a.offset == b.offset ? 0 : a.offset < b.offset ? -1 : 1;
 }
 
-uint32_t btrfs_crc(uint32_t crc, const void* data, size_t size) {
-    static uint32_t table[256];
-    const uint8_t* bytes = data;
-
-    if (table[1] == 0) {
-        for (uint32_t i = 0; i < 256; i++) {
-            uint32_t value = i;
-            for (int bit = 0; bit < 8; bit++) {
-                value = value >> 1 ^ (value & 1 ? 0x82F63B78 : 0);
-            }
-            table[i] = value;
-        }
-    }
-    for (size_t i = 0; i < size; i++) {
-        crc = crc >> 8 ^ table[(crc ^ bytes[i]) & 0xFF];
-    }
-    return crc;
-}
-
 // ---- Chunks ----
 
 // A chunk in the header or the tree. Used says how long it is.
@@ -141,7 +122,7 @@ static bool is_good_node(const struct Btrfs* drive, const uint8_t* data, uint64_
 
     return get64(data + 48) == address && get64(data + 80) == changed && data[100] == level
         && count <= (drive->node_size - NODE_HEADER) / (level == 0 ? ITEM_SIZE : LINK_SIZE)
-        && (!drive->is_checked || ~btrfs_crc(UINT32_MAX, data + 32, drive->node_size - 32) == get32(data));
+        && (!drive->is_checked || ~crc32c(UINT32_MAX, data + 32, drive->node_size - 32) == get32(data));
 }
 
 static void leave_list(struct NodeList* list, struct Node* node) {
@@ -743,7 +724,7 @@ static bool read_chunks(struct FatVolume* volume, const uint8_t* list, uint32_t 
 }
 
 static bool is_whole(const uint8_t* header) {
-    return get16(header + 196) != CHECK_CRC32C || ~btrfs_crc(UINT32_MAX, header + 32, HEADER_SIZE - 32) == get32(header);
+    return get16(header + 196) != CHECK_CRC32C || ~crc32c(UINT32_MAX, header + 32, HEADER_SIZE - 32) == get32(header);
 }
 
 // If the power went off while the header was written, the second one still has the state before

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fat_parts.h"
+#include "file_buffers.h"
 #include "other_files.h"
 
 #include <stddef.h>
@@ -101,8 +102,6 @@
 
 #define NUM_BUCKETS 256
 #define MOST_CLEAN 64 // nodes to keep in memory
-#define NUM_BUFFERS 3
-#define BUFFER_SIZE (1024 * 1024)
 
 struct Key {
     uint64_t object;
@@ -190,16 +189,6 @@ struct Space {
     uint64_t size;
 };
 
-// Data of a file that isn't on the drive yet, in whole blocks
-struct Buffer {
-    FatPlace file; // 0 if empty
-    uint64_t start;
-    uint32_t size;
-    uint64_t end; // of what was written, which can be in the middle of a block
-    uint64_t last_used;
-    uint8_t* data;
-};
-
 struct Btrfs {
     uint32_t node_size;
     uint32_t sector_size;
@@ -251,8 +240,7 @@ struct Btrfs {
     uint32_t num_freed;
     uint32_t freed_room;
 
-    struct Buffer buffers[NUM_BUFFERS];
-    uint64_t clock;
+    struct Buffers buffers;
 
     // room to put items together, each for one file
     uint8_t* space_item;
@@ -265,7 +253,6 @@ struct Btrfs {
 struct Key btrfs_read_key(const uint8_t* data);
 void btrfs_write_key(uint8_t* data, struct Key key);
 int btrfs_compare(struct Key a, struct Key b);
-uint32_t btrfs_crc(uint32_t crc, const void* data, size_t size); // CRC32C, without turning it around
 
 static inline uint64_t tree_of(FatPlace place) {
     return place == 0 ? TREE_MAIN : place >> 40;

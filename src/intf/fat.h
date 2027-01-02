@@ -188,7 +188,7 @@ enum FatResult fat_set_date(struct FatVolume* volume, const struct FatEntry* ent
 // A drive that is being changed says so, and then others check it if the power went
 // off. Call this when everything is complete, to say that it is fine. Does nothing if it was
 // dirty from the start, or if something couldn't be written. False if the disk has an error.
-// Btrfs keeps the last changes in memory until then.
+// Btrfs and ext4 keep the last changes in memory until then.
 bool fat_set_clean(struct FatVolume* volume);
 
 // Replace everything in a file of exactly one sector, in one step.

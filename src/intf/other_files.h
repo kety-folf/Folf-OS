@@ -2,6 +2,8 @@
 
 #include "fat.h"
 
+#include <stddef.h>
+
 // The file systems of Linux and Windows: ext4, NTFS and Btrfs. All can be read, and some can be
 // changed. fat.c uses them, and all others use fat.h.
 //
@@ -15,7 +17,8 @@ struct OtherPiece {
 };
 
 // For those that can be changed. What is written can stay in memory until commit, but then it is
-// complete: after a power cut, the drive is as it was at the last one.
+// complete: after a power cut, the drive is as it was at the last one. Only ext4 writes over old
+// parts of files before that.
 struct OtherChanges {
     // Give a name to a new file or folder. Place is 0 if nothing was written to it yet.
     enum FatResult (*make)(struct FatVolume* volume, FatPlace folder, const char* name, bool is_folder, FatPlace place);
@@ -77,3 +80,6 @@ enum FatResult other_give_free(struct FatVolume* volume, uint64_t bytes, uint32_
 // Add a letter to a name that is being made, if we can show it. Others become one '?'.
 void other_add_letter(char name[FAT_NAME_SIZE], uint32_t letter);
 void other_copy_name(char name[FAT_NAME_SIZE], const uint8_t* text, uint32_t length); // UTF-8
+
+// The checksum of Btrfs and ext4, without turning it around at the end. Start with UINT32_MAX.
+uint32_t crc32c(uint32_t crc, const void* data, size_t size);
