@@ -1626,6 +1626,9 @@ static enum FatResult write_to_other(struct FatFile* file, const uint8_t* data, 
     if (is_new && file->first_cluster != 0) {
         volume->num_unfinished++;
     }
+    if (is_new) {
+        file->is_program = (length >= 4 && memcmp(data, "\x7F" "ELF", 4) == 0) || (length >= 2 && memcmp(data, "#!", 2) == 0);
+    }
     file->size += result == FAT_OK ? length : 0;
     return result;
 }
@@ -1660,6 +1663,12 @@ enum FatResult fat_write(struct FatFile* file, const uint8_t data[SECTOR_SIZE], 
     return fat_write_many(file, data, length);
 }
 
+// Folf-OS looks into a file to see if it is a program, but programs for Linux ask who may run it.
+static enum FatResult let_run(struct FatVolume* volume, struct FatEntry* entry) {
+    entry->mode |= 0111;
+    return volume->other->changes->set_details(volume, entry, CHANGE_MODE);
+}
+
 enum FatResult fat_finish(struct FatFile* file, const char* path) {
     if (is_only_read(file->volume)) {
         return FAT_READ_ONLY;
@@ -1678,6 +1687,9 @@ enum FatResult fat_finish(struct FatFile* file, const char* path) {
         struct FatEntry entry = { .cluster = file->first_cluster, .size = file->size, .written = file->size };
 
         result = is_in_other ? make_in_other(file->volume, &name, (struct OtherNew) { .place = file->first_cluster }, &entry) : add_entry(file->volume, &name, &entry);
+        if (result == FAT_OK && is_in_other && file->is_program) {
+            result = let_run(file->volume, &entry);
+        }
         if (result == FAT_OK) {
             fat_tell(file->volume, &entry, FAT_WAS_ADDED);
             if (file->size > 0) { // everything was written already

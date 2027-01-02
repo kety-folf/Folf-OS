@@ -3,6 +3,7 @@
 // With the name of a folder, it also saves disks there, to check them with other systems.
 #include "ahci.h"
 #include "ata.h"
+#include "btrfs_format.h"
 #include "disk_call.h"
 #include "drive_check.h"
 #include "drives.h"
@@ -10,6 +11,7 @@
 #include "memory.h"
 #include "nvme.h"
 #include "open_files.h"
+#include "other_files.h"
 #include "partition_table.h"
 #include "permissions.h"
 #include "random.h"
@@ -236,7 +238,7 @@ static void test_mbr() {
     CHECK(add(0, 20 * MB, 5 * MB, DISK_FAT) == PROBLEM_BAD_PATH && add(0, 60 * MB, 5 * MB, DISK_FAT) == PROBLEM_BAD_PATH && add(0, 30 * MB, 5 * MB, DISK_FAT) == PROBLEM_BAD_PATH);
     CHECK(add(0, 10 * MB, 90 * MB, DISK_FAT) == PROBLEM_BAD_PATH && add(0, 61 * MB, 39 * MB + 1, DISK_FAT) == PROBLEM_BAD_PATH && add(0, 61 * MB, UINT64_MAX, DISK_EXFAT) == PROBLEM_BAD_PATH);
     CHECK(add(0, MB - 1, 10 * MB, DISK_FAT) == PROBLEM_BAD_PATH && add(0, 0, 10 * MB, DISK_FAT) == PROBLEM_BAD_PATH && add(0, 61 * MB, 4 * MB - 1, DISK_FAT) == -FAT_FULL);
-    CHECK(add(0, 61 * MB, 10 * MB, 2) == PROBLEM_BAD_CALL && change(0, 4, 21 * MB, 40 * MB, 0, 0) == PROBLEM_BAD_CALL);
+    CHECK(add(0, 61 * MB, 10 * MB, 3) == PROBLEM_BAD_CALL && add(0, 61 * MB, 30 * MB, DISK_BTRFS) == -FAT_FULL && change(0, 4, 21 * MB, 40 * MB, 0, 0) == PROBLEM_BAD_CALL);
     CHECK(format(0, 21 * MB, 39 * MB, DISK_FAT) == PROBLEM_BAD_PATH && take_away(0, 21 * MB, 41 * MB) == PROBLEM_BAD_PATH && take_away(0, 22 * MB, 40 * MB) == PROBLEM_BAD_PATH);
     CHECK(has_file("usb0", "/hello there.txt"));
 
@@ -271,6 +273,57 @@ static void test_mbr() {
     CHECK(now.room == 1 && now.num_parts == 5 && drives_find("usb0") == NULL && has_file("usb3", "/c.txt"));
     expect_part(1, 5 * MB, 56 * MB, "", "");
     fakes[0].allowed_end = 100 * MB;
+}
+
+// Btrfs next to others, with both kinds of table
+static void test_btrfs() {
+    for (int table = DISK_MBR; table <= DISK_GPT; table++) {
+        start_with(100 * MB, 1000 * MB);
+        CHECK(erase(1, table) == 0 && add(1, MB, 200 * MB, DISK_BTRFS) == 0 && add(1, 201 * MB, 300 * MB, DISK_EXFAT) == 0);
+        CHECK(add(1, 501 * MB, BTRFS_MIN_SECTORS - 1, DISK_BTRFS) == -FAT_FULL && add(1, 501 * MB, BTRFS_MIN_SECTORS, DISK_BTRFS) == 0);
+        look(1);
+        expect_part(0, MB, 200 * MB, "usb0", "Btrfs");
+        expect_part(1, 201 * MB, 300 * MB, "usb1", "exFAT");
+        expect_part(2, 501 * MB, BTRFS_MIN_SECTORS, "usb2", "Btrfs");
+        write_file("usb0", "/One.txt", 200000); write_file("usb1", "/Two.txt", 200000); write_file("usb2", "/Three.txt", 200000);
+
+        // the other way around, and back
+        CHECK(format(1, 201 * MB, 300 * MB, DISK_BTRFS) == 0 && format(1, MB, 200 * MB, DISK_FAT) == 0 && format(1, MB, 200 * MB, DISK_BTRFS) == 0);
+        look(1);
+        expect_part(0, MB, 200 * MB, "usb0", "Btrfs");
+        expect_part(1, 201 * MB, 300 * MB, "usb1", "Btrfs");
+        CHECK(!has_file("usb0", "/One.txt") && !has_file("usb1", "/Two.txt"));
+        if (table == DISK_MBR) CHECK(fakes[1].data[446 + 4] == 0x83 && fakes[1].data[446 + 16 + 4] == 0x83);
+        save(1, table == DISK_MBR ? "btrfs_mbr" : "btrfs_gpt");
+    }
+
+    // If it stops anywhere, a drive is only found if it is the whole old one or the whole new one.
+    // Each header has 8 sectors, and the first one is cleared and written last.
+    uint8_t ids[BTRFS_IDS_SIZE] = { 1 };
+    struct FatVolume volume;
+    new_disk(1, 200 * MB);
+    struct BlockDevice device = { .id = 1, .num_sectors = 200 * MB, .read = read_one, .read_many = read_many, .write = write_one, .write_many = write_many, .flush = flush };
+    fakes[1].allowed_start = 0; fakes[1].allowed_end = 200 * MB;
+    CHECK(btrfs_format(&device, 0, 200 * MB, ids, 0x5C210000));
+    num_writes = 0;
+    CHECK(btrfs_format(&device, 0, 200 * MB, ids, 0x5C210000));
+    uint64_t needed = num_writes;
+    for (uint64_t i = 1; i < needed; i += i < 20 || i > needed - 20 ? 1 : 7) {
+        writes_left = i;
+        CHECK(!btrfs_format(&device, 0, 200 * MB, ids, 0x5C210000));
+        writes_left = -1;
+        memset(&volume, 0, sizeof(volume));
+        bool is_there = other_mount(&volume, &device, 0, 200 * MB);
+        CHECK(is_there == (i <= 8 || i > needed - 8));
+        if (is_there) {
+            uint32_t cluster = 2, num_free = 0;
+            while (cluster != 0) CHECK(fat_count_free(&volume, &cluster, 1 << 20, &num_free) == FAT_OK);
+            CHECK(num_free > 0 && (!volume.can_write || (fat_make_folder(&volume, "/new") == FAT_OK && fat_set_clean(&volume))));
+            other_unmount(&volume);
+            CHECK(btrfs_format(&device, 0, 200 * MB, ids, 0x5C210000));
+        }
+    }
+    CHECK(!btrfs_format(&device, 0, BTRFS_MIN_SECTORS - 1, ids, 0) && !btrfs_format(&device, 1, 200 * MB, ids, 0) && !btrfs_format(&device, 300 * MB, 200 * MB, ids, 0) && !btrfs_format(&device, 0, UINT64_MAX, ids, 0));
 }
 
 static void test_gpt() {
@@ -577,6 +630,7 @@ int main(int argc, char** argv) {
 
     test_mbr();
     test_gpt();
+    test_btrfs();
     test_rules();
     test_checking();
     test_whole();

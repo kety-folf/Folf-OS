@@ -125,7 +125,7 @@ build-x86_64: $(kernel_object_files) $(x86_64_object_files) $(program_files) $(p
 TEST_CC := gcc -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover -I src/intf
 
 # ext4, NTFS and Btrfs
-other_file_systems := $(patsubst %, src/impl/kernel/%.c, other_files file_buffers ext4 ext4_blocks ext4_journal ext4_space ext4_map ext4_names ext4_write ntfs btrfs btrfs_tree btrfs_space btrfs_write unpack unpack_zlib unpack_zstd file_date date)
+other_file_systems := $(patsubst %, src/impl/kernel/%.c, other_files file_buffers ext4 ext4_blocks ext4_journal ext4_space ext4_map ext4_names ext4_write ntfs btrfs btrfs_format btrfs_tree btrfs_space btrfs_write unpack unpack_zlib unpack_zstd file_date date)
 
 .PHONY: test
 test:

@@ -21,6 +21,7 @@
 #define LIST_ROW 8 // where the names of the columns are
 #define TEXT_SIZE 120
 #define SECTORS_PER_MB 2048
+#define LEAST_BTRFS_MB 136
 #define LEAST_MB 4 // for one drive
 #define WIDE_COLUMNS 46 // for all buttons with their whole names
 #define MOST_OLD_MB (2048 * 1024) // MBR, and also FAT32
@@ -154,7 +155,7 @@ static bool can_format() {
     return part != NULL && !part->is_free && !part->is_system && !disk_now()->is_damaged && part->num_sectors >= LEAST_MB * SECTORS_PER_MB;
 }
 
-// Only FAT and exFAT. The others are only read anyway.
+// Only FAT and exFAT. Btrfs and ext4 repair themselves after a power cut, and NTFS is only read.
 static bool can_check() {
     const struct DiskPart* part = part_now();
 
@@ -393,14 +394,28 @@ static void add_part_name(char* text, size_t size, const struct DiskPart* part) 
 
 // Returns false if they don't want to.
 static bool choose_files(const char* title, uint64_t num_sectors, uint32_t* files) {
-    static const char* const names[] = { "exFAT", "FAT32" };
-    static const char* const small_names[] = { "exFAT", "FAT16" };
     bool is_small = num_sectors <= 512 * SECTORS_PER_MB;
-    int count = num_sectors > UINT32_MAX ? 1 : 2; // FAT32 can't be that big
-    int choice = dialog_choose(title, is_small ? "FAT16 works everywhere. exFAT is for newer systems."
-        : "exFAT has no limit for the size of files. FAT32 works everywhere, with files up to 4 GB.", is_small ? small_names : names, count);
+    const char* names[3] = { "exFAT" };
+    uint32_t kinds[3] = { DISK_EXFAT };
+    char text[TEXT_SIZE] = "";
+    int count = 1;
 
-    *files = choice == 0 ? DISK_EXFAT : DISK_FAT;
+    if (num_sectors >= LEAST_BTRFS_MB * SECTORS_PER_MB) {
+        kinds[count] = DISK_BTRFS;
+        names[count++] = "Btrfs";
+    }
+    if (num_sectors <= UINT32_MAX) { // FAT32 can't be bigger
+        kinds[count] = DISK_FAT;
+        names[count++] = is_small ? "FAT16" : "FAT32";
+    }
+    add_text(text, sizeof(text), is_small ? "FAT16 works everywhere. exFAT is for newer systems."
+        : "FAT32 works everywhere, with files up to 4 GB. exFAT is for newer systems.");
+    if (num_sectors >= LEAST_BTRFS_MB * SECTORS_PER_MB) {
+        add_text(text, sizeof(text), " Btrfs is for Folf-OS and Linux.");
+    }
+
+    int choice = dialog_choose(title, text, names, count);
+    *files = choice >= 0 ? kinds[choice] : DISK_FAT;
     return choice >= 0;
 }
 

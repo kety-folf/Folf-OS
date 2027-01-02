@@ -1,4 +1,5 @@
 #include "disk_call.h"
+#include "btrfs_format.h"
 #include "drive_check.h"
 #include "drives.h"
 #include "exfat.h"
@@ -42,7 +43,7 @@ static struct Drive* find_drive(const struct BlockDevice* disk, uint64_t start) 
     return hidden != NULL && hidden->volume.device == disk && hidden->start == start ? hidden : NULL;
 }
 
-// Does Folf-OS need this drive? On exFAT it has two.
+// Does Folf-OS need this drive? On exFAT and Btrfs it has two.
 static bool is_system(const struct Drive* drive) {
     return drive == permissions_installed_drive() || drive == drives_get_hidden();
 }
@@ -196,7 +197,7 @@ static bool set_serial(struct BlockDevice* disk, uint64_t start, bool is_fat32) 
 }
 
 static enum PartitionFiles files_for(const struct DiskChange* change) {
-    return change->files == DISK_EXFAT ? PARTITION_EXFAT : change->num_sectors > FAT16_MOST_SECTORS ? PARTITION_FAT32 : PARTITION_FAT16;
+    return change->files == DISK_BTRFS ? PARTITION_LINUX : change->files == DISK_EXFAT ? PARTITION_EXFAT : change->num_sectors > FAT16_MOST_SECTORS ? PARTITION_FAT32 : PARTITION_FAT16;
 }
 
 static bool format(struct BlockDevice* disk, const struct DiskChange* change) {
@@ -210,6 +211,12 @@ static bool format(struct BlockDevice* disk, const struct DiskChange* change) {
     if (change->files == DISK_EXFAT) {
         random_bytes((uint8_t*) &serial, sizeof(serial));
         return exfat_format(disk, change->start, change->num_sectors, serial);
+    }
+    if (change->files == DISK_BTRFS) {
+        uint8_t ids[BTRFS_IDS_SIZE];
+
+        random_bytes(ids, sizeof(ids));
+        return btrfs_format(disk, change->start, change->num_sectors, ids, fat_date_now());
     }
     return fat_format(disk, change->start, change->num_sectors) && set_serial(disk, change->start, files_for(change) == PARTITION_FAT32);
 }
@@ -252,10 +259,10 @@ static int64_t check_change(struct BlockDevice* disk, const struct DiskChange* c
     }
 
     if (change->action != DISK_REMOVE) {
-        if (change->files > DISK_EXFAT) {
+        if (change->files > DISK_BTRFS) {
             return PROBLEM_BAD_CALL;
         }
-        if (change->num_sectors < FAT_MIN_SECTORS) {
+        if (change->num_sectors < (change->files == DISK_BTRFS ? BTRFS_MIN_SECTORS : FAT_MIN_SECTORS)) {
             return -FAT_FULL;
         }
         if (change->files == DISK_FAT && change->num_sectors > UINT32_MAX) {

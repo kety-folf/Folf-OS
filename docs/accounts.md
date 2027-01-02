@@ -51,7 +51,9 @@ permissions of the person who runs them.
 | `ram:`, and other drives with FAT, exFAT or NTFS | Everything | Everything |
 | Other drives with ext4 or Btrfs | What the drive says | Everything |
 
-FAT has no place to store who owns a file, so permissions depend on the folder.
+FAT has no place to store who owns a file, so permissions depend on the folder. If Folf-OS is
+[installed on Btrfs](files-and-installer.md#which-format-to-install-on), both count: the folder, and
+what the drive says.
 
 ### ext4 and Btrfs
 
@@ -71,6 +73,8 @@ and run, for the owner, the group, and everyone else. A dash means no.
 - Number 0 is `root`, the admin of Linux.
 - What you make is yours. What an admin makes belongs to whoever the folder belongs to, so that
   the owner of a Linux disk can use it there.
+- Folf-OS looks into a file to see if it is a program. Linux asks for the permission to run it, so
+  programs and scripts that Folf-OS saves get that by themselves.
 - A file that nobody may write to is also protected from admins. Use `chmod` first.
 
 ## What this doesn't protect against

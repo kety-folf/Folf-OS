@@ -222,6 +222,10 @@ int main(int argc, char** argv) {
     // a new one, with all of the room or less
     reset(); RUN(KEY_END, 'n', '\n', '\n'); CHECK(is_change(DISK_ADD, 1, 5097, 3095) && last_change.files == DISK_EXFAT);
     reset(); RUN(KEY_END, 'n', '\b', '\b', '\b', '\b', '5', '0', '0'); save("new");
+    reset(); RUN(KEY_END, 'n', '\n'); save("kinds");
+    reset(); RUN(KEY_END, 'n', '\n', KEY_RIGHT, '\n'); CHECK(is_change(DISK_ADD, 1, 5097, 3095) && last_change.files == DISK_BTRFS);
+    reset(); RUN(KEY_END, 'n', '\n', KEY_LEFT, '\n'); CHECK(is_change(DISK_ADD, 1, 5097, 3095) && last_change.files == DISK_FAT);
+    reset(); RUN(KEY_END, 'n', '\b', '\b', '\b', '\b', '1', '3', '5', '\n', KEY_RIGHT, '\n'); CHECK(is_change(DISK_ADD, 1, 5097, 135) && last_change.files == DISK_FAT);
     reset(); RUN(KEY_END, 'n', '\b', '\b', '\b', '\b', '5', '0', '0', '\n', '\n'); CHECK(is_change(DISK_ADD, 1, 5097, 500));
     reset(); RUN(KEY_END, 'n', '\b', '\b', '\b', '\b', '3', '\n', '\n'); CHECK(num_changes == 0);
     reset(); RUN(KEY_END, 'n', '0', '\n'); CHECK(num_changes == 0 && strcmp(message, "That size isn't possible.") == 0);
@@ -233,7 +237,7 @@ int main(int argc, char** argv) {
     reset(); RUN('\t', 'e', '\n', ERASE_WORD, '\n'); CHECK(is_change(DISK_ERASE, 2, 0, 0) && last_change.table == DISK_MBR);
     reset(); RUN('\t', 'e', KEY_RIGHT, '\n', ERASE_WORD, '\n'); CHECK(is_change(DISK_ERASE, 2, 0, 0) && last_change.table == DISK_GPT);
     reset(); RUN('\t', 'e', KEY_LEFT, '\t', KEY_RIGHT, '\n', ERASE_WORD, '\n'); CHECK(is_change(DISK_ERASE, 2, 0, 0) && last_change.table == DISK_GPT);
-    reset(); RUN(KEY_DOWN, 'f', KEY_RIGHT, '\n', ERASE_WORD, '\n'); CHECK(is_change(DISK_FORMAT, 1, 4097, 1000) && last_change.files == DISK_FAT);
+    reset(); RUN(KEY_DOWN, 'f', KEY_RIGHT, KEY_RIGHT, '\n', ERASE_WORD, '\n'); CHECK(is_change(DISK_FORMAT, 1, 4097, 1000) && last_change.files == DISK_FAT);
     reset(); RUN('\t', '\t', 'e'); save("huge");
     reset(); answer_now = -55; RUN('\t', 'f', '\n', ERASE_WORD, '\n'); save("refused"); CHECK(strcmp(message, "Files on it are open. Close them first.") == 0);
     reset(); num_real = 0; RUN('n', 'f', 'd', 'e', '\t', KEY_DOWN, KEY_END); CHECK(num_changes == 0); save("none");

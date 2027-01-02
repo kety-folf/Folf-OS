@@ -22,12 +22,13 @@ To use a new disk: **Erase disk**, then **New**. The drive works at once, withou
 |---|---|
 | MBR | A partition table for every computer: up to 4 partitions and 2 TB |
 | GPT | For newer computers: up to 128 partitions, and any size |
+| Btrfs | For Folf-OS and Linux. It has links, owners and permissions. At least 136 MB |
 | exFAT | No limit for the size of files. For newer systems |
 | FAT32 | Works everywhere, with files up to 4 GB. Up to 512 MB it is FAT16. |
 
 ## Checking a drive
 
-**Check** looks for mistakes on FAT and exFAT drives. They come from a power cut, or from pulling out
+**Check** looks for mistakes on FAT and exFAT drives. Btrfs is always complete, so it needs none after a power cut. They come from a power cut, or from pulling out
 a drive too early. Drives where that may have happened say "Needs a check". Nothing is changed until
 you choose **Repair**.
 
@@ -50,7 +51,7 @@ power cut, and after **Check**. It repairs without asking, and Esc skips it.
 - You have to type `ERASE` before anything is lost.
 - Only admins can change disks, or anyone in portable mode.
 - The partition that Folf-OS runs from can't be changed, and its disk can't be erased. On
-  exFAT that is also true for the [startup partition](files-and-installer.md#which-format-to-install-on).
+  exFAT and Btrfs that is also true for the [startup partition](files-and-installer.md#which-format-to-install-on).
 - A drive with open files can't be changed.
 - Nothing is changed if the partition table has mistakes. Then you can only erase the disk.
 - A GPT is on the disk twice, and only one of them is written at a time. If the power goes off, the
@@ -71,7 +72,7 @@ The kernel checks the rules, so they are the same for every program.
 | `kernel/startup_check.c` | Does that while Folf-OS starts |
 | `kernel/partition_table.c` | Reads and changes both kinds of table |
 | `kernel/drives.c` | Adds and removes one drive while the others stay |
-| `kernel/fat.c`, `exfat.c` | Make empty file systems |
+| `kernel/fat.c`, `exfat.c`, `btrfs_format.c` | Make empty file systems |
 
 If something still knows a drive that was formatted, everything it does there fails. It can't write
 to the new one.

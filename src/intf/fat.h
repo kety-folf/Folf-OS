@@ -107,6 +107,7 @@ struct FatFile {
     uint64_t position;
     uint64_t size;
     uint64_t written;
+    bool is_program; // only for new ones on ext4 and Btrfs
 };
 
 // Are these the same file, and is something in this folder? The places can differ when a
