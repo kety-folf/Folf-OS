@@ -13,7 +13,7 @@ be moved off it.
   disks. One FAT implementation (`fat.c`) is used for every drive.
 - **exFAT** (`exfat.c`), which most flash drives above 32 GB have. Reading and writing both
   work. Only what is different from FAT is in that file, so programs notice nothing.
-- **ext4, NTFS and Btrfs** can be read, but not changed. See [other-drives.md](other-drives.md).
+- **Btrfs** can be read and changed, **ext4 and NTFS** only read. See [other-drives.md](other-drives.md).
 - **Portable mode:** files live on `ram:`, an 8 MB FAT16 drive in memory.
 - **Other drives:** every partition found at boot that Folf-OS can read becomes `hd0:`, `hd1:`...
   Copy a file off with `cp notes.txt hd0:` or `mv notes.txt hd0:`.
@@ -80,7 +80,7 @@ screen. Programs, accounts and your files are on the big one, which is `hd0:`.
 - A Linux program that leaves a gap in a file has to wait until it is filled with zeros.
 - exFAT files that were made on Linux can show another time, because Linux saves it without the
   time zone of the PC.
-- Folf-OS can't be installed on ext4, NTFS or Btrfs, because it can't write to them.
+- Folf-OS can't be installed on ext4, NTFS or Btrfs.
 - The installer always makes an MBR partition table, so at most 2 TB of a disk is used.
 - A disk that was installed before version 1.7 only starts with a BIOS, or Legacy Boot
   (CSM) on newer PCs. For UEFI, install again (see [uefi.md](uefi.md)).

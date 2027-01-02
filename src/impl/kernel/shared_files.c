@@ -92,6 +92,14 @@ enum FatResult shared_file_save(struct SharedFile* file) {
     return result;
 }
 
+enum FatResult shared_file_save_now(struct SharedFile* file) {
+    struct FatVolume* volume = &file->drive->volume;
+    enum FatResult result = shared_file_save(file);
+
+    // the others don't keep anything back
+    return result == FAT_OK && volume->other != NULL && !fat_set_clean(volume) ? FAT_DEVICE_ERROR : result;
+}
+
 static void set_date(struct SharedFile* file, uint32_t date) {
     file->entry.changed = date;
     file->is_date_changed = true;
@@ -105,7 +113,7 @@ enum FatResult shared_file_close(struct SharedFile* file) {
     }
 
     if (file->is_removed) {
-        fat_chain_cut(&file->chain, 0);
+        fat_chain_free(&file->chain);
     } else {
         result = shared_file_save(file);
     }
@@ -371,10 +379,13 @@ enum FatResult shared_files_rename(struct Drive* drive, struct FatEntry* entry, 
         set_removed(old);
     } else if (replaced != NULL) {
         struct FatChain chain = fat_chain_start(&drive->volume, replaced);
-        result = fat_chain_cut(&chain, 0);
+        result = fat_chain_free(&chain);
     }
     if (file != NULL) {
         file->entry = *entry;
+        if (file->chain.first_cluster != entry->cluster) { // it is in another subvolume now
+            file->chain = fat_chain_start(&drive->volume, entry);
+        }
     }
     return result;
 }

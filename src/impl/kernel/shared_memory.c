@@ -260,7 +260,7 @@ enum FatResult shared_memory_save(struct SharedFile* file) {
 
 enum FatResult shared_memory_save_all(struct SharedMemory* memory) {
     enum FatResult result = memory->file != NULL ? save(memory) : FAT_OK;
-    enum FatResult problem = memory->file != NULL ? shared_file_save(memory->file) : FAT_OK;
+    enum FatResult problem = memory->file != NULL ? shared_file_save_now(memory->file) : FAT_OK;
 
     return result != FAT_OK ? result : problem;
 }

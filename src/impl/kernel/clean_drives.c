@@ -5,12 +5,17 @@
 #include "tasks.h"
 
 #define TIME_BETWEEN 1000 // ms
+#define MOST_TIMES 5 // until others are saved, even if they are never quiet
 
 static void clean_drive(struct Drive* drive, bool is_now) {
-    if (!drive->volume.is_dirty || shared_files_is_unsaved(drive)) {
+    static uint32_t times = 0;
+    bool is_other = drive->volume.other != NULL;
+
+    // Btrfs is complete whenever it is saved, also if files are open
+    if (!drive->volume.is_dirty || (!is_other && shared_files_is_unsaved(drive))) {
         return;
     }
-    if (is_now || drive->volume.is_quiet) {
+    if (is_now || drive->volume.is_quiet || (is_other && ++times % MOST_TIMES == 0)) {
         fat_set_clean(&drive->volume);
     }
     drive->volume.is_quiet = true;

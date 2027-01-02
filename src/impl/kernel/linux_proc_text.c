@@ -168,7 +168,7 @@ static void write_mounts(struct Text* text) {
     folder_find_home(&home);
     const struct FatVolume* volume = &home.drive->volume;
     text_add(text, home.drive->name);
-    text_add(text, volume->is_exfat ? " / exfat rw 0 0\n" : " / vfat rw 0 0\n");
+    text_add(text, volume->other != NULL ? " / btrfs rw 0 0\n" : volume->is_exfat ? " / exfat rw 0 0\n" : " / vfat rw 0 0\n");
     text_add(text, "proc /proc proc rw 0 0\n");
 }
 
