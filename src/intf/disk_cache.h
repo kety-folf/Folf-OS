@@ -13,3 +13,6 @@ bool disk_cache_init(struct BlockDevice* cached, struct BlockDevice* real);
 
 // The real disk was pulled out. From now on, using the other one always fails.
 void disk_cache_remove(struct BlockDevice* cached);
+
+// Make a device that always fails.
+void disk_cache_break(struct BlockDevice* device);

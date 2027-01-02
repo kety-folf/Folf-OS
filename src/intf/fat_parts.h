@@ -70,6 +70,9 @@ uint64_t fat_cluster_sector(const struct FatVolume* volume, FatPlace place);
 // The cluster after this one: 0 means free, END_OF_CHAIN means the end.
 bool fat_get_next(struct FatVolume* volume, FatPlace place, FatPlace* next);
 
+// Fill sectors with zeros.
+bool fat_clear(struct BlockDevice* device, uint64_t sector, uint64_t count);
+
 // Load the sector with an entry of a folder and point to it, and save it again.
 // FAT_NOT_FOUND means that the folder isn't that big.
 enum FatResult fat_load_entry(struct FatVolume* volume, FatPlace folder, uint32_t index, uint8_t** data);

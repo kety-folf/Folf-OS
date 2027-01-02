@@ -26,13 +26,35 @@ be moved off it.
   memory, so that it is fast the next time. Everything you save still goes to the disk
   at once.
 - **File explorer:** see [files.md](files.md).
+- **Partitions and formatting:** see [disks.md](disks.md).
 - **Commands:** `help ls cat write rm mkdir cd cp mv drives clear reboot`.
 - **Installer:** lists disks with sizes, warns that the whole disk is erased,
   and only continues after `ERASE` is typed. Copies Folf-OS, GRUB and
   the [UEFI loader](uefi.md).
-- **Installed disk:** GRUB in the first 1 MB, then one FAT partition with the
-  kernel at `/boot/kernel.a` (and `kernel.b` after an update). GRUB starts it with the option `installed`, which
-  skips the menu and opens that drive.
+- **Installed disk:** GRUB in the first 1 MB, then the partitions below. GRUB starts the
+  kernel with the option `installed`, which skips the menu and opens that drive.
+
+## Which format to install on
+
+The installer asks, if the disk has at least 256 MB.
+
+| | exFAT | FAT |
+|---|---|---|
+| Biggest file | The whole drive | 4 GB |
+| Partitions | 64 MB of FAT for starting, and exFAT for the rest | One |
+
+UEFI can only start from FAT, and GRUB uses the same files. So on exFAT a small startup
+partition has the kernels, GRUB's settings, the [UEFI loader](uefi.md) and the size of the
+screen. Programs, accounts and your files are on the big one, which is `hd0:`.
+
+- The startup partition has no name while Folf-OS runs from that disk, so nobody can
+  change it by mistake. [Disks](disks.md) shows it as `boot`, and can't change it either.
+- Both partitions have the same secret ID in `/boot/disk.id`, and are only used together
+  if they are on the same disk (`startup_drive.c`).
+- On disks of 16 GB or more, the startup partition has 520 MB. Then it is FAT32, which is
+  what UEFI promises to read on hard disks.
+- A disk that was installed before version 2.7 stays as it is, also after an update. To
+  change to exFAT, install again.
 
 ## Other ways considered
 
@@ -54,11 +76,11 @@ be moved off it.
   `notes.txt` are the same file.
 - Disks must have 512-byte sectors, or say that they do. FAT12 is
   not supported.
-- Files of 4 GB or more can be on an exFAT drive, and be renamed or deleted. They can't be
-  opened or copied.
+- On FAT drives a file can have up to 4 GB. On exFAT it can fill the drive.
+- A Linux program that leaves a gap in a file has to wait until it is filled with zeros.
 - exFAT files that were made on Linux can show another time, because Linux saves it without the
   time zone of the PC.
-- Folf-OS can't be installed on exFAT, or format a drive with it.
+- Folf-OS can't be installed on ext4, NTFS or Btrfs, because it can't write to them.
 - The installer always makes an MBR partition table, so at most 2 TB of a disk is used.
 - A disk that was installed before version 1.7 only starts with a BIOS, or Legacy Boot
   (CSM) on newer PCs. For UEFI, install again (see [uefi.md](uefi.md)).
@@ -85,10 +107,26 @@ Type names with spaces in quotes: `cat "My long note.text"`.
 ## Rules that protect files
 
 - `cp` and `mv` never overwrite a file, and `mv` only deletes the original once
-  the copy is complete.
+  the copy is complete, and if nothing changed it meanwhile. Ctrl+C stops both.
 - A file appears in its folder only after all its data is written. If the drive
   fills up, the partial copy is removed.
 - Damaged disks give an error; they must not hang or crash the kernel.
+- An exFAT drive says when it is being changed, with its "dirty" flag. See below.
+
+## The dirty flag of exFAT
+
+exFAT has no journal. Instead, one bit at the start of the drive says that tables or folders are
+being changed. If the power goes off then, the bit stays, and Windows and Linux know that the
+drive needs a check.
+
+- It is set, and really on the disk, before the first change (`exfat_set_dirty`).
+- It is cleared one to two seconds after the last change, and at shutdown (`clean_drives.c`). Not
+  while a file is being written, and not if something couldn't be written. So wait two seconds
+  before you pull out a flash drive.
+- If it was set already when Folf-OS found the drive, it stays. Folf-OS can't check drives yet,
+  so let Windows (`chkdsk /f`) or Linux (`fsck.exfat`) do that. You can use the drive meanwhile.
+- New data in the same place of a file doesn't count, because that can't damage the drive.
+- FAT drives have a flag like this too, but Folf-OS doesn't use it.
 
 ## Steps
 

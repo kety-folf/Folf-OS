@@ -13,7 +13,7 @@
 #define FOLDER_AT_ONCE 16
 
 struct FolderDetails {
-    uint32_t size;
+    uint32_t size; // FILE_IS_BIG if it doesn't fit, and then ask file_size
     uint32_t date; // see file_date_text
     uint32_t is_folder;
     uint32_t is_read_only;
@@ -30,6 +30,9 @@ struct DriveDetails {
 // Get the next things in a folder. Next is 0 to start, and then left alone. Returns how
 // many there are now, and 0 at the end.
 int64_t folder_details(const char* path, uint32_t* next, struct FolderDetails items[FOLDER_AT_ONCE]);
+
+#define FILE_IS_BIG UINT32_MAX
+int64_t file_size(const char* path); // bytes, or a problem. Needs Folf-OS 2.7.
 
 bool drive_details(int number, struct DriveDetails* drive); // false if there are no more
 int64_t drive_free(int number); // bytes, or a problem. Takes long for a big drive.

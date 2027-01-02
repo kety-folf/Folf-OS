@@ -103,6 +103,17 @@ static void read_drives() {
     }
 }
 
+uint64_t things_size(const char* folder, const char* name, uint32_t size) {
+    char path[PATH_SIZE];
+    int64_t real = size;
+
+    if (size == FILE_IS_BIG && strlen(folder) < PATH_SIZE) {
+        memcpy(path, folder, strlen(folder) + 1);
+        real = folder_go(path, name) ? file_size(path) : size;
+    }
+    return real < 0 ? size : (uint64_t) real;
+}
+
 int64_t things_read(const char* path) {
     static struct FolderDetails items[FOLDER_AT_ONCE];
     uint32_t next = 0;
@@ -121,6 +132,7 @@ int64_t things_read(const char* path) {
 
             if (!items[i].is_folder) {
                 thing.kind = find_kind(items[i].name, &thing.is_unsure);
+                thing.size = things_size(path, items[i].name, items[i].size);
             }
             add(items[i].name, thing);
         }
@@ -141,8 +153,8 @@ static int compare_names(const struct Thing* a, const struct Thing* b) {
 }
 
 static bool is_before(const struct Thing* a, const struct Thing* b, enum Order order, bool is_reversed) {
-    uint32_t x = order == ORDER_SIZE ? a->size : a->date;
-    uint32_t y = order == ORDER_SIZE ? b->size : b->date;
+    uint64_t x = order == ORDER_SIZE ? a->size : a->date;
+    uint64_t y = order == ORDER_SIZE ? b->size : b->date;
 
     if (is_folder_kind(a->kind) != is_folder_kind(b->kind)) {
         return is_folder_kind(a->kind);

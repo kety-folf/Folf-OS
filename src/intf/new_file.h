@@ -8,7 +8,7 @@ struct NewFile {
     struct FatFile file;
     uint8_t data[SECTOR_SIZE]; // not written yet
     uint32_t used;
-    uint32_t size; // in total
+    uint64_t size; // in total
 };
 
 void new_file_start(struct NewFile* file, struct FatVolume* volume);

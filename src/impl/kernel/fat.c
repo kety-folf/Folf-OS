@@ -84,16 +84,30 @@ static uint32_t cluster_size(struct FatVolume* volume) {
     return volume->sectors_per_cluster * SECTOR_SIZE;
 }
 
-static bool write_data(struct FatVolume* volume, uint64_t sector, const void* data) {
+static bool write_data_many(struct FatVolume* volume, uint64_t sector, uint32_t count, const uint8_t* data) {
+    struct BlockDevice* device = volume->device;
+
     if (is_only_read(volume)) {
         return false; // nobody should get here
     }
     // the sector may have belonged to a folder before
-    if (volume->folder_sector == sector) {
+    if (volume->folder_sector >= sector && volume->folder_sector - sector < count) {
         volume->folder_sector = NO_SECTOR;
     }
 
-    return volume->device->write(volume->device, sector, data);
+    if (count > 1 && count <= BLOCK_MOST_SECTORS && device->write_many != NULL) {
+        return device->write_many(device, sector, count, data);
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (!device->write(device, sector + i, data + i * SECTOR_SIZE)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool write_data(struct FatVolume* volume, uint64_t sector, const void* data) {
+    return write_data_many(volume, sector, 1, data);
 }
 
 static bool load_fat(struct FatVolume* volume, uint64_t sector) {
@@ -150,11 +164,16 @@ static void change_link(const struct FatVolume* volume, uint8_t* data, uint32_t 
 
 // Save the sector of the table that was loaded last.
 static bool save_fat(struct FatVolume* volume) {
+    if (volume->is_exfat && !exfat_set_dirty(volume)) {
+        volume->fat_sector = NO_SECTOR;
+        return false;
+    }
     for (uint32_t i = 0; i < volume->num_fats; i++) {
         uint64_t sector = volume->fat_start + (uint64_t) i * volume->sectors_per_fat + volume->fat_sector;
 
         if (!volume->device->write(volume->device, sector, volume->fat_cache)) {
             volume->fat_sector = NO_SECTOR;
+            volume->stays_dirty = true;
             return false;
         }
     }
@@ -316,7 +335,15 @@ static enum FatResult free_chain(struct FatVolume* volume, FatPlace place) {
 }
 
 static enum FatResult flush(struct FatVolume* volume) {
-    return volume->device->flush(volume->device) ? FAT_OK : FAT_DEVICE_ERROR;
+    if (!volume->device->flush(volume->device)) {
+        volume->stays_dirty = true;
+        return FAT_DEVICE_ERROR;
+    }
+    return FAT_OK;
+}
+
+bool fat_set_clean(struct FatVolume* volume) {
+    return !volume->is_exfat || !volume->is_dirty || volume->stays_dirty || volume->num_unfinished > 0 || exfat_set_clean(volume);
 }
 
 // ---- Folders ----
@@ -371,8 +398,13 @@ enum FatResult fat_load_entry(struct FatVolume* volume, FatPlace folder, uint32_
 }
 
 enum FatResult fat_save_entry(struct FatVolume* volume) {
+    if (volume->is_exfat && !exfat_set_dirty(volume)) {
+        volume->folder_sector = NO_SECTOR;
+        return FAT_DEVICE_ERROR;
+    }
     if (!volume->device->write(volume->device, volume->folder_sector, volume->folder_cache)) {
         volume->folder_sector = NO_SECTOR;
+        volume->stays_dirty = true;
         return FAT_DEVICE_ERROR;
     }
 
@@ -980,7 +1012,7 @@ static enum FatResult find_room(struct FatVolume* volume, struct NewName* name, 
 // if it has none.
 static enum FatResult add_entry(struct FatVolume* volume, struct NewName* name, struct FatEntry* entry) {
     uint8_t attributes = entry->is_folder ? ATTRIBUTE_FOLDER : ATTRIBUTE_ARCHIVE;
-    uint32_t first;
+    uint32_t first = 0;
     enum FatResult result = find_room(volume, name, &first);
 
     if (result != FAT_OK) {
@@ -1232,6 +1264,10 @@ void fat_open(struct FatVolume* volume, const struct FatEntry* entry, struct Fat
     file->written = entry->written;
 }
 
+uint64_t fat_most_size(const struct FatVolume* volume) {
+    return volume->is_exfat ? (uint64_t) volume->num_clusters * volume->sectors_per_cluster * SECTOR_SIZE : UINT32_MAX;
+}
+
 // exFAT can make a file bigger without writing anything there. What the drive has in that
 // place is junk.
 static void clear_unwritten(uint8_t data[SECTOR_SIZE], uint64_t position, uint64_t written) {
@@ -1284,20 +1320,11 @@ void fat_create(struct FatVolume* volume, struct FatFile* file) {
     file->volume = volume;
 }
 
-enum FatResult fat_write(struct FatFile* file, const uint8_t data[SECTOR_SIZE], uint32_t length) {
-    if (is_only_read(file->volume)) {
-        return FAT_READ_ONLY;
-    }
+// Write what fits in one cluster, and say how much that was.
+static enum FatResult write_some(struct FatFile* file, const uint8_t* data, uint32_t length, uint32_t* done) {
     struct FatVolume* volume = file->volume;
     uint32_t offset = file->size % cluster_size(volume);
-
-    if (length == 0) {
-        return FAT_OK;
-    }
-
-    if (!volume->is_exfat && length > UINT32_MAX - file->size) {
-        return FAT_TOO_BIG; // FAT files stop at 4 GB
-    }
+    uint32_t count = length / SECTOR_SIZE;
 
     if (offset == 0) {
         enum FatResult result = add_cluster(volume, file->cluster, &file->cluster);
@@ -1306,22 +1333,58 @@ enum FatResult fat_write(struct FatFile* file, const uint8_t data[SECTOR_SIZE], 
         }
         if (file->first_cluster == 0) {
             file->first_cluster = file->cluster;
+            volume->num_unfinished++;
         }
     }
 
     // don't leave junk after the end of the file
     uint8_t padded[SECTOR_SIZE] = { 0 };
-    if (length < SECTOR_SIZE) {
+    *done = length;
+    if (count == 0) {
         memcpy(padded, data, length);
         data = padded;
+        count = 1;
+    } else {
+        uint32_t room = (cluster_size(volume) - offset) / SECTOR_SIZE;
+
+        count = count < room ? count : room;
+        count = count < BLOCK_MOST_SECTORS ? count : BLOCK_MOST_SECTORS;
+        *done = count * SECTOR_SIZE;
     }
 
-    if (!write_data(volume, fat_cluster_sector(volume, file->cluster) + offset / SECTOR_SIZE, data)) {
+    if (!write_data_many(volume, fat_cluster_sector(volume, file->cluster) + offset / SECTOR_SIZE, count, data)) {
         return FAT_DEVICE_ERROR;
     }
 
-    file->size += length;
+    file->size += *done;
     return FAT_OK;
+}
+
+enum FatResult fat_write_many(struct FatFile* file, const uint8_t* data, uint32_t length) {
+    const struct FatVolume* volume = file->volume;
+
+    if (is_only_read(volume)) {
+        return FAT_READ_ONLY;
+    }
+    if (length > fat_most_size(volume) || file->size > fat_most_size(volume) - length) {
+        return volume->is_exfat ? FAT_FULL : FAT_TOO_BIG;
+    }
+
+    while (length > 0) {
+        uint32_t done;
+        enum FatResult result = write_some(file, data, length, &done);
+
+        if (result != FAT_OK) {
+            return result;
+        }
+        data += done;
+        length -= done;
+    }
+    return FAT_OK;
+}
+
+enum FatResult fat_write(struct FatFile* file, const uint8_t data[SECTOR_SIZE], uint32_t length) {
+    return fat_write_many(file, data, length);
 }
 
 enum FatResult fat_finish(struct FatFile* file, const char* path) {
@@ -1348,7 +1411,13 @@ enum FatResult fat_finish(struct FatFile* file, const char* path) {
         }
     }
 
-    return result == FAT_OK ? flush(file->volume) : result;
+    if (result == FAT_OK) {
+        result = flush(file->volume);
+    }
+    if (result == FAT_OK && file->first_cluster != 0) {
+        file->volume->num_unfinished--;
+    }
+    return result;
 }
 
 void fat_cancel(struct FatFile* file) {
@@ -1357,6 +1426,9 @@ void fat_cancel(struct FatFile* file) {
     }
     free_chain(file->volume, file->first_cluster);
     flush(file->volume);
+    if (file->first_cluster != 0) {
+        file->volume->num_unfinished--;
+    }
     file->first_cluster = 0;
 }
 
@@ -1365,18 +1437,9 @@ enum FatResult fat_write_whole(struct FatVolume* volume, const char* path, const
         return FAT_READ_ONLY;
     }
     struct FatFile file;
-    enum FatResult result = FAT_OK;
 
     fat_create(volume, &file);
-    for (uint32_t done = 0; done < size && result == FAT_OK;) {
-        uint8_t sector[SECTOR_SIZE];
-        uint32_t length = size - done < SECTOR_SIZE ? size - done : SECTOR_SIZE;
-
-        memcpy(sector, data + done, length);
-        result = fat_write(&file, sector, length);
-        done += length;
-    }
-
+    enum FatResult result = fat_write_many(&file, data, size);
     if (result == FAT_OK) {
         result = fat_finish(&file, path);
     }
@@ -1394,9 +1457,9 @@ struct FatChain fat_chain_start(struct FatVolume* volume, const struct FatEntry*
 }
 
 // Go to the cluster that has a sector. Missing clusters are added if asked.
-static enum FatResult move_to(struct FatChain* chain, uint32_t sector, bool can_grow) {
+static enum FatResult move_to(struct FatChain* chain, uint64_t sector, bool can_grow) {
     struct FatVolume* volume = chain->volume;
-    uint32_t wanted = sector / volume->sectors_per_cluster;
+    uint64_t wanted = sector / volume->sectors_per_cluster;
 
     if (chain->first_cluster == 0) {
         enum FatResult result = can_grow ? add_cluster(volume, 0, &chain->first_cluster) : FAT_DAMAGED;
@@ -1439,11 +1502,11 @@ static enum FatResult move_to(struct FatChain* chain, uint32_t sector, bool can_
     return FAT_OK;
 }
 
-static uint64_t chain_sector(struct FatChain* chain, uint32_t sector) {
+static uint64_t chain_sector(struct FatChain* chain, uint64_t sector) {
     return fat_cluster_sector(chain->volume, chain->cluster) + sector % chain->volume->sectors_per_cluster;
 }
 
-enum FatResult fat_chain_read(struct FatChain* chain, uint32_t sector, uint8_t data[SECTOR_SIZE]) {
+enum FatResult fat_chain_read(struct FatChain* chain, uint64_t sector, uint8_t data[SECTOR_SIZE]) {
     struct BlockDevice* device = chain->volume->device;
 
     if (is_only_read(chain->volume)) {
@@ -1457,41 +1520,51 @@ enum FatResult fat_chain_read(struct FatChain* chain, uint32_t sector, uint8_t d
     if (!device->read(device, chain_sector(chain, sector), data)) {
         return FAT_DEVICE_ERROR;
     }
-    clear_unwritten(data, (uint64_t) sector * SECTOR_SIZE, chain->written);
+    clear_unwritten(data, sector * SECTOR_SIZE, chain->written);
     return FAT_OK;
 }
 
-enum FatResult fat_chain_read_many(struct FatChain* chain, uint32_t sector, uint32_t count, uint8_t* data) {
+// How many sectors are next to each other on the disk from here, up to count.
+static enum FatResult count_together(struct FatChain* chain, uint64_t sector, uint32_t count, uint64_t* start, uint32_t* length) {
+    enum FatResult result = move_to(chain, sector, false);
+
+    if (result != FAT_OK) {
+        return result;
+    }
+    *start = chain_sector(chain, sector);
+    *length = 1;
+    while (*length < count && *length < BLOCK_MOST_SECTORS) {
+        result = move_to(chain, sector + *length, false);
+        if (result != FAT_OK) {
+            return result;
+        }
+        if (chain_sector(chain, sector + *length) != *start + *length) {
+            break;
+        }
+        (*length)++;
+    }
+    return FAT_OK;
+}
+
+enum FatResult fat_chain_read_many(struct FatChain* chain, uint64_t sector, uint32_t count, uint8_t* data) {
     struct BlockDevice* device = chain->volume->device;
 
     if (is_only_read(chain->volume)) {
         return chain->volume->other->read(chain->volume, chain->first_cluster, sector, count, data);
     }
     while (count > 0) {
-        enum FatResult result = move_to(chain, sector, false);
+        uint64_t start;
+        uint32_t length;
+        enum FatResult result = count_together(chain, sector, device->read_many != NULL ? count : 1, &start, &length);
+
         if (result != FAT_OK) {
             return result;
         }
-
-        // take as many as are next to each other on the disk
-        uint64_t start = chain_sector(chain, sector);
-        uint32_t length = 1;
-        while (device->read_many != NULL && length < count && length < BLOCK_MOST_SECTORS) {
-            result = move_to(chain, sector + length, false);
-            if (result != FAT_OK) {
-                return result;
-            }
-            if (chain_sector(chain, sector + length) != start + length) {
-                break;
-            }
-            length++;
-        }
-
         if (!(length == 1 ? device->read(device, start, data) : device->read_many(device, start, length, data))) {
             return FAT_DEVICE_ERROR;
         }
         for (uint32_t i = 0; i < length; i++) {
-            clear_unwritten(data + i * SECTOR_SIZE, (uint64_t) (sector + i) * SECTOR_SIZE, chain->written);
+            clear_unwritten(data + i * SECTOR_SIZE, (sector + i) * SECTOR_SIZE, chain->written);
         }
         sector += length;
         count -= length;
@@ -1501,49 +1574,61 @@ enum FatResult fat_chain_read_many(struct FatChain* chain, uint32_t sector, uint
     return FAT_OK;
 }
 
-static enum FatResult write_one(struct FatChain* chain, uint32_t sector, const uint8_t data[SECTOR_SIZE]) {
-    uint64_t end = ((uint64_t) sector + 1) * SECTOR_SIZE;
-    enum FatResult result = move_to(chain, sector, false);
+static enum FatResult write_sectors(struct FatChain* chain, uint64_t sector, uint32_t count, const uint8_t* data) {
+    while (count > 0) {
+        uint64_t start;
+        uint32_t length;
+        enum FatResult result = count_together(chain, sector, count, &start, &length);
 
-    if (result != FAT_OK) {
-        return result;
+        if (result != FAT_OK) {
+            return result;
+        }
+        if (!write_data_many(chain->volume, start, length, data)) {
+            return FAT_DEVICE_ERROR;
+        }
+        sector += length;
+        count -= length;
+        data += length * SECTOR_SIZE;
+        if (chain->written < sector * SECTOR_SIZE) {
+            chain->written = sector * SECTOR_SIZE;
+        }
     }
-    if (!write_data(chain->volume, chain_sector(chain, sector), data)) {
-        return FAT_DEVICE_ERROR;
-    }
-    chain->written = chain->written > end ? chain->written : end;
     return FAT_OK;
 }
 
-enum FatResult fat_chain_write(struct FatChain* chain, uint32_t sector, const uint8_t data[SECTOR_SIZE]) {
+enum FatResult fat_chain_write_many(struct FatChain* chain, uint64_t sector, uint32_t count, const uint8_t* data) {
     if (is_only_read(chain->volume)) {
         return FAT_READ_ONLY;
     }
     // there can't be a gap, so write the zeros that were only promised
-    while (chain->written < (uint64_t) sector * SECTOR_SIZE) {
+    while (chain->written < sector * SECTOR_SIZE) {
         uint8_t before[SECTOR_SIZE];
-        uint32_t number = chain->written / SECTOR_SIZE;
+        uint64_t number = chain->written / SECTOR_SIZE;
         enum FatResult result = fat_chain_read(chain, number, before);
 
         if (result == FAT_OK) {
-            result = write_one(chain, number, before);
+            result = write_sectors(chain, number, 1, before);
         }
         if (result != FAT_OK) {
             return result;
         }
     }
 
-    return write_one(chain, sector, data);
+    return write_sectors(chain, sector, count, data);
 }
 
-enum FatResult fat_chain_reserve(struct FatChain* chain, uint32_t sector) {
+enum FatResult fat_chain_write(struct FatChain* chain, uint64_t sector, const uint8_t data[SECTOR_SIZE]) {
+    return fat_chain_write_many(chain, sector, 1, data);
+}
+
+enum FatResult fat_chain_reserve(struct FatChain* chain, uint64_t sector) {
     if (is_only_read(chain->volume)) {
         return FAT_READ_ONLY;
     }
     return move_to(chain, sector, true);
 }
 
-enum FatResult fat_chain_cut(struct FatChain* chain, uint32_t num_sectors) {
+enum FatResult fat_chain_cut(struct FatChain* chain, uint64_t num_sectors) {
     if (is_only_read(chain->volume)) {
         return FAT_READ_ONLY;
     }
@@ -1558,7 +1643,7 @@ enum FatResult fat_chain_cut(struct FatChain* chain, uint32_t num_sectors) {
         chain->first_cluster = 0;
         chain->cluster = 0;
     } else if (run_of(rest) > 0) {
-        uint32_t kept = (num_sectors - 1) / volume->sectors_per_cluster + 1;
+        uint64_t kept = (num_sectors - 1) / volume->sectors_per_cluster + 1;
 
         if (kept >= run_of(rest)) {
             return FAT_OK;
@@ -1651,6 +1736,8 @@ enum FatResult fat_rename(struct FatVolume* volume, struct FatEntry* entry, cons
 
 // ---- Whole drives ----
 
+#define CLEAR_SECTORS 16 // at once
+
 bool fat_mount(struct FatVolume* volume, struct BlockDevice* device, uint64_t start, uint64_t num_sectors) {
     uint8_t boot[SECTOR_SIZE];
 
@@ -1735,6 +1822,21 @@ bool fat_mount(struct FatVolume* volume, struct BlockDevice* device, uint64_t st
     return true;
 }
 
+bool fat_clear(struct BlockDevice* device, uint64_t sector, uint64_t count) {
+    static const uint8_t zeros[CLEAR_SECTORS * SECTOR_SIZE];
+
+    while (count > 0) {
+        uint32_t now = device->write_many == NULL ? 1 : count < CLEAR_SECTORS ? count : CLEAR_SECTORS;
+
+        if (!(now == 1 ? device->write(device, sector, zeros) : device->write_many(device, sector, now, zeros))) {
+            return false;
+        }
+        sector += now;
+        count -= now;
+    }
+    return true;
+}
+
 bool fat_format(struct BlockDevice* device, uint64_t start, uint32_t num_sectors) {
     if (num_sectors < FAT_MIN_SECTORS || start + num_sectors > device->num_sectors) {
         return false;
@@ -1742,7 +1844,7 @@ bool fat_format(struct BlockDevice* device, uint64_t start, uint32_t num_sectors
 
     // FAT16 up to 512 MB, then FAT32. FAT16 can't have more than 65524
     // clusters, so make them bigger until there are few enough.
-    bool is_fat32 = num_sectors > 1024 * 1024;
+    bool is_fat32 = num_sectors > FAT16_MOST_SECTORS;
     uint32_t sectors_per_cluster = 1;
     if (is_fat32) {
         sectors_per_cluster = num_sectors <= 16 * 1024 * 1024 ? 8
@@ -1764,10 +1866,8 @@ bool fat_format(struct BlockDevice* device, uint64_t start, uint32_t num_sectors
 
     // Clear everything before the files, and the FAT32 root folder after it.
     // The boot sector is written last, so a half-done format can't be used.
-    for (uint32_t sector = 0; sector < before_data + (is_fat32 ? sectors_per_cluster : 0); sector++) {
-        if (!device->write(device, start + sector, data)) {
-            return false;
-        }
+    if (!fat_clear(device, start, before_data + (is_fat32 ? sectors_per_cluster : 0))) {
+        return false;
     }
 
     // the first two table entries are reserved, and FAT32 has its root folder

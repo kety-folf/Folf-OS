@@ -9,7 +9,7 @@
 
 struct Thing {
     const char* name;
-    uint32_t size; // megabytes for a drive
+    uint64_t size; // megabytes for a drive
     uint32_t date;
     uint8_t kind;
     bool is_marked;
@@ -29,6 +29,9 @@ extern bool are_things_missing; // there were too many
 
 // Read a folder, or the list of drives if the path is empty. Returns 0 or a problem.
 int64_t things_read(const char* path);
+
+// The size of a file, also if it is too big for what the folder says
+uint64_t things_size(const char* folder, const char* name, uint32_t size);
 
 void things_sort(enum Order order, bool is_reversed); // folders always come first
 

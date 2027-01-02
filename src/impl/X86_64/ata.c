@@ -141,13 +141,22 @@ static bool ata_read(struct BlockDevice* device, uint64_t sector, void* data) {
     return ata_read_many(device, sector, 1, data);
 }
 
-static bool ata_write(struct BlockDevice* device, uint64_t sector, const void* data) {
-    if (!start_transfer(device, sector, 1, COMMAND_WRITE, COMMAND_WRITE_48)) {
+static bool ata_write_many(struct BlockDevice* device, uint64_t sector, uint32_t count, const void* data) {
+    if (count == 0 || count > BLOCK_MOST_SECTORS || !start_transfer(device, sector, count, COMMAND_WRITE, COMMAND_WRITE_48)) {
         return false;
     }
 
-    port_write_words(base_port(device->id) + ATA_DATA, data, SECTOR_SIZE / 2);
+    for (uint32_t i = 0; i < count; i++) {
+        if (i > 0 && !wait_for_data(device->id)) {
+            return false;
+        }
+        port_write_words(base_port(device->id) + ATA_DATA, (const uint8_t*) data + i * SECTOR_SIZE, SECTOR_SIZE / 2);
+    }
     return wait_until_done(device->id);
+}
+
+static bool ata_write(struct BlockDevice* device, uint64_t sector, const void* data) {
+    return ata_write_many(device, sector, 1, data);
 }
 
 static bool ata_flush(struct BlockDevice* device) {
@@ -196,6 +205,7 @@ static bool identify(uint32_t id, struct BlockDevice* disk) {
     disk->read = ata_read;
     disk->read_many = ata_read_many;
     disk->write = ata_write;
+    disk->write_many = ata_write_many;
     disk->flush = ata_flush;
     return true;
 }

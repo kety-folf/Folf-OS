@@ -17,7 +17,7 @@ Microsoft signed.
 
 ## What the loader does
 
-1. Read `/boot` from the drive it is on. If `/boot/disk.id` is there, Folf-OS is
+1. Read `/boot` from the FAT partition it is on. If `/boot/disk.id` is there, Folf-OS is
    installed on it.
 2. Choose the kernel, with the same rules as GRUB (see [updates.md](updates.md)): a new
    one is tried once, and only if that could be written down. If a kernel is damaged,

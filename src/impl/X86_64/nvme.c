@@ -194,9 +194,26 @@ static bool nvme_read(struct BlockDevice* device, uint64_t sector, void* data) {
     return nvme_read_many(device, sector, 1, data);
 }
 
+static bool nvme_write_many(struct BlockDevice* device, uint64_t sector, uint32_t count, const void* data) {
+    uint32_t most = controller_of(device)->most_sectors;
+
+    if (count == 0 || count > BLOCK_MOST_SECTORS) {
+        return false;
+    }
+    for (uint32_t done = 0; done < count;) {
+        uint32_t part = count - done < most ? count - done : most;
+
+        memcpy(buffer, (const uint8_t*) data + done * SECTOR_SIZE, part * SECTOR_SIZE);
+        if (!transfer(device, DISK_WRITE, sector + done, part)) {
+            return false;
+        }
+        done += part;
+    }
+    return true;
+}
+
 static bool nvme_write(struct BlockDevice* device, uint64_t sector, const void* data) {
-    memcpy(buffer, data, SECTOR_SIZE);
-    return transfer(device, DISK_WRITE, sector, 1);
+    return nvme_write_many(device, sector, 1, data);
 }
 
 static bool nvme_flush(struct BlockDevice* device) {
@@ -321,6 +338,7 @@ static int add_disks(struct Controller* controller, struct BlockDevice* disks, i
         disk->read = nvme_read;
         disk->read_many = nvme_read_many;
         disk->write = nvme_write;
+        disk->write_many = nvme_write_many;
         disk->flush = nvme_flush;
         count++;
     }

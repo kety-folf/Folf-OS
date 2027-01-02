@@ -1,21 +1,12 @@
 #pragma once
 
+#include "../../lib/dialog.h"
 #include "inspect.h"
 #include "work.h"
 
-// Small boxes on top of the window. Each waits until it is answered, and the window has to be
-// drawn again afterwards.
+// The boxes that only the file explorer has
 
-// Draws the whole window without showing it. The boxes need that when it gets another size.
-typedef void (*DrawWindow)();
-void dialog_start(DrawWindow draw_window);
-
-void dialog_tell(const char* title, const char* text);
 void dialog_details(const char* title, const struct Details* details);
-bool dialog_confirm(const char* title, const char* text, const char* yes);
-
-// Change a text. False if it is empty then, or if they don't want to.
-bool dialog_ask(const char* title, char* text, size_t size);
 
 struct Choice {
     const char* text;

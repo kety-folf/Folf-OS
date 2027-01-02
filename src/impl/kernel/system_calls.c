@@ -4,6 +4,7 @@
 #include "computer_call.h"
 #include "cpu_state.h"
 #include "desktop.h"
+#include "disk_call.h"
 #include "folder_call.h"
 #include "game.h"
 #include "open_files.h"
@@ -83,6 +84,9 @@ enum SystemCall {
     CALL_END_PROGRAM = 57,
     CALL_KEY_WITHIN = 58,
     CALL_DRIVE_FREE = 59,
+    CALL_DISK = 60,
+    CALL_DISK_CHANGE = 61,
+    CALL_FILE_SIZE = 62,
 };
 
 // Let others run after this much work
@@ -307,6 +311,12 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return app_screen_read_key_within(a);
         case CALL_DRIVE_FREE:
             return folder_call_free(a);
+        case CALL_DISK:
+            return disk_call_get(a, b, c);
+        case CALL_DISK_CHANGE:
+            return disk_call_change(a, b);
+        case CALL_FILE_SIZE:
+            return folder_call_size(a);
         default:
             return PROBLEM_BAD_CALL;
     }

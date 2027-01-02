@@ -49,7 +49,6 @@ Nothing is ever written to them. Saving, renaming or deleting says "is read-only
 - Btrfs on more than one disk isn't found, and also LVM and RAID of Linux.
 - Btrfs also has checksums for the data in files. Those are not checked.
 - Logical partitions (in an extended one) aren't found. Newer PCs don't have those.
-- Files of 4 GB or more can't be opened or copied.
 - Names that are only different in capital letters both show. Opening one takes the exact name if
   there is one.
 - Dates are in UTC, so they can be some hours different from Linux and Windows.

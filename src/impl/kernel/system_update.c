@@ -27,15 +27,17 @@ static void print_colored(const char* text, uint8_t color) {
 // ---- After starting ----
 
 static const char* notice = NULL;
+static struct FatVolume* startup = NULL; // where the kernels are, see startup_drive.h
 
 void system_update_started(struct Drive* drive) {
     struct BootState state;
 
+    startup = &drive->volume;
     if (boot_info_has_option("trial")) {
         notice = "This is another version. Log in to keep it. If something is wrong, restart to go back.";
         print_colored("\nThis is another version. Log in to keep it. If something is wrong, restart to\n"
             "go back to the last one.\n", PRINT_COLOR_LIGHT_GREEN);
-    } else if (boot_state_read(&drive->volume, &state) == FAT_OK && state.try == 0 && state.new_number != 0) {
+    } else if (boot_state_read(startup, &state) == FAT_OK && state.try == 0 && state.new_number != 0) {
         notice = "The new version didn't work, or nobody logged in. This is the old one again.";
         print_colored("\nThe new version didn't work, or nobody logged in. This is the old one again.\n"
             "Nothing was lost. To try the new one again, type: update\n", PRINT_COLOR_YELLOW);
@@ -46,9 +48,9 @@ const char* system_update_notice() {
     return notice;
 }
 
-void system_update_works(struct Drive* drive) {
+void system_update_works() {
     struct BootState state;
-    enum FatResult result = boot_state_read(&drive->volume, &state);
+    enum FatResult result = boot_state_read(startup, &state);
 
     notice = NULL; // it was read
     if (result == FAT_OK && state.good == running_slot() && state.new_number == 0) {
@@ -59,7 +61,7 @@ void system_update_works(struct Drive* drive) {
     }
 
     state = (struct BootState) { .good = running_slot() };
-    result = boot_state_write(&drive->volume, &state);
+    result = boot_state_write(startup, &state);
     if (result != FAT_OK) {
         package_site_print_problem("Can't keep this version", fat_error(result));
     } else if (boot_info_has_option("trial")) {
@@ -159,7 +161,7 @@ void command_update(char* what, char* unused) {
     }
 
     if (what != NULL && same_name(what, "back") && unused == NULL) {
-        go_back(&permissions_installed_drive()->volume);
+        go_back(startup);
         return;
     }
     if (what != NULL) {
@@ -176,8 +178,7 @@ void command_update(char* what, char* unused) {
         return;
     }
 
-    struct FatVolume* volume = &permissions_installed_drive()->volume;
-    enum FatResult result = boot_state_read(volume, &state);
+    enum FatResult result = boot_state_read(startup, &state);
     if (result != FAT_OK) {
         package_site_print_problem(BOOT_STATE_PATH, fat_error(result));
         return;
@@ -197,7 +198,7 @@ void command_update(char* what, char* unused) {
     }
 
     print_str("Downloading...");
-    const char* problem = download(volume, &system, boot_slot_other(running_slot()));
+    const char* problem = download(startup, &system, boot_slot_other(running_slot()));
     print_erase_line();
     if (problem != NULL) {
         package_site_print_problem("Not updated", problem);

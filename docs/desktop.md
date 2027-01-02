@@ -38,7 +38,7 @@ There can be 8 windows. Closing one also stops the programs in it, and those in
 its background. Only one window can use the network at a time.
 
 The menu has a command line, [Files](files.md), [Pictures and Settings](settings.md),
-[PC info and the task manager](computer.md), every program in
+[PC info and the task manager](computer.md), [Disks](disks.md), every program in
 `/programs`, and:
 
 | | |

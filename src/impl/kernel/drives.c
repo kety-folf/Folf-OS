@@ -9,38 +9,43 @@
 #include "ram_disk.h"
 #include "string.h"
 
-#define MAX_OWN_DRIVES 10 // one digit in "hd8"
-#define MAX_USB_DRIVES 10
+#define MAX_DRIVES 21 // the ram drive, and one digit in "hd9" and "usb9"
 #define MAX_DISKS DISK_CACHE_DISKS
 
 static struct BlockDevice ram_disk;
 static struct BlockDevice real_disks[MAX_DISKS];
 static struct BlockDevice own_disks[MAX_DISKS]; // the same, but faster
 static int num_own_disks = 0;
-static struct Drive own_drives[MAX_OWN_DRIVES];
-static int num_own_drives = 0;
 
-// Everything, also what was plugged in. Those are never given back (see drives.h).
+// Everything, also what was plugged in
 static struct BlockDevice* disks[MAX_DISKS];
 static struct BlockDevice* disks_behind[MAX_DISKS]; // the real ones
+static uint32_t disk_ids[MAX_DISKS];
+static uint32_t next_disk_id = 1;
 static int num_disks = 0;
-static struct Drive* drives[MAX_OWN_DRIVES + MAX_USB_DRIVES];
+static struct Drive* drives[MAX_DRIVES];
 static int num_drives = 0;
+static struct Drive* hidden = NULL;
+
+// Drives that were removed use this, because something may still know them
+static struct BlockDevice broken;
 
 static bool is_own(const struct BlockDevice* device) {
-    return device == &ram_disk || (device >= own_disks && device < own_disks + MAX_DISKS);
+    return device >= own_disks && device < own_disks + MAX_DISKS;
 }
 
-// Find a place for a drive, and a name that is free. NULL if there are too many.
+// Make a drive with a name that is free. NULL if there are too many.
 static struct Drive* new_drive(const struct BlockDevice* device) {
-    char name[8] = "usb0";
+    char name[8] = "ram";
 
-    if (is_own(device)) {
-        return num_own_drives < MAX_OWN_DRIVES ? &own_drives[num_own_drives] : NULL;
-    }
-    while (drives_find(name) != NULL) {
-        if (name[3]++ == '9') {
-            return NULL;
+    if (device != &ram_disk) {
+        memcpy(name, is_own(device) ? "hd0\0" : "usb0", 5);
+        char* digit = &name[is_own(device) ? 2 : 3];
+
+        while (drives_find(name) != NULL) {
+            if ((*digit)++ == '9') {
+                return NULL;
+            }
         }
     }
 
@@ -61,28 +66,23 @@ static bool add_drive(struct BlockDevice* device, uint64_t start, uint64_t num_s
         return false;
     }
     if (!mount(&drive->volume, device, start, num_sectors)) {
-        if (!is_own(device)) {
-            memory_free(drive);
-        }
+        memory_free(drive);
         return false;
     }
 
-    if (device == &ram_disk) {
-        memcpy(drive->name, "ram", 4);
-    } else if (is_own(device)) {
-        memcpy(drive->name, "hd0", 4);
-        drive->name[2] = '0' + num_own_drives - 1; // the first drive is always ram
-    }
-    num_own_drives += is_own(device);
+    drive->start = start;
+    drive->num_sectors = num_sectors;
     drive->id = next_id++;
     drives[num_drives++] = drive;
     return true;
 }
 
+bool drives_add_part(struct BlockDevice* disk, uint64_t start, uint64_t num_sectors) {
+    return add_drive(disk, start, num_sectors, fat_mount) || add_drive(disk, start, num_sectors, other_mount);
+}
+
 static void add_partition(struct BlockDevice* disk, uint64_t start, uint64_t num_sectors) {
-    if (!add_drive(disk, start, num_sectors, fat_mount)) {
-        add_drive(disk, start, num_sectors, other_mount);
-    }
+    drives_add_part(disk, start, num_sectors);
 }
 
 // Add everything on a disk that we can read.
@@ -111,6 +111,7 @@ static void find_disks() {
             own_disks[i] = real_disks[i];
         }
         disks_behind[num_disks] = &real_disks[i];
+        disk_ids[num_disks] = next_disk_id++;
         disks[num_disks++] = &own_disks[i];
     }
 }
@@ -121,11 +122,8 @@ void drives_init() {
     // nothing uses them now
     for (int i = 0; i < num_drives; i++) {
         other_unmount(&drives[i]->volume);
-    }
-    for (int i = num_own_drives; i < num_drives; i++) {
         memory_free(drives[i]);
     }
-    num_own_drives = 0;
     num_drives = 0;
     ram_disk_init(&ram_disk);
     fat_format(&ram_disk, 0, ram_disk.num_sectors);
@@ -148,6 +146,7 @@ bool drives_add_disk(struct BlockDevice* real) {
         return false;
     }
     disks_behind[num_disks] = real;
+    disk_ids[num_disks] = next_disk_id++;
     disks[num_disks++] = disk;
     add_drives(disk);
     return true;
@@ -176,7 +175,57 @@ void drives_remove_disk(struct BlockDevice* real) {
     for (int i = number; i < num_disks; i++) {
         disks[i] = disks[i + 1];
         disks_behind[i] = disks_behind[i + 1];
+        disk_ids[i] = disk_ids[i + 1];
     }
+}
+
+// Returns false if it isn't there.
+static bool take_out(const struct Drive* drive) {
+    int number = 0;
+
+    while (number < num_drives && drives[number] != drive) {
+        number++;
+    }
+    if (number == num_drives) {
+        return false;
+    }
+    num_drives--;
+    for (int i = number; i < num_drives; i++) {
+        drives[i] = drives[i + 1];
+    }
+    return true;
+}
+
+void drives_remove(struct Drive* drive) {
+    if (!take_out(drive)) {
+        return;
+    }
+
+    if (broken.read == NULL) {
+        disk_cache_break(&broken);
+    }
+    drive->volume.device = &broken;
+}
+
+void drives_hide(struct Drive* drive) {
+    size_t letters = strlen(drive->name) - 1; // and one digit
+
+    if (!take_out(drive)) {
+        return;
+    }
+    for (int i = 0; i < num_drives; i++) {
+        char* name = drives[i]->name;
+
+        if (strlen(name) == letters + 1 && memcmp(name, drive->name, letters) == 0 && name[letters] > drive->name[letters]) {
+            name[letters]--;
+        }
+    }
+    memcpy(drive->name, "boot", 5);
+    hidden = drive;
+}
+
+struct Drive* drives_get_hidden() {
+    return hidden;
 }
 
 int drives_count() {
@@ -203,4 +252,8 @@ int drives_disk_count() {
 
 struct BlockDevice* drives_get_disk(int number) {
     return disks[number];
+}
+
+uint32_t drives_get_disk_id(int number) {
+    return disk_ids[number];
 }

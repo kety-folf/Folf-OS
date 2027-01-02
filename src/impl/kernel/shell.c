@@ -1,4 +1,5 @@
 #include "shell.h"
+#include "clean_drives.h"
 #include "clock.h"
 #include "command_line.h"
 #include "console.h"
@@ -22,9 +23,11 @@
 #include "power.h"
 #include "print.h"
 #include "program.h"
+#include "shared_files.h"
 #include "streams.h"
 #include "string.h"
 #include "system_update.h"
+#include "tasks.h"
 #include "timer.h"
 #include "usb.h"
 
@@ -287,14 +290,49 @@ static void command_cd(char* path, char* unused) {
     }
 }
 
+#define COPY_SIZE 65536
+
+// Others keep running meanwhile, because a big file takes long. An open file can't be deleted.
+static bool copy_data(const char* from, const char* to, struct SharedFile* input, uint8_t* data, const struct Location* target) {
+    struct FatFile output;
+    uint64_t position = 0;
+
+    fat_create(&target->drive->volume, &output);
+    keyboard_take_stop_key();
+    while (1) {
+        uint32_t length;
+        enum FatResult result = shared_file_read(input, position, data, COPY_SIZE, &length);
+
+        if (result != FAT_OK) {
+            fat_cancel(&output);
+            return check(from, result);
+        }
+        result = fat_write_many(&output, data, length);
+        position += length;
+        if (result == FAT_OK && length < COPY_SIZE) {
+            result = fat_finish(&output, target->path);
+            if (result == FAT_OK) {
+                return true;
+            }
+        }
+        if (result != FAT_OK) {
+            fat_cancel(&output);
+            return check(to, result);
+        }
+
+        tasks_yield();
+        if (keyboard_take_stop_key()) {
+            fat_cancel(&output);
+            print_str("Stopped\n");
+            return false;
+        }
+    }
+}
+
 // Copy a file. If anything goes wrong, nothing is left at the new place.
 static bool copy(const char* from, const char* to, struct Location* source, struct FatEntry* entry) {
     struct Location target;
     struct FatEntry folder;
-    struct FatFile input;
-    struct FatFile output;
-    uint8_t data[SECTOR_SIZE];
-    uint32_t length;
 
     if (!find_entry(from, source, entry, ACCESS_READ)) {
         return false;
@@ -323,25 +361,19 @@ static bool copy(const char* from, const char* to, struct Location* source, stru
         return false;
     }
 
-    fat_open(&source->drive->volume, entry, &input);
-    fat_create(volume, &output);
-    while (1) {
-        enum FatResult result = fat_read(&input, data, &length);
-        if (result != FAT_OK) {
-            fat_cancel(&output);
-            return check(from, result);
-        }
+    enum FatResult result;
+    uint8_t* data = memory_alloc(COPY_SIZE);
+    struct SharedFile* input = data != NULL ? shared_file_open(source, &result) : NULL;
+    bool is_done = false;
 
-        result = length > 0 ? fat_write(&output, data, length) : fat_finish(&output, target.path);
-        if (result != FAT_OK) {
-            fat_cancel(&output);
-            return check(to, result);
-        }
-
-        if (length == 0) {
-            return true;
-        }
+    if (input != NULL) {
+        is_done = copy_data(from, to, input, data, &target);
+        shared_file_close(input);
+    } else if (data == NULL || check(from, result)) {
+        print_error(from, "not enough memory");
     }
+    memory_free(data);
+    return is_done;
 }
 
 static void command_cp(char* from, char* to) {
@@ -368,8 +400,14 @@ static void command_mv(char* from, char* to) {
         return;
     }
 
-    // Adding the copy never moves other entries, so this one is still valid.
-    if (copy(from, to, &source, &entry) && check(from, fat_remove(&source.drive->volume, &entry))) {
+    // something else may have changed it meanwhile
+    struct FatEntry now;
+    if (!copy(from, to, &source, &entry) || !find_entry(from, &source, &now, ACCESS_WRITE) || !check_unused(from, &source, &now)) {
+        return;
+    }
+    if (now.size != entry.size || now.changed != entry.changed || now.cluster != entry.cluster) {
+        print_error(from, "changed while it was copied, so it is still there");
+    } else if (check(from, fat_remove(&source.drive->volume, &now))) {
         print_str("Moved\n");
     }
 }
@@ -460,6 +498,7 @@ static bool is_logged_out = false;
 // Save everything, and end what is running.
 static void stop_everything() {
     program_stop_all();
+    clean_drives_now();
     for (int i = 0; i < drives_disk_count(); i++) {
         struct BlockDevice* disk = drives_get_disk(i);
         disk->flush(disk);

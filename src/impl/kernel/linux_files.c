@@ -589,7 +589,8 @@ static int64_t write_file(struct LinuxFile* file, uint64_t position, const uint8
     if (size == 0) {
         return 0;
     }
-    if (position > UINT32_MAX || size > UINT32_MAX - position) {
+    uint64_t most = fat_most_size(&shared_file_drive(file->file)->volume);
+    if (position > most || size > most - position) {
         return LINUX_FILE_TOO_BIG;
     }
 
@@ -865,10 +866,10 @@ int64_t linux_seek(uint64_t number, int64_t offset, int from) {
 static int64_t set_size(struct LinuxFile* file, int64_t size) {
     struct Location place = { .drive = shared_file_drive(file->file) };
 
-    if (size > UINT32_MAX) {
+    if ((uint64_t) size > fat_most_size(&place.drive->volume)) {
         return LINUX_FILE_TOO_BIG;
     }
-    if (size >= shared_file_size(file->file)) {
+    if ((uint64_t) size >= shared_file_size(file->file)) {
         return fill_gap(file->file, size);
     }
     if (open_files_is_read(&place, shared_file_entry(file->file))) {

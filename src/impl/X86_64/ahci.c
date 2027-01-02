@@ -243,12 +243,16 @@ static bool ahci_read(struct BlockDevice* device, uint64_t sector, void* data) {
     return ahci_read_many(device, sector, 1, data);
 }
 
-static bool ahci_write(struct BlockDevice* device, uint64_t sector, const void* data) {
-    if (!is_on_disk(device, sector, 1)) {
+static bool ahci_write_many(struct BlockDevice* device, uint64_t sector, uint32_t count, const void* data) {
+    if (!is_on_disk(device, sector, count)) {
         return false;
     }
-    memcpy(buffer, data, SECTOR_SIZE);
-    return run_command(&found[device->id], COMMAND_WRITE, sector, 1, SECTOR_SIZE, true);
+    memcpy(buffer, data, count * SECTOR_SIZE);
+    return run_command(&found[device->id], COMMAND_WRITE, sector, count, count * SECTOR_SIZE, true);
+}
+
+static bool ahci_write(struct BlockDevice* device, uint64_t sector, const void* data) {
+    return ahci_write_many(device, sector, 1, data);
 }
 
 static bool ahci_flush(struct BlockDevice* device) {
@@ -289,6 +293,7 @@ static bool start_disk(volatile struct Port* port, struct BlockDevice* device) {
     device->read = ahci_read;
     device->read_many = ahci_read_many;
     device->write = ahci_write;
+    device->write_many = ahci_write_many;
     device->flush = ahci_flush;
     num_found++;
     return true;

@@ -4,13 +4,16 @@
 
 // The boot sector
 #define BOOT_SECTORS 11 // then comes their checksum
+#define BOOT_COPY 12 // where all of that is once more
 #define BOOT_FLAGS 106
+#define FLAG_DIRTY 2
 #define BOOT_PERCENT_USED 112
 #define PERCENT_UNKNOWN 0xFF
 
 // Entries in folders. The top bit says that it is used.
 #define ENTRY_USED 0x80
 #define ENTRY_BITMAP 0x81
+#define ENTRY_CAPITALS 0x82
 #define ENTRY_FILE 0x85
 #define ENTRY_PLACE 0xC0
 #define ENTRY_NAME 0xC1
@@ -50,24 +53,43 @@ bool exfat_is_used(struct FatVolume* volume, uint32_t cluster, bool* is_used) {
     return true;
 }
 
-// The drive also says how full it is. We don't keep that up to date, so say that it isn't
-// known.
-static bool forget_percent(struct FatVolume* volume) {
+bool exfat_set_dirty(struct FatVolume* volume) {
+    struct BlockDevice* device = volume->device;
     uint8_t boot[SECTOR_SIZE];
 
-    if (volume->is_percent_unknown) {
+    volume->is_quiet = false;
+    if (volume->is_dirty) {
         return true;
     }
-    if (!volume->device->read(volume->device, volume->start, boot)) {
+    if (!device->read(device, volume->start, boot)) {
         return false;
     }
-    boot[BOOT_PERCENT_USED] = PERCENT_UNKNOWN;
-    volume->is_percent_unknown = volume->device->write(volume->device, volume->start, boot);
-    return volume->is_percent_unknown;
+    boot[BOOT_FLAGS] |= FLAG_DIRTY;
+    boot[BOOT_PERCENT_USED] = PERCENT_UNKNOWN; // how full it is, which we don't keep up to date
+
+    // it must be there before anything else is
+    volume->is_dirty = device->write(device, volume->start, boot) && device->flush(device);
+    return volume->is_dirty;
+}
+
+bool exfat_set_clean(struct FatVolume* volume) {
+    struct BlockDevice* device = volume->device;
+    uint8_t boot[SECTOR_SIZE];
+
+    // first everything else
+    if (!device->flush(device) || !device->read(device, volume->start, boot)) {
+        return false;
+    }
+    boot[BOOT_FLAGS] &= ~FLAG_DIRTY;
+    if (!device->write(device, volume->start, boot)) {
+        return false;
+    }
+    volume->is_dirty = false;
+    return device->flush(device);
 }
 
 bool exfat_mark(struct FatVolume* volume, uint32_t first, uint32_t count, bool is_used) {
-    if (!forget_percent(volume)) {
+    if (!exfat_set_dirty(volume)) {
         return false;
     }
 
@@ -85,6 +107,7 @@ bool exfat_mark(struct FatVolume* volume, uint32_t first, uint32_t count, bool i
         if ((i + 1 == count || (cluster - 1) % (8 * SECTOR_SIZE) == 0)
             && !volume->device->write(volume->device, volume->bitmap_sector, volume->bitmap_cache)) {
             volume->bitmap_sector = NO_SECTOR;
+            volume->stays_dirty = true;
             return false;
         }
     }
@@ -366,7 +389,7 @@ enum FatResult exfat_remove_entry(struct FatVolume* volume, const struct FatEntr
 
 // ---- Whole drives ----
 
-static bool is_checksum_right(struct BlockDevice* device, uint64_t start) {
+static bool get_checksum(struct BlockDevice* device, uint64_t start, uint32_t* result) {
     uint8_t data[SECTOR_SIZE];
     uint32_t sum = 0;
 
@@ -380,7 +403,15 @@ static bool is_checksum_right(struct BlockDevice* device, uint64_t start) {
             }
         }
     }
-    return device->read(device, start + BOOT_SECTORS, data) && get32(data) == sum;
+    *result = sum;
+    return true;
+}
+
+static bool is_checksum_right(struct BlockDevice* device, uint64_t start) {
+    uint8_t data[SECTOR_SIZE];
+    uint32_t sum;
+
+    return get_checksum(device, start, &sum) && device->read(device, start + BOOT_SECTORS, data) && get32(data) == sum;
 }
 
 static bool find_bitmap(struct FatVolume* volume) {
@@ -443,6 +474,7 @@ bool exfat_mount(struct FatVolume* volume, struct BlockDevice* device, uint64_t 
     memset(volume, 0, sizeof(*volume));
     volume->device = device;
     volume->is_exfat = true;
+    volume->stays_dirty = boot[BOOT_FLAGS] & FLAG_DIRTY;
     volume->start = start;
     volume->sectors_per_cluster = 1u << cluster_shift;
     volume->num_clusters = num_clusters;
@@ -456,4 +488,151 @@ bool exfat_mount(struct FatVolume* volume, struct BlockDevice* device, uint64_t 
     volume->folder_sector = NO_SECTOR;
     volume->bitmap_sector = NO_SECTOR;
     return fat_is_cluster(volume, volume->root_cluster) && find_bitmap(volume);
+}
+
+// Which capital belongs to each letter: itself, except for a to z. 0xFFFF means that so many
+// letters are their own capital. Returns the size.
+static uint32_t make_capitals(uint8_t data[SECTOR_SIZE]) {
+    uint32_t size = 0;
+
+    memset(data, 0, SECTOR_SIZE);
+    set16(data, 0xFFFF);
+    set16(data + 2, 'a');
+    for (size = 4; size < 4 + 26 * 2; size += 2) {
+        set16(data + size, 'A' + (size - 4) / 2);
+    }
+    set16(data + size, 0xFFFF);
+    set16(data + size + 2, 0x10000 - ('z' + 1));
+    return size + 4;
+}
+
+// Put these clusters in the table, one after the other.
+static bool write_chain(struct BlockDevice* device, uint64_t table, uint32_t first, uint32_t count) {
+    uint8_t data[SECTOR_SIZE];
+    uint32_t cluster = first;
+
+    while (cluster < first + count) {
+        uint64_t sector = table + cluster / (SECTOR_SIZE / 4);
+
+        if (!device->read(device, sector, data)) {
+            return false;
+        }
+        do {
+            set32(data + cluster % (SECTOR_SIZE / 4) * 4, cluster + 1 < first + count ? cluster + 1 : 0xFFFFFFFF);
+            cluster++;
+        } while (cluster < first + count && cluster % (SECTOR_SIZE / 4) != 0);
+        if (!device->write(device, sector, data)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool write_boot(struct BlockDevice* device, uint64_t start, const uint8_t boot[SECTOR_SIZE]) {
+    uint8_t data[SECTOR_SIZE] = { 0 };
+    uint32_t sum;
+
+    set16(data + 510, 0xAA55);
+    for (int sector = 1; sector <= 8; sector++) {
+        if (!device->write(device, start + sector, data)) {
+            return false;
+        }
+    }
+
+    // The sum needs the first sector, so that one is there shortly before it is valid.
+    if (!device->write(device, start, boot) || !get_checksum(device, start, &sum)) {
+        return false;
+    }
+    for (int i = 0; i < SECTOR_SIZE; i += 4) {
+        set32(data + i, sum);
+    }
+    return device->write(device, start + BOOT_SECTORS, data);
+}
+
+bool exfat_format(struct BlockDevice* device, uint64_t start, uint64_t num_sectors, uint32_t serial) {
+    if (num_sectors < FAT_MIN_SECTORS || start > device->num_sectors || num_sectors > device->num_sectors - start) {
+        return false;
+    }
+
+    // the same sizes as Windows: 4 KB up to 256 MB, 32 KB up to 32 GB, and then 128 KB
+    int shift = num_sectors <= 512 * 1024 ? 3 : num_sectors <= 64 * 1024 * 1024 ? 6 : 8;
+    while (num_sectors >> shift > 64 * 1024 * 1024) {
+        shift++;
+    }
+
+    uint32_t cluster_size = SECTOR_SIZE << shift;
+    uint32_t unit = num_sectors <= 128 * 1024 ? 64 : 2048; // flash drives like round places
+    uint64_t table_size = ((num_sectors >> shift) + 2) * 4 / SECTOR_SIZE + 1;
+    uint64_t data_start = (unit + table_size + unit - 1) / unit * unit;
+    uint32_t num_clusters = (num_sectors - data_start) >> shift;
+    uint32_t bitmap_size = (num_clusters + 7) / 8;
+    uint32_t bitmap_clusters = (bitmap_size + cluster_size - 1) / cluster_size;
+    uint32_t capitals = 2 + bitmap_clusters;
+    uint32_t root = capitals + 1;
+    uint32_t num_used = bitmap_clusters + 2;
+    uint64_t table = start + unit;
+    uint64_t heap = start + data_start;
+    uint8_t data[SECTOR_SIZE] = { 0 };
+
+    // the boot sector is cleared first and written last, so a half-done format can't be used
+    if (!fat_clear(device, start, data_start) || !fat_clear(device, heap, (uint64_t) num_used << shift)) {
+        return false;
+    }
+
+    set32(data, 0xFFFFFFF8);
+    set32(data + 4, 0xFFFFFFFF);
+    if (!device->write(device, table, data) || !write_chain(device, table, 2, bitmap_clusters)
+        || !write_chain(device, table, capitals, 1) || !write_chain(device, table, root, 1)) {
+        return false;
+    }
+
+    for (uint32_t i = 0; i < num_used; i += SECTOR_SIZE * 8) {
+        memset(data, 0, SECTOR_SIZE);
+        for (uint32_t bit = 0; bit < SECTOR_SIZE * 8 && i + bit < num_used; bit++) {
+            data[bit / 8] |= 1 << bit % 8;
+        }
+        if (!device->write(device, heap + i / 8 / SECTOR_SIZE, data)) {
+            return false;
+        }
+    }
+
+    uint32_t capitals_size = make_capitals(data);
+    uint32_t capitals_sum = 0;
+    for (uint32_t i = 0; i < capitals_size; i++) {
+        capitals_sum = (capitals_sum << 31 | capitals_sum >> 1) + data[i];
+    }
+    if (!device->write(device, heap + ((uint64_t) (capitals - 2) << shift), data)) {
+        return false;
+    }
+
+    memset(data, 0, SECTOR_SIZE);
+    data[0] = ENTRY_BITMAP;
+    set32(data + 20, 2);
+    set64(data + 24, bitmap_size);
+    data[ENTRY_SIZE] = ENTRY_CAPITALS;
+    set32(data + ENTRY_SIZE + 4, capitals_sum);
+    set32(data + ENTRY_SIZE + 20, capitals);
+    set64(data + ENTRY_SIZE + 24, capitals_size);
+    if (!device->write(device, heap + ((uint64_t) (root - 2) << shift), data)) {
+        return false;
+    }
+
+    memset(data, 0, SECTOR_SIZE);
+    memcpy(data, "\xEB\x76\x90" "EXFAT   ", 11);
+    set64(data + 64, start);
+    set64(data + 72, num_sectors);
+    set32(data + 80, unit);
+    set32(data + 84, table_size);
+    set32(data + 88, data_start);
+    set32(data + 92, num_clusters);
+    set32(data + 96, root);
+    set32(data + 100, serial);
+    set16(data + 104, 0x0100); // the version of exFAT
+    data[108] = 9; // sectors of 512 bytes
+    data[109] = shift;
+    data[110] = 1; // one table
+    data[111] = 0x80; // hard disk
+    data[BOOT_PERCENT_USED] = PERCENT_UNKNOWN;
+    set16(data + 510, 0xAA55);
+    return write_boot(device, start + BOOT_COPY, data) && device->flush(device) && write_boot(device, start, data) && device->flush(device);
 }

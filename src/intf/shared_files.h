@@ -21,16 +21,16 @@ enum FatResult shared_file_close(struct SharedFile* file);
 // Make sure that everything is on the disk.
 enum FatResult shared_file_save(struct SharedFile* file);
 
-uint32_t shared_file_size(const struct SharedFile* file);
+uint64_t shared_file_size(const struct SharedFile* file);
 const struct FatEntry* shared_file_entry(const struct SharedFile* file);
 struct Drive* shared_file_drive(const struct SharedFile* file);
 
 // *done is how much was read, less than size only at the end of the file.
-enum FatResult shared_file_read(struct SharedFile* file, uint32_t position, uint8_t* data, uint32_t size, uint32_t* done);
+enum FatResult shared_file_read(struct SharedFile* file, uint64_t position, uint8_t* data, uint32_t size, uint32_t* done);
 
 // The position can't be after the end. If the disk gets full, *done says how much
 // did fit.
-enum FatResult shared_file_write(struct SharedFile* file, uint32_t position, const uint8_t* data, uint32_t size, uint32_t* done);
+enum FatResult shared_file_write(struct SharedFile* file, uint64_t position, const uint8_t* data, uint32_t size, uint32_t* done);
 
 // Protect a file from being changed or removed, or not any more. Whoever has it open
 // for writing already can still write.
@@ -41,10 +41,14 @@ enum FatResult shared_files_set_read_only(struct Drive* drive, const struct FatE
 enum FatResult shared_files_set_date(struct Drive* drive, const struct FatEntry* entry, uint32_t date);
 
 // Make it smaller.
-enum FatResult shared_file_cut(struct SharedFile* file, uint32_t size);
+enum FatResult shared_file_cut(struct SharedFile* file, uint64_t size);
 
 // Does anyone have this file open?
 bool shared_files_is_used(const struct Drive* drive, const struct FatEntry* entry);
+bool shared_files_is_drive_used(const struct Drive* drive);
+
+// Is there an open file with changes that its folder doesn't know yet?
+bool shared_files_is_unsaved(const struct Drive* drive);
 
 // Remove or rename a file, which may be open. Whoever still has a removed file
 // open can keep using it. replaced is as in fat_rename.

@@ -10,6 +10,8 @@ global pcinfo_start
 global pcinfo_end
 global taskmanager_start
 global taskmanager_end
+global disks_start
+global disks_end
 global certificates_start
 global certificates_end
 
@@ -40,6 +42,11 @@ align 16
 taskmanager_start:
 	incbin "build/programs/taskmanager"
 taskmanager_end:
+
+align 16
+disks_start:
+	incbin "build/programs/disks"
+disks_end:
 
 certificates_start:
 	incbin "src/data/certificates.pem"

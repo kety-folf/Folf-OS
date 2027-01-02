@@ -14,11 +14,7 @@ static enum FatResult write_data(struct NewFile* file) {
 }
 
 enum FatResult new_file_add(struct NewFile* file, const uint8_t* data, uint32_t length) {
-    if (length > UINT32_MAX - file->size) {
-        return FAT_FULL; // FAT can't have bigger files
-    }
     file->size += length;
-
     while (length > 0) {
         uint32_t size = SECTOR_SIZE - file->used;
         if (size > length) {

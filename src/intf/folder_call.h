@@ -8,7 +8,7 @@
 // programs/lib/app.h), so it must never change.
 struct FolderItem {
     uint32_t next; // where to continue. 0 to start.
-    uint32_t size;
+    uint32_t size; // or the most that fits, if it is bigger
     uint32_t is_folder;
     char name[256];
 };
@@ -39,6 +39,9 @@ struct DriveDetails {
 // Put up to FOLDER_AT_ONCE of them in items. next is a uint32_t: where to continue, and 0
 // to start. Returns how many there were, and 0 at the end.
 int64_t folder_call_read(uint64_t path_address, uint64_t next_address, uint64_t items_address);
+
+// How many bytes a file has, also if that doesn't fit above
+int64_t folder_call_size(uint64_t path_address);
 
 // 1, or 0 if there is no drive with this number.
 int64_t folder_call_drive(uint64_t number, uint64_t address);

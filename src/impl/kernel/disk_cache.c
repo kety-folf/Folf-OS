@@ -96,19 +96,35 @@ static bool cache_read(struct BlockDevice* device, uint64_t sector, void* data) 
     return cache_read_many(device, sector, 1, data);
 }
 
-static bool cache_write(struct BlockDevice* device, uint64_t sector, const void* data) {
-    struct BlockDevice* real = real_disks[device->id];
-    struct Slot* slot = find_slot(device->id, sector);
+static bool write_real(struct BlockDevice* real, uint64_t sector, uint32_t count, const uint8_t* data) {
+    if (count > 1 && real->write_many != NULL) {
+        return real->write_many(real, sector, count, data);
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (!real->write(real, sector + i, data + i * SECTOR_SIZE)) {
+            return false;
+        }
+    }
+    return true;
+}
 
-    if (real->write(real, sector, data)) {
-        remember(device->id, sector, data);
-        return true;
+static bool cache_write_many(struct BlockDevice* device, uint64_t sector, uint32_t count, const void* data) {
+    bool is_written = write_real(real_disks[device->id], sector, count, data);
+
+    for (uint32_t i = 0; i < count; i++) {
+        struct Slot* slot = find_slot(device->id, sector + i);
+
+        if (is_written) {
+            remember(device->id, sector + i, (const uint8_t*) data + i * SECTOR_SIZE);
+        } else if (is_known(slot, device->id, sector + i)) {
+            slot->known &= ~(1 << (sector + i) % SECTORS_PER_PAGE); // nobody knows what is there now
+        }
     }
-    // nobody knows what is there now
-    if (is_known(slot, device->id, sector)) {
-        slot->known &= ~(1 << sector % SECTORS_PER_PAGE);
-    }
-    return false;
+    return is_written;
+}
+
+static bool cache_write(struct BlockDevice* device, uint64_t sector, const void* data) {
+    return cache_write_many(device, sector, 1, data);
 }
 
 static bool cache_flush(struct BlockDevice* device) {
@@ -132,6 +148,7 @@ bool disk_cache_init(struct BlockDevice* cached, struct BlockDevice* real) {
     cached->read = cache_read;
     cached->read_many = cache_read_many;
     cached->write = cache_write;
+    cached->write_many = cache_write_many;
     cached->flush = cache_flush;
     real_disks[number] = real;
     return true;
@@ -152,6 +169,11 @@ static bool fail_write(struct BlockDevice* device, uint64_t sector, const void* 
     return false;
 }
 
+static bool fail_write_many(struct BlockDevice* device, uint64_t sector, uint32_t count, const void* data) {
+    (void) device, (void) sector, (void) count, (void) data;
+    return false;
+}
+
 static bool fail_flush(struct BlockDevice* device) {
     (void) device;
     return false;
@@ -165,8 +187,13 @@ void disk_cache_remove(struct BlockDevice* cached) {
         }
     }
     real_disks[cached->id] = NULL;
-    cached->read = fail_read;
-    cached->read_many = fail_read_many;
-    cached->write = fail_write;
-    cached->flush = fail_flush;
+    disk_cache_break(cached);
+}
+
+void disk_cache_break(struct BlockDevice* device) {
+    device->read = fail_read;
+    device->read_many = fail_read_many;
+    device->write = fail_write;
+    device->write_many = fail_write_many;
+    device->flush = fail_flush;
 }

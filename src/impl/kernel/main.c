@@ -1,6 +1,7 @@
 #include "console.h"
 #include "accounts.h"
 #include "boot_info.h"
+#include "clean_drives.h"
 #include "clock.h"
 #include "crash.h"
 #include "drives.h"
@@ -23,6 +24,7 @@
 #include "program.h"
 #include "screen_size.h"
 #include "shell.h"
+#include "startup_drive.h"
 #include "string.h"
 #include "system_update.h"
 #include "tasks.h"
@@ -32,50 +34,19 @@
 #include "user_mode.h"
 #include "version.h"
 
-// Does this drive have the same ID file that GRUB gave us?
-static bool has_disk_id(struct FatVolume* volume, const struct BootFile* id) {
-    struct FatEntry entry;
-    struct FatFile file;
-    uint8_t data[SECTOR_SIZE];
-    uint32_t length;
-
-    // Folf-OS is never on a drive that it can't write to
-    if (volume->other != NULL || fat_find(volume, DISK_ID_PATH, &entry) != FAT_OK || entry.is_folder || entry.size != DISK_ID_SIZE) {
-        return false;
-    }
-
-    fat_open(volume, &entry, &file);
-    return fat_read(&file, data, &length) == FAT_OK && length == DISK_ID_SIZE && memcmp(data, id->data, DISK_ID_SIZE) == 0;
-}
-
-// Find the disk Folf-OS was started from. It isn't enough to look for one with
-// Folf-OS on it: anyone could put a copy on another disk, with their own
-// accounts, to get around the permissions on this one.
-static struct Drive* find_installed_drive() {
-    struct BootFile id;
-
-    if (boot_info_find_file("disk.id", &id) && id.size == DISK_ID_SIZE) {
-        for (int i = 1; i < drives_count(); i++) {
-            if (has_disk_id(&drives_get(i)->volume, &id)) {
-                return drives_get(i);
-            }
-        }
-    }
-
-    return NULL;
-}
-
 #define TIME_FOR_DISKS 8000 // ms
 
 // Without its disk or accounts, Folf-OS can't tell who may do what.
 static void run_installed() {
-    struct Drive* drive = find_installed_drive();
+    struct BootFile id = { .size = 0 };
+    struct Drive* startup = NULL;
+    struct Drive* drive = NULL;
     uint64_t start = timer_ms();
 
     // some disks with USB need a while
-    while (drive == NULL && timer_ms() - start < TIME_FOR_DISKS) {
+    boot_info_find_file("disk.id", &id);
+    while (!startup_drive_find(&id, &startup, &drive) && timer_ms() - start < TIME_FOR_DISKS) {
         timer_rest();
-        drive = find_installed_drive();
     }
 
     const char* problem = drive != NULL ? accounts_load(&drive->volume) : "can't find the disk Folf-OS started from";
@@ -91,11 +62,15 @@ static void run_installed() {
         power_reboot();
     }
 
-    screen_size_start(&drive->volume);
-    system_update_started(drive);
+    if (startup != drive) {
+        drives_hide(startup); // nobody should change it by mistake
+    }
+    clean_drives_start();
+    screen_size_start(&startup->volume);
+    system_update_started(startup);
     while (1) {
         login_run(drive);
-        system_update_works(drive);
+        system_update_works();
         print_str("\nType help for a list of commands.\n\n");
         shell_run(drive);
         print_clear();
@@ -199,6 +174,7 @@ void kernel_main(uint64_t boot_info_address) {
     }
 
     boot_menu();
+    clean_drives_start();
     program_copy_all(&drives_get(0)->volume);
     permissions_set_user(NULL, "", true);
     print_str("\nType help for a list of commands.\n\n");

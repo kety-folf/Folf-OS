@@ -62,7 +62,10 @@ struct FatVolume {
     // exFAT only: which clusters are used, and the last sector of that
     uint64_t bitmap_start;
     uint64_t bitmap_sector;
-    bool is_percent_unknown;
+    bool is_dirty; // the drive says that it is being changed
+    bool stays_dirty; // it may have faults, so only a program that checks it may say otherwise
+    bool is_quiet; // nothing changed since somebody set this
+    uint32_t num_unfinished; // files being written that have no name yet
     uint8_t bitmap_cache[SECTOR_SIZE];
 };
 
@@ -138,6 +141,7 @@ bool fat_mount(struct FatVolume* volume, struct BlockDevice* device, uint64_t st
 // Write an empty file system over part of a device: FAT16 up to 512 MB, FAT32
 // above that. Everything there is lost.
 #define FAT_MIN_SECTORS 8192 // 4 MB
+#define FAT16_MOST_SECTORS (1024 * 1024)
 bool fat_format(struct BlockDevice* device, uint64_t start, uint32_t num_sectors);
 
 // Find a file or folder from a path such as "/games/readme.txt". Capital letters
@@ -161,6 +165,7 @@ enum FatResult fat_read(struct FatFile* file, uint8_t data[SECTOR_SIZE], uint32_
 // The file does not exist until fat_finish succeeds.
 void fat_create(struct FatVolume* volume, struct FatFile* file);
 enum FatResult fat_write(struct FatFile* file, const uint8_t data[SECTOR_SIZE], uint32_t length);
+enum FatResult fat_write_many(struct FatFile* file, const uint8_t* data, uint32_t length); // several sectors, which is much faster
 enum FatResult fat_finish(struct FatFile* file, const char* path);
 void fat_cancel(struct FatFile* file);
 
@@ -178,8 +183,16 @@ enum FatResult fat_set_read_only(struct FatVolume* volume, const struct FatEntry
 // Change the date of a file or folder.
 enum FatResult fat_set_date(struct FatVolume* volume, const struct FatEntry* entry, uint32_t date);
 
+// exFAT only: a drive that is being changed says so, and then others check it if the power went
+// off. Call this when everything is complete, to say that it is fine. Does nothing if it was
+// dirty from the start, or if something couldn't be written. False if the disk has an error.
+bool fat_set_clean(struct FatVolume* volume);
+
 // Replace everything in a file of exactly one sector, in one step.
 enum FatResult fat_rewrite_sector(struct FatVolume* volume, const struct FatEntry* entry, const uint8_t data[SECTOR_SIZE]);
+
+// How big a file can get on this drive: 4 GB with FAT, and everything that fits with exFAT.
+uint64_t fat_most_size(const struct FatVolume* volume);
 
 // ---- Files that change in place (see shared_files.c) ----
 
@@ -196,13 +209,14 @@ struct FatChain fat_chain_start(struct FatVolume* volume, const struct FatEntry*
 
 // Read or write one sector, counted from the start of the file. Before writing,
 // fat_chain_reserve must have made space for it and all sectors before it.
-enum FatResult fat_chain_read(struct FatChain* chain, uint32_t sector, uint8_t data[SECTOR_SIZE]);
-enum FatResult fat_chain_read_many(struct FatChain* chain, uint32_t sector, uint32_t count, uint8_t* data);
-enum FatResult fat_chain_write(struct FatChain* chain, uint32_t sector, const uint8_t data[SECTOR_SIZE]);
-enum FatResult fat_chain_reserve(struct FatChain* chain, uint32_t sector);
+enum FatResult fat_chain_read(struct FatChain* chain, uint64_t sector, uint8_t data[SECTOR_SIZE]);
+enum FatResult fat_chain_read_many(struct FatChain* chain, uint64_t sector, uint32_t count, uint8_t* data);
+enum FatResult fat_chain_write(struct FatChain* chain, uint64_t sector, const uint8_t data[SECTOR_SIZE]);
+enum FatResult fat_chain_write_many(struct FatChain* chain, uint64_t sector, uint32_t count, const uint8_t* data);
+enum FatResult fat_chain_reserve(struct FatChain* chain, uint64_t sector);
 
 // Free what comes after this many sectors.
-enum FatResult fat_chain_cut(struct FatChain* chain, uint32_t num_sectors);
+enum FatResult fat_chain_cut(struct FatChain* chain, uint64_t num_sectors);
 
 // Change the size and place that belong to a name. The date and how much is written
 // become the ones in entry.

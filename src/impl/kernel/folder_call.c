@@ -86,6 +86,20 @@ static int64_t find_entry(const struct Location* location, struct FatEntry* entr
     return -(int64_t) fat_find(&location->drive->volume, location->path, entry);
 }
 
+int64_t folder_call_size(uint64_t path_address) {
+    struct Location location;
+    struct FatEntry entry;
+    int64_t result = find(path_address, &location, ACCESS_READ);
+
+    if (result == 0) {
+        result = find_entry(&location, &entry);
+    }
+    if (result == 0 && entry.is_folder) {
+        result = -FAT_IS_A_FOLDER;
+    }
+    return result != 0 ? result : (int64_t) entry.size;
+}
+
 int64_t folder_call_read(uint64_t path_address, uint64_t next_address, uint64_t items_address) {
     struct FolderDetails* items = (struct FolderDetails*) items_address;
     uint32_t* next = (uint32_t*) next_address;

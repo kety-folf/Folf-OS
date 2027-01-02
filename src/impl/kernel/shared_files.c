@@ -8,14 +8,14 @@ struct SharedFile {
     struct Drive* drive;
     struct FatEntry entry; // as it is on the disk
     struct FatChain chain;
-    uint32_t size;
+    uint64_t size;
     bool is_removed; // it has no name any more
     bool is_date_changed; // the one in entry isn't on the disk yet
 
     // The sector that was used last
     bool has_sector;
     bool is_sector_changed;
-    uint32_t sector;
+    uint64_t sector;
     uint8_t data[SECTOR_SIZE];
 };
 
@@ -32,7 +32,7 @@ static struct SharedFile* find(const struct Drive* drive, const struct FatEntry*
     return file;
 }
 
-static uint32_t count_sectors(uint32_t size) {
+static uint64_t count_sectors(uint64_t size) {
     return size / SECTOR_SIZE + (size % SECTOR_SIZE != 0);
 }
 
@@ -43,9 +43,6 @@ struct SharedFile* shared_file_open(const struct Location* location, enum FatRes
     *result = fat_find(volume, location->path, &entry);
     if (*result == FAT_OK && entry.is_folder) {
         *result = FAT_IS_A_FOLDER;
-    }
-    if (*result == FAT_OK && entry.size > UINT32_MAX) {
-        *result = FAT_TOO_BIG;
     }
     if (*result != FAT_OK) {
         return NULL;
@@ -122,7 +119,7 @@ enum FatResult shared_file_close(struct SharedFile* file) {
     return result;
 }
 
-uint32_t shared_file_size(const struct SharedFile* file) {
+uint64_t shared_file_size(const struct SharedFile* file) {
     return file->size;
 }
 
@@ -135,7 +132,7 @@ struct Drive* shared_file_drive(const struct SharedFile* file) {
 }
 
 // Get a sector into file->data. One after the end is empty.
-static enum FatResult load_sector(struct SharedFile* file, uint32_t sector) {
+static enum FatResult load_sector(struct SharedFile* file, uint64_t sector) {
     if (file->has_sector && file->sector == sector) {
         return FAT_OK;
     }
@@ -159,7 +156,7 @@ static enum FatResult load_sector(struct SharedFile* file, uint32_t sector) {
     return FAT_OK;
 }
 
-enum FatResult shared_file_read(struct SharedFile* file, uint32_t position, uint8_t* data, uint32_t size, uint32_t* done) {
+enum FatResult shared_file_read(struct SharedFile* file, uint64_t position, uint8_t* data, uint32_t size, uint32_t* done) {
     *done = 0;
     if (position >= file->size) {
         return FAT_OK;
@@ -171,7 +168,7 @@ enum FatResult shared_file_read(struct SharedFile* file, uint32_t position, uint
     while (*done < size) {
         uint32_t offset = (position + *done) % SECTOR_SIZE;
         uint32_t length = SECTOR_SIZE - offset < size - *done ? SECTOR_SIZE - offset : size - *done;
-        uint32_t sector = (position + *done) / SECTOR_SIZE;
+        uint64_t sector = (position + *done) / SECTOR_SIZE;
         enum FatResult result;
 
         if (offset == 0 && size - *done >= 2 * SECTOR_SIZE) {
@@ -197,27 +194,52 @@ enum FatResult shared_file_read(struct SharedFile* file, uint32_t position, uint
     return FAT_OK;
 }
 
-enum FatResult shared_file_write(struct SharedFile* file, uint32_t position, const uint8_t* data, uint32_t size, uint32_t* done) {
+// Write whole sectors without going through file->data.
+static enum FatResult write_whole(struct SharedFile* file, uint64_t sector, uint32_t count, const uint8_t* data) {
+    enum FatResult result = write_sector(file);
+
+    if (result == FAT_OK) {
+        result = fat_chain_write_many(&file->chain, sector, count, data);
+    }
+    if (file->has_sector && file->sector >= sector && file->sector - sector < count) {
+        file->has_sector = false;
+    }
+    return result;
+}
+
+enum FatResult shared_file_write(struct SharedFile* file, uint64_t position, const uint8_t* data, uint32_t size, uint32_t* done) {
+    uint64_t most = fat_most_size(&file->drive->volume);
+
     *done = 0;
-    if (size > UINT32_MAX - position) {
-        return FAT_TOO_BIG; // FAT files stop at 4 GB
+    if (position > most || size > most - position) {
+        return FAT_TOO_BIG;
     }
 
     while (*done < size) {
-        uint32_t place = position + *done;
+        uint64_t place = position + *done;
         uint32_t offset = place % SECTOR_SIZE;
         uint32_t length = SECTOR_SIZE - offset < size - *done ? SECTOR_SIZE - offset : size - *done;
-        enum FatResult result = load_sector(file, place / SECTOR_SIZE);
+        uint32_t whole = (size - *done) / SECTOR_SIZE;
+        enum FatResult result;
 
-        // find out now if the disk is full, not when it is written later
-        if (result == FAT_OK) {
-            result = fat_chain_reserve(&file->chain, place / SECTOR_SIZE);
+        // if not all of it fits, go on with one at a time, until the disk is full
+        if (offset == 0 && whole >= 2 && fat_chain_reserve(&file->chain, place / SECTOR_SIZE + whole - 1) == FAT_OK) {
+            length = whole * SECTOR_SIZE;
+            result = write_whole(file, place / SECTOR_SIZE, whole, data + *done);
+        } else {
+            result = load_sector(file, place / SECTOR_SIZE);
+            // find out now if the disk is full, not when it is written later
+            if (result == FAT_OK) {
+                result = fat_chain_reserve(&file->chain, place / SECTOR_SIZE);
+            }
+            if (result == FAT_OK) {
+                memcpy(file->data + offset, data + *done, length);
+                file->is_sector_changed = true;
+            }
         }
         if (result != FAT_OK) {
             return result;
         }
-        memcpy(file->data + offset, data + *done, length);
-        file->is_sector_changed = true;
         set_date(file, fat_date_now());
         *done += length;
         if (place + length > file->size) {
@@ -228,7 +250,7 @@ enum FatResult shared_file_write(struct SharedFile* file, uint32_t position, con
     return FAT_OK;
 }
 
-enum FatResult shared_file_cut(struct SharedFile* file, uint32_t size) {
+enum FatResult shared_file_cut(struct SharedFile* file, uint64_t size) {
     if (size >= file->size) {
         return FAT_OK;
     }
@@ -256,6 +278,25 @@ enum FatResult shared_file_cut(struct SharedFile* file, uint32_t size) {
 
 bool shared_files_is_used(const struct Drive* drive, const struct FatEntry* entry) {
     return find(drive, entry) != NULL;
+}
+
+bool shared_files_is_drive_used(const struct Drive* drive) {
+    for (const struct SharedFile* file = first; file != NULL; file = file->next) {
+        if (file->drive == drive) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool shared_files_is_unsaved(const struct Drive* drive) {
+    for (const struct SharedFile* file = first; file != NULL; file = file->next) {
+        if (file->drive == drive
+            && (file->is_removed || file->size != file->entry.size || file->chain.first_cluster != file->entry.cluster)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 enum FatResult shared_file_set_read_only(struct SharedFile* file, bool is_read_only) {

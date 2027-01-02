@@ -179,7 +179,7 @@ static void add_script(struct Details* details) {
     text[to] = '\0';
 }
 
-static void add_text_details(struct Details* details, uint32_t size) {
+static void add_text_details(struct Details* details, uint64_t size) {
     uint64_t lines = 0;
     uint64_t words = 0;
     bool is_in_word = false;
@@ -220,7 +220,7 @@ static void add_sound(struct Details* details) {
 
 // ---- All kinds ----
 
-int64_t inspect(const char* path, uint32_t size, struct Details* details) {
+int64_t inspect(const char* path, uint64_t size, struct Details* details) {
     static const struct { const char* start; size_t size; const char* name; } others[] = {
         { "GIF8", 4, "GIF picture" },
         { "PK\3\4", 4, "ZIP, or a document that is packed like one" },

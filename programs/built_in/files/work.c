@@ -40,9 +40,9 @@ static void cut(char* path, size_t length) {
 
 // Do something with a file or folder in source. Folders come before what is in them
 // (is_after is false), and once more after it.
-typedef int64_t (*Action)(bool is_folder, uint32_t size, bool is_after);
+typedef int64_t (*Action)(bool is_folder, uint64_t size, bool is_after);
 
-static int64_t walk(Action action, bool is_folder, uint32_t size);
+static int64_t walk(Action action, bool is_folder, uint64_t size);
 
 static int64_t walk_inside(Action action) {
     struct FolderItem item = { .next = 0 };
@@ -56,7 +56,9 @@ static int64_t walk_inside(Action action) {
             cut(target, target_length);
             return -54; // too long
         }
-        result = walk(action, item.is_folder, item.size);
+        // source has the name already
+        int64_t size = item.size == FILE_IS_BIG && !item.is_folder ? file_size(source) : item.size;
+        result = size < 0 ? size : walk(action, item.is_folder, size);
         cut(source, source_length);
         cut(target, target_length);
         if (result != 0) {
@@ -66,7 +68,7 @@ static int64_t walk_inside(Action action) {
     return result;
 }
 
-static int64_t walk(Action action, bool is_folder, uint32_t size) {
+static int64_t walk(Action action, bool is_folder, uint64_t size) {
     progress.name = path_name(source);
     if (!go_on()) {
         return WORK_STOPPED;
@@ -88,14 +90,14 @@ static void set_path(char path[PATH_SIZE], const char* from) {
 
 // ---- What to do with each ----
 
-static int64_t count_bytes(bool is_folder, uint32_t size, bool is_after) {
+static int64_t count_bytes(bool is_folder, uint64_t size, bool is_after) {
     (void) is_folder;
     (void) is_after;
     progress.total += size;
     return 0;
 }
 
-static int64_t count_things(bool is_folder, uint32_t size, bool is_after) {
+static int64_t count_things(bool is_folder, uint64_t size, bool is_after) {
     (void) size;
     progress.total += !is_folder || is_after;
     return 0;
@@ -103,7 +105,7 @@ static int64_t count_things(bool is_folder, uint32_t size, bool is_after) {
 
 static struct Contents* looked_at;
 
-static int64_t look_at(bool is_folder, uint32_t size, bool is_after) {
+static int64_t look_at(bool is_folder, uint64_t size, bool is_after) {
     if (is_folder) {
         looked_at->folders += is_after;
     } else {
@@ -159,12 +161,12 @@ static int64_t copy_file() {
     return closed;
 }
 
-static int64_t copy_thing(bool is_folder, uint32_t size, bool is_after) {
+static int64_t copy_thing(bool is_folder, uint64_t size, bool is_after) {
     (void) size;
     return is_after ? 0 : is_folder ? folder_make(target) : copy_file();
 }
 
-static int64_t remove_thing(bool is_folder, uint32_t size, bool is_after) {
+static int64_t remove_thing(bool is_folder, uint64_t size, bool is_after) {
     (void) size;
     if (is_folder && !is_after) {
         return 0;
@@ -174,7 +176,7 @@ static int64_t remove_thing(bool is_folder, uint32_t size, bool is_after) {
 }
 
 int64_t work_count(const char* path, bool is_folder, bool is_copying) {
-    uint32_t size = 0;
+    uint64_t size = 0;
 
     set_path(source, path);
     target[0] = '\0';
@@ -189,7 +191,7 @@ int64_t work_count(const char* path, bool is_folder, bool is_copying) {
         folder_go(folder, "..");
         while ((count = folder_details(folder, &next, items)) > 0) {
             for (int i = 0; i < count; i++) {
-                size = same_text(items[i].name, path_name(path)) ? items[i].size : size;
+                size = same_text(items[i].name, path_name(path)) ? things_size(folder, items[i].name, items[i].size) : size;
             }
         }
     }

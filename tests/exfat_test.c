@@ -31,10 +31,14 @@ static bool disk_read_many(struct BlockDevice* device, uint64_t sector, uint32_t
     return true;
 }
 static uint64_t volume_start;
+static bool is_table_or_root(uint64_t sector);
+static bool is_dirty() { return disk[volume_start * 512 + 106] & 2; }
 static bool disk_write(struct BlockDevice* device, uint64_t sector, const void* data) {
     CHECK(sector >= volume_start && sector < device->num_sectors);
     if (writes_left == 0) return false;
     if (writes_left > 0) writes_left--;
+    // what is shared by all files can only change on a dirty drive
+    if (volume_start + 128 <= sector && is_table_or_root(sector)) CHECK(is_dirty());
     memcpy(disk + sector * 512, data, 512);
     return true;
 }
@@ -61,6 +65,11 @@ static uint8_t* heap;
 static uint8_t* at(uint32_t cluster) { CHECK(cluster >= 2 && cluster < num_clusters + 2); return heap + (uint64_t) (cluster - 2) * cluster_sectors * 512; }
 static uint8_t* bitmap() { return at(2); }
 static bool is_used(uint32_t cluster) { return bitmap()[(cluster - 2) / 8] >> (cluster - 2) % 8 & 1; }
+
+static bool is_table_or_root(uint64_t sector) {
+    const uint8_t* place = disk + sector * 512;
+    return place < at(3) || (place >= at(root) && place < at(root) + cluster_sectors * 512);
+}
 
 static uint32_t sum32(const uint8_t* data, size_t size, bool is_boot) {
     uint32_t sum = 0;
@@ -248,6 +257,7 @@ static bool turn_into_run(const char* path) {
     if (entry.cluster >> 32 || size == 0) return entry.cluster >> 32;
     for (uint32_t i = 0; i + 1 < count; i++) if (get(table + (first + i) * 4, 4) != first + i + 1) return false;
     for (uint32_t i = 0; i < count; i++) put(table + (first + i) * 4, i % 2 ? rand() : 0, 4);
+    CHECK(fat_set_clean(&volume));
     remount();
     entry.cluster |= (uint64_t) count << 32;
     CHECK(fat_save_file(&volume, &entry, entry.cluster, entry.size) == FAT_OK);
@@ -399,6 +409,8 @@ static struct { char path[90]; uint32_t size, seed; bool exists; } files[MOST_FI
 static void test_random(int rounds, const char* folder, const char* name) {
     char path[300];
     memset(files, 0, sizeof(files));
+    disk[volume_start * 512 + 106] = 0; // the tests before this left it dirty
+    remount();
     CHECK(fat_make_folder(&volume, "/A") == FAT_OK && fat_make_folder(&volume, "/A/Second Folder") == FAT_OK);
     for (int round = 0; round < rounds; round++) {
         int i = rand() % MOST_FILES;
@@ -433,10 +445,12 @@ static void test_random(int rounds, const char* folder, const char* name) {
                 }
             }
         }
+        if (rand() % 3 == 0) { CHECK(fat_set_clean(&volume) && !is_dirty()); }
         if (round % 20 == 0) check_disk();
-        if (round % 50 == 0) remount();
+        if (round % 50 == 0) { CHECK(fat_set_clean(&volume)); remount(); }
     }
     check_disk();
+    CHECK(fat_set_clean(&volume) && !is_dirty());
     FILE* list = NULL;
     if (folder != NULL) { sprintf(path, "%s/%s.txt", folder, name); list = fopen(path, "w"); }
     for (int i = 0; i < MOST_FILES; i++) if (files[i].exists) {
@@ -449,6 +463,7 @@ static void test_random(int rounds, const char* folder, const char* name) {
 
 // The power goes off after any number of writes
 static void test_power_cuts() {
+    static uint8_t before[8192 * 512];
     may_be_torn = true;
     for (int action = 0; action < 5; action++) for (int limit = 0; ; limit++) {
         struct FatEntry entry;
@@ -460,6 +475,8 @@ static void test_power_cuts() {
         turn_into_run("/F");
         turn_into_run("/F/Victim");
         CHECK(fat_find(&volume, "/F/Victim", &entry) == FAT_OK);
+        CHECK(is_dirty() && fat_set_clean(&volume) && !is_dirty());
+        memcpy(before, disk, sizeof(before));
         writes_left = limit;
         enum FatResult result = action == 0 ? make_file("/F/Something new with a long name so it is in two sectors", 5000, 60) : action == 1 ? fat_remove(&volume, &entry)
             : action == 2 ? fat_rename(&volume, &entry, "/F/Another name for the victim, longer than before", NULL) : action == 3 ? fat_make_folder(&volume, "/F/Inside")
@@ -467,6 +484,12 @@ static void test_power_cuts() {
         bool is_done = writes_left != 0;
         writes_left = -1;
         CHECK(!is_done || result == FAT_OK);
+        // if anything else changed, the drive must say so
+        bool was_dirty = is_dirty();
+        before[106] = disk[106]; before[112] = disk[112];
+        CHECK(was_dirty || memcmp(before, disk, sizeof(before)) == 0);
+        CHECK(fat_set_clean(&volume));
+        CHECK(is_dirty() == (was_dirty && result != FAT_OK)); // if something couldn't be written, it stays
         remount();
         may_be_double = action == 2;
         if (action != 4) check_disk(); // the checksum can be wrong between two sectors
@@ -477,6 +500,39 @@ static void test_power_cuts() {
     }
     may_be_torn = false;
     may_be_double = false;
+}
+
+// When a drive says that it is dirty
+static void test_dirty() {
+    struct FatEntry entry;
+    struct FatFile file;
+    uint8_t data[512] = { 1 };
+    format(0, 8192, 1);
+    disk[106] = 0x04; // other flags stay
+    remount();
+    CHECK(fat_set_clean(&volume) && disk[106] == 0x04 && disk[112] == 0);
+    CHECK(fat_find(&volume, "/nothing", &entry) == FAT_NOT_FOUND && !is_dirty());
+    CHECK(make_file("/a", 5000, 1) == FAT_OK && disk[106] == 0x06 && disk[112] == 0xFF);
+    check_file("/a", 5000, 1);
+    CHECK(fat_set_clean(&volume) && disk[106] == 0x04);
+
+    // not while a file is being written
+    fat_create(&volume, &file);
+    CHECK(fat_write(&file, data, 512) == FAT_OK && fat_set_clean(&volume) && is_dirty());
+    fat_cancel(&file);
+    fat_cancel(&file);
+    CHECK(fat_set_clean(&volume) && !is_dirty());
+    fat_create(&volume, &file);
+    CHECK(fat_write(&file, data, 512) == FAT_OK && fat_finish(&file, "/a") == FAT_EXISTS && fat_set_clean(&volume) && is_dirty());
+    CHECK(fat_finish(&file, "/b") == FAT_OK && fat_set_clean(&volume) && !is_dirty());
+    check_disk();
+
+    // what was dirty before stays so, until something checks the drive
+    disk[106] |= 2;
+    remount();
+    CHECK(make_file("/c", 5000, 1) == FAT_OK && fat_set_clean(&volume) && is_dirty());
+    remount();
+    CHECK(fat_set_clean(&volume) && is_dirty());
 }
 
 static void test_full() {
@@ -573,6 +629,7 @@ int main(int argc, char** argv) {
         test_random(1500, folder, name);
     }
     test_full();
+    test_dirty();
     test_power_cuts();
     test_big();
     test_damage();

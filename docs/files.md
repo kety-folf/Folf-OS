@@ -87,10 +87,11 @@ which checks what this person may do.
 | `programs/built_in/files.c` | The window, keys and clicks |
 | `programs/built_in/files/things.c` | What is in the folder, and its order |
 | `programs/built_in/files/work.c` | Copies, moves and deletes whole folders |
-| `programs/built_in/files/dialog.c` | Questions, the menu and progress |
+| `programs/built_in/files/dialog.c` | Details, the menu and progress |
+| `programs/lib/dialog.c` | Questions |
 | `programs/built_in/files/text.c` | Shows text |
 | `programs/built_in/files/inspect.c` | Finds out what is in a file, for Properties |
-| `programs/lib/files.h`, `paint.h` | What other programs can use too |
+| `programs/lib/files.h`, `paint.h`, `dialog.h` | What other programs can use too |
 | `kernel/folder_call.c` | Does what it asks for |
 | `kernel/desktop_icons.c` | The files on the desktop |
 | `kernel/file_icons.c` | The icons for both |

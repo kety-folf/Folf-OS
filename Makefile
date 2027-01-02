@@ -143,8 +143,9 @@ test:
 	$(TEST_CC) -O1 -I programs/lib tests/browser_test.c -o build/tests/browser_test && \
 	$(TEST_CC) -O1 -I programs/lib tests/linux_packages_test.c programs/lib/words.c src/impl/kernel/sha256.c -o build/tests/linux_packages_test && \
 	$(TEST_CC) -O1 -I programs/lib tests/picture_test.c programs/lib/png.c programs/lib/jpeg.c programs/lib/bmp.c programs/lib/inflate.c -o build/tests/picture_test && \
-	$(TEST_CC) -O1 tests/files_test.c tests/files_test_kernel.c $(wildcard programs/built_in/files/*.c) programs/lib/files.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/folder.c programs/lib/picture.c programs/lib/png.c programs/lib/jpeg.c programs/lib/bmp.c programs/lib/inflate.c programs/lib/room.c programs/lib/words.c src/impl/kernel/folder_call.c src/impl/kernel/open_files.c src/impl/kernel/shared_files.c src/impl/kernel/location.c src/impl/kernel/permissions.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c src/impl/kernel/font.c src/impl/kernel/file_icons.c src/impl/kernel/desktop_icons.c -o build/tests/files_test -lpthread && \
+	$(TEST_CC) -O1 tests/files_test.c tests/files_test_kernel.c $(wildcard programs/built_in/files/*.c) programs/lib/files.c programs/lib/file_size.c programs/lib/dialog.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/folder.c programs/lib/picture.c programs/lib/png.c programs/lib/jpeg.c programs/lib/bmp.c programs/lib/inflate.c programs/lib/room.c programs/lib/words.c src/impl/kernel/folder_call.c src/impl/kernel/open_files.c src/impl/kernel/shared_files.c src/impl/kernel/location.c src/impl/kernel/permissions.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c src/impl/kernel/font.c src/impl/kernel/file_icons.c src/impl/kernel/desktop_icons.c -o build/tests/files_test -lpthread && \
 	$(TEST_CC) -O1 tests/computer_test.c programs/lib/computer.c programs/lib/words.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/room.c src/impl/kernel/font.c -o build/tests/computer_test && \
+	$(TEST_CC) -O1 tests/disks_window_test.c programs/lib/disks.c programs/lib/dialog.c programs/lib/files.c programs/lib/words.c programs/lib/paint.c programs/lib/window.c programs/lib/app.c programs/lib/room.c src/impl/kernel/font.c -o build/tests/disks_window_test && \
 	$(TEST_CC) -O1 tests/linux_test.c src/impl/kernel/linux_calls.c src/impl/kernel/linux_files.c src/impl/kernel/linux_folders.c src/impl/kernel/linux_wait.c src/impl/kernel/linux_watch.c src/impl/kernel/linux_events.c src/impl/kernel/linux_changes.c src/impl/kernel/linux_sockets.c src/impl/kernel/sockets.c src/impl/kernel/connections.c src/impl/kernel/udp.c src/impl/kernel/net_user.c src/impl/kernel/net.c src/impl/kernel/streams.c src/impl/kernel/shared_files.c src/impl/kernel/location.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c src/impl/kernel/date.c src/impl/kernel/file_date.c -o build/tests/linux_test && \
 	$(TEST_CC) -O1 tests/proc_test.c src/impl/kernel/linux_proc.c src/impl/kernel/linux_proc_text.c -o build/tests/proc_test && \
 	$(TEST_CC) -O1 tests/thread_test.c src/impl/kernel/linux_threads.c -o build/tests/thread_test && \
@@ -153,6 +154,9 @@ test:
 	$(TEST_CC) -O1 tests/partition_test.c src/impl/kernel/partitions.c src/impl/kernel/disk_info.c -o build/tests/partition_test && \
 	$(TEST_CC) -O1 tests/usb_test.c src/impl/kernel/usb_disk.c src/impl/kernel/usb_input.c src/impl/kernel/usb_keys.c src/impl/kernel/drives.c src/impl/kernel/disk_cache.c src/impl/kernel/disk_info.c src/impl/kernel/partitions.c src/impl/kernel/ram_disk.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/usb_test && \
 	$(TEST_CC) -O1 -DUSB_2 tests/usb_test.c src/impl/kernel/usb_controller.c src/impl/x86_64/ehci.c src/impl/kernel/usb_disk.c src/impl/kernel/usb_input.c src/impl/kernel/usb_keys.c src/impl/kernel/drives.c src/impl/kernel/disk_cache.c src/impl/kernel/disk_info.c src/impl/kernel/partitions.c src/impl/kernel/ram_disk.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/usb_2_test && \
+	$(TEST_CC) -O1 tests/disks_test.c src/impl/kernel/disk_call.c src/impl/kernel/partition_table.c src/impl/kernel/drives.c src/impl/kernel/disk_cache.c src/impl/kernel/partitions.c src/impl/kernel/ram_disk.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/disks_test && \
+	$(TEST_CC) -O1 -DPASSWORD_ROUNDS=100 tests/installer_test.c src/impl/kernel/installer.c src/impl/kernel/startup_drive.c src/impl/kernel/boot_state.c src/impl/kernel/accounts.c src/impl/kernel/sha256.c src/impl/kernel/permissions.c src/impl/kernel/disk_call.c src/impl/kernel/partition_table.c src/impl/kernel/drives.c src/impl/kernel/disk_cache.c src/impl/kernel/partitions.c src/impl/kernel/ram_disk.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c $(other_file_systems) -o build/tests/installer_test && \
+	$(TEST_CC) -O1 tests/big_file_test.c src/impl/kernel/shared_files.c src/impl/kernel/new_file.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c -o build/tests/big_file_test && \
 	$(TEST_CC) -O1 tests/cache_test.c src/impl/kernel/disk_cache.c -o build/tests/cache_test && \
 	$(TEST_CC) tests/memory_test.c src/impl/kernel/pages.c src/impl/kernel/memory.c -o build/tests/memory_test && \
 	$(TEST_CC) -O1 tests/uefi_test.c src/uefi/memory_map.c src/impl/kernel/fat.c src/impl/kernel/exfat.c src/impl/kernel/names.c src/impl/kernel/boot_state.c src/impl/kernel/screen_size_file.c -o build/tests/uefi_test && \
@@ -174,6 +178,7 @@ test:
 	build/tests/picture_test && \
 	build/tests/files_test && \
 	build/tests/computer_test && \
+	build/tests/disks_window_test && \
 	build/tests/linux_test && \
 	build/tests/proc_test && \
 	build/tests/thread_test && \
@@ -182,6 +187,9 @@ test:
 	build/tests/partition_test && \
 	build/tests/usb_test && \
 	build/tests/usb_2_test && \
+	build/tests/disks_test && \
+	build/tests/installer_test && \
+	build/tests/big_file_test && \
 	build/tests/cache_test && \
 	build/tests/memory_test && \
 	build/tests/uefi_test && \

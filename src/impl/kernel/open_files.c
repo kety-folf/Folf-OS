@@ -11,6 +11,7 @@
 #include "tasks.h"
 
 #define MAX_FILES 16
+#define MOST_AT_ONCE (1 << 20)
 
 // The file system works with whole sectors, so each file has one here that is
 // partly used.
@@ -227,6 +228,14 @@ int64_t open_files_write(uint64_t number, const uint8_t* data, uint64_t size) {
     }
 
     while (done < size && file->result == FAT_OK) {
+        if (file->length == 0 && size - done >= SECTOR_SIZE) {
+            uint64_t whole = (size - done < MOST_AT_ONCE ? size - done : MOST_AT_ONCE) / SECTOR_SIZE * SECTOR_SIZE;
+
+            file->result = fat_write_many(&file->file, data + done, whole);
+            done += whole;
+            continue;
+        }
+
         uint64_t length = SECTOR_SIZE - file->length;
         if (length > size - done) {
             length = size - done;
@@ -282,6 +291,20 @@ int64_t open_files_close(uint64_t number) {
 
 bool open_files_is_used(const struct Location* location, const struct FatEntry* entry) {
     return open_files_is_read(location, entry) || shared_files_is_used(location->drive, entry);
+}
+
+bool open_files_is_drive_used(const struct Drive* drive) {
+    for (int i = 0; i < MAX_TASKS; i++) {
+        const struct OpenFile* files = tasks_get(i)->files;
+
+        for (int j = 0; files != NULL && j < MAX_FILES; j++) {
+            if (files[j].is_open && files[j].pipe == NULL && files[j].location.drive == drive) {
+                return true;
+            }
+        }
+    }
+
+    return false;
 }
 
 bool open_files_is_read(const struct Location* location, const struct FatEntry* entry) {

@@ -64,6 +64,9 @@ bool open_files_is_read(const struct Location* location, const struct FatEntry* 
 // Does any program have this file open? Then it must not be deleted.
 bool open_files_is_used(const struct Location* location, const struct FatEntry* entry);
 
+// Is something on this drive open, or being made?
+bool open_files_is_drive_used(const struct Drive* drive);
+
 // Close everything when a program ends. New files are thrown away unless told to
 // keep them.
 void open_files_end(bool keep_new);

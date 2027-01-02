@@ -49,6 +49,10 @@ are for Folf-OS 2.0 or newer, and the [file explorer](files.md) shows how. So is
 [computer.h](../programs/lib/computer.h), about the computer and what runs on it.
 [words.h](../programs/lib/words.h) writes sizes and times for people.
 
+For Folf-OS 2.7 or newer, [disks.h](../programs/lib/disks.h) changes partitions and formats them
+(see [disks.md](disks.md)). [dialog.h](../programs/lib/dialog.h) asks questions in a window of paint.h.
+`file_size` in files.h also works for files over 4 GB, which folders can't show.
+
 To start other programs, or to read what `|` and `<` give, there is
 [start.h](../programs/lib/start.h), for Folf-OS 1.4 or newer. What you `print` goes to
 the right place by itself.

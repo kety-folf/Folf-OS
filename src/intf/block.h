@@ -20,4 +20,5 @@ struct BlockDevice {
     // Read several sectors at once, which is faster, but not more than
     // BLOCK_MOST_SECTORS. NULL if the device can't.
     bool (*read_many)(struct BlockDevice* device, uint64_t sector, uint32_t count, void* data);
+    bool (*write_many)(struct BlockDevice* device, uint64_t sector, uint32_t count, const void* data); // the same
 };

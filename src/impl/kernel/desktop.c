@@ -150,8 +150,8 @@ static uint64_t notice_end;
 
 #define MENU_WIDTH 232
 #define ITEM_HEIGHT 22
-#define MAX_ITEMS 26
-#define NUM_FIXED_ITEMS 11 // besides the programs
+#define MAX_ITEMS 27
+#define NUM_FIXED_ITEMS 12 // besides the programs
 
 enum Action {
     ACTION_OPEN,
@@ -894,6 +894,7 @@ static void open_menu() {
     add_item(ACTION_OPEN, NULL, "Settings");
     add_item(ACTION_OPEN, "PC info", "pcinfo");
     add_item(ACTION_OPEN, "Task manager", "taskmanager");
+    add_item(ACTION_OPEN, NULL, "Disks");
     add_programs();
     if (top_window() != NULL) {
         add_item(ACTION_FULL_SCREEN, top_window()->is_full_screen ? "Leave full screen" : "Full screen", "");

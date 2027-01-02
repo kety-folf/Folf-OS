@@ -2,6 +2,7 @@
 #include "boot_info.h"
 #include "boot_state.h"
 #include "drives.h"
+#include "exfat.h"
 #include "input.h"
 #include "keyboard.h"
 #include "login.h"
@@ -14,15 +15,24 @@
 // How an installed disk is laid out:
 //   sector 0        GRUB's first stage and the partition table
 //   sector 1...     the rest of GRUB
-//   sector 2048...  one FAT partition, with the kernel at /boot/kernel.a
-// UEFI doesn't use GRUB. It starts a file from the partition. Both are always there, so
-// the disk also works in another computer.
+//   sector 2048...  a FAT partition, with the kernel at /boot/kernel.a
+//   and on exFAT    a second partition for everything else
+// UEFI doesn't use GRUB. It starts a file from the first partition, and that has to be FAT.
+// Both are always there, so the disk also works in another computer.
 #define PARTITION_START 2048
 #define MOST_DISKS 9 // one digit
 #define MIN_DISK_SECTORS (16 * 2048) // 16 MB
+#define MIN_EXFAT_SECTORS (256 * 2048)
+
+// Only for starting. On big disks it is FAT32, because that is what UEFI promises to read.
+#define STARTUP_SECTORS (64 * 2048)
+#define BIG_DISK_SECTORS (16384 * 2048)
+#define BIG_STARTUP_SECTORS (520 * 2048)
+
 #define BOOT_CODE_SIZE 440
 #define LOADER_PATH "/EFI/BOOT/BOOTX64.EFI" // where UEFI looks for it
 #define TYPE_UEFI 0xEF
+#define TYPE_EXFAT 0x07
 
 struct InstallFiles {
     struct BootFile boot; // GRUB's first stage
@@ -77,6 +87,29 @@ static struct BlockDevice* choose_disk(int* number) {
         if (line[0] >= '1' && line[0] < '1' + count && line[1] == '\0') {
             *number = line[0] - '1';
             return disks[*number];
+        }
+    }
+}
+
+// Returns false to cancel.
+static bool choose_format(const struct BlockDevice* disk, bool* is_exfat) {
+    *is_exfat = false;
+    if (disk->num_sectors < MIN_EXFAT_SECTORS) {
+        return true; // no room for two partitions
+    }
+
+    print_str("\n1) exFAT  files of any size\n2) FAT    files up to 4 GB\n");
+    while (1) {
+        char line[8];
+
+        print_str("Which format? (q to cancel) ");
+        input_read_line(line, sizeof(line));
+        if (same_name(line, "q")) {
+            return false;
+        }
+        if (strcmp(line, "1") == 0 || strcmp(line, "2") == 0) {
+            *is_exfat = line[0] == '1';
+            return true;
         }
     }
 }
@@ -158,13 +191,11 @@ static bool install_kernel(struct FatVolume* volume, const struct InstallFiles* 
 }
 
 // A secret that GRUB gives to the kernel, so that it knows which disk it was
-// started from (see main.c).
-static bool install_disk_id(struct FatVolume* volume) {
+// started from (see startup_drive.c).
+static bool install_disk_id(struct FatVolume* volume, const uint8_t id[DISK_ID_SIZE]) {
     struct FatEntry entry;
-    uint8_t id[DISK_ID_SIZE];
 
-    random_bytes(id, sizeof(id));
-    return fat_write_whole(volume, DISK_ID_PATH, id, sizeof(id)) == FAT_OK
+    return fat_write_whole(volume, DISK_ID_PATH, id, DISK_ID_SIZE) == FAT_OK
         && fat_find(volume, DISK_ID_PATH, &entry) == FAT_OK
         && fat_set_read_only(volume, &entry, true) == FAT_OK;
 }
@@ -175,35 +206,69 @@ static void set32(uint8_t* data, uint32_t value) {
     }
 }
 
-// GRUB's first stage, plus a table with one partition we can start from.
-static void make_first_sector(uint8_t data[SECTOR_SIZE], const struct BootFile* boot, const struct FatVolume* volume, uint32_t num_sectors) {
+static void add_partition(uint8_t* partition, uint8_t type, uint32_t start, uint32_t num_sectors) {
+    partition[1] = 0xFE; // old-style positions, not used on modern disks
+    partition[2] = 0xFF;
+    partition[3] = 0xFF;
+    partition[4] = type;
+    partition[5] = 0xFE;
+    partition[6] = 0xFF;
+    partition[7] = 0xFF;
+    set32(partition + 8, start);
+    set32(partition + 12, num_sectors);
+}
+
+// How the disk is divided. Without exFAT, both volumes are the same one.
+struct Layout {
+    struct FatVolume* startup;
+    struct FatVolume* files;
+    uint32_t startup_sectors;
+    uint32_t files_sectors; // 0 if there is only one partition
+};
+
+// GRUB's first stage, plus a table with the partitions.
+static void make_first_sector(uint8_t data[SECTOR_SIZE], const struct BootFile* boot, const struct Layout* layout) {
     uint8_t* partition = data + 446;
 
     memset(data, 0, SECTOR_SIZE);
     memcpy(data, boot->data, BOOT_CODE_SIZE);
 
-    partition[0] = 0x80; // start from this one
-    partition[1] = 0xFE; // old-style positions, not used on modern disks
-    partition[2] = 0xFF;
-    partition[3] = 0xFF;
     // Some computers with UEFI only start from its own type. But other systems hide that.
-    partition[4] = boot_info_get_screen(NULL) ? TYPE_UEFI : volume->is_fat32 ? 0x0C : 0x0E;
-    partition[5] = 0xFE;
-    partition[6] = 0xFF;
-    partition[7] = 0xFF;
-    set32(partition + 8, PARTITION_START);
-    set32(partition + 12, num_sectors);
+    add_partition(partition, boot_info_get_screen(NULL) ? TYPE_UEFI : layout->startup->is_fat32 ? 0x0C : 0x0E,
+        PARTITION_START, layout->startup_sectors);
+    partition[0] = 0x80; // start from this one
+    if (layout->files_sectors > 0) {
+        add_partition(partition + 16, TYPE_EXFAT, PARTITION_START + layout->startup_sectors, layout->files_sectors);
+    }
 
     data[510] = 0x55;
     data[511] = 0xAA;
 }
 
+static bool format(struct BlockDevice* disk, struct Layout* layout) {
+    uint64_t start = PARTITION_START + (uint64_t) layout->startup_sectors;
+    uint32_t serial;
+
+    if (!fat_format(disk, PARTITION_START, layout->startup_sectors)
+        || !fat_mount(layout->startup, disk, PARTITION_START, layout->startup_sectors)) {
+        return false;
+    }
+    random_bytes((uint8_t*) &serial, sizeof(serial));
+    return layout->files_sectors == 0
+        || (exfat_format(disk, start, layout->files_sectors, serial) && fat_mount(layout->files, disk, start, layout->files_sectors));
+}
+
 // Returns what went wrong, or NULL if it worked.
-static const char* install(struct BlockDevice* disk, const struct InstallFiles* files, const char* name, const char* password) {
-    static struct FatVolume volume;
+static const char* install(struct BlockDevice* disk, bool is_exfat, const struct InstallFiles* files, const char* name, const char* password) {
+    static struct FatVolume volumes[2];
+    struct Layout layout = { .startup = &volumes[0], .files = &volumes[is_exfat] };
     uint8_t first_sector[SECTOR_SIZE] = { 0 };
+    uint8_t id[DISK_ID_SIZE];
     uint64_t space = disk->num_sectors - PARTITION_START;
-    uint32_t num_sectors = space < UINT32_MAX ? space : UINT32_MAX;
+    uint32_t num_sectors = space < UINT32_MAX - PARTITION_START ? space : UINT32_MAX - PARTITION_START;
+
+    layout.startup_sectors = !is_exfat ? num_sectors : disk->num_sectors < BIG_DISK_SECTORS ? STARTUP_SECTORS : BIG_STARTUP_SECTORS;
+    layout.files_sectors = num_sectors - layout.startup_sectors;
 
     // Clear the old partition table first and write the new one last, so a
     // disk that is only half done never looks ready to use.
@@ -212,23 +277,31 @@ static const char* install(struct BlockDevice* disk, const struct InstallFiles* 
     }
 
     print_str("Formatting...\n");
-    if (!fat_format(disk, PARTITION_START, num_sectors) || !fat_mount(&volume, disk, PARTITION_START, num_sectors)) {
+    if (!format(disk, &layout)) {
         return "can't format the disk";
     }
 
     print_str("Copying Folf-OS...\n");
-    if (!install_kernel(&volume, files) || !install_disk_id(&volume)) {
+    random_bytes(id, sizeof(id));
+    if (!install_kernel(layout.startup, files) || !install_disk_id(layout.startup, id)) {
         return "can't copy the kernel";
     }
-    if (program_copy_all(&volume) != FAT_OK) {
+    if (is_exfat && (fat_make_folder(layout.files, "/boot") != FAT_OK || !install_disk_id(layout.files, id))) {
+        return "can't write to the second partition";
+    }
+    if (program_copy_all(layout.files) != FAT_OK) {
         return "can't copy the programs";
     }
-    if (accounts_create(&volume, name, password) != NULL) {
+    if (accounts_create(layout.files, name, password) != NULL) {
         return "can't make your account";
     }
 
+    if (!fat_set_clean(layout.files)) {
+        return "can't write to the disk";
+    }
+
     print_str("Making the disk ready to start...\n");
-    make_first_sector(first_sector, &files->boot, &volume, num_sectors);
+    make_first_sector(first_sector, &files->boot, &layout);
     if (!write_sectors(disk, 1, files->core.data, files->core.size) || !write_sectors(disk, 0, first_sector, SECTOR_SIZE)) {
         return "can't write GRUB to the disk";
     }
@@ -260,6 +333,12 @@ void installer_run() {
         return;
     }
 
+    bool is_exfat;
+    if (!choose_format(disk, &is_exfat)) {
+        print_str("Cancelled. No disk was changed.\n");
+        return;
+    }
+
     char name[ACCOUNT_NAME_SIZE];
     char password[PASSWORD_SIZE];
     print_str("\nMake your account. It will be an admin.\n");
@@ -273,7 +352,7 @@ void installer_run() {
         return;
     }
 
-    const char* error = install(disk, &files, name, password);
+    const char* error = install(disk, is_exfat, &files, name, password);
     memset(password, 0, sizeof(password));
     if (error != NULL) {
         print_set_color(PRINT_COLOR_LIGHT_RED, PRINT_COLOR_BLACK);

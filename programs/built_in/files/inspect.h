@@ -21,4 +21,4 @@ char* details_add(struct Details* details, const char* name);
 
 // Look into a file, and add what kind it is and more that depends on that. Files can come from
 // strangers, so nothing in them is trusted. Returns 0 or a problem.
-int64_t inspect(const char* path, uint32_t size, struct Details* details);
+int64_t inspect(const char* path, uint64_t size, struct Details* details);
