@@ -68,6 +68,7 @@ or lists without locks, but it must follow two rules:
 |---|---|
 | `kernel/tasks.c` | Chooses which task runs, and switches |
 | `X86_64/task_switch.asm` | Swaps the registers and stack |
+| `X86_64/floats.c` | The registers for SSE and AVX |
 | `kernel/program.c` | Starts and ends programs |
 | `kernel/command_line.c` | Splits what you type at `\|`, `<`, `>` and `&` |
 | `kernel/streams.c` | Pipes, and files that programs print to |

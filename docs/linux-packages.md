@@ -64,12 +64,16 @@ Updates don't change files in `/etc` that are there already, because those are s
 ## Limits
 
 - **Setup scripts don't run.** Most programs don't need theirs, but servers often do. `linux`
-  adds a few names itself that these scripts would make, such as `pager` and `awk`.
+  adds a few names itself that these scripts would make, such as `pager` and `awk`. It also
+  makes the lists that programs with windows need: file types, settings, kinds of pictures and
+  modules. You see that as "Preparing".
 - **Links become copies**, because the drive can't have links. This takes more room. If a big
   program has more than 8 links, only those in `/usr/bin` are made.
-- Capital letters make no difference here. If two files of a package have the same name
-  otherwise, only the first one is used. Files with names that aren't allowed are left out.
-- Two packages can't both have a file with the same name. This also counts for programs that
+- Capital letters make no difference here. If two files have the same name otherwise, only
+  the first one is used. If they are from two packages, `linux` tells you which one it leaves
+  out. Only for programs in `/usr/bin` it stops instead.
+- Files with names that aren't allowed are left out.
+- Two packages can't both have a file with exactly the same name. This also counts for programs that
   you copied to `/usr/bin` or `/lib` yourself.
 - Debian expects that small programs like `rm` and `sed` are always there, so its packages
   don't say that they need them. `linux` adds them for `git`, `make` and `bash`. If a script of
@@ -98,6 +102,7 @@ Updates don't change files in `/etc` that are there already, because those are s
 | `linux/tar.c` | Reads what is in a package |
 | `linux/place.c` | Knows which folder is which |
 | `linux/put.c` | Puts files on the disk, and removes them |
+| `linux/setup.c` | Makes the lists that programs with windows need |
 | `linux/installed.c` | Remembers what was installed |
 
 The tests are in `tests/linux_packages_test.c`. They also stop the program after every single

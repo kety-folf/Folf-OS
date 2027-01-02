@@ -39,6 +39,7 @@ uint64_t timer_ms() { return now; }
 void timer_rest() { now++; if (on_rest != NULL) on_rest(); CHECK(now < 100000); }
 int processors_count() { return 4; }
 void* memory_alloc(size_t size) { return memory_left-- > 0 ? calloc(1, size) : NULL; }
+void floats_save(uint8_t floats[FLOATS_SIZE]) { (void) floats; }
 bool user_memory_check(uint64_t address, uint64_t size, bool can_write) { (void) size; (void) can_write; return address > 4096; }
 int64_t linux_read_timeout(int clock, bool is_until, uint64_t address, uint64_t* wait) {
     if (address < 4096) return LINUX_BAD_ADDRESS;

@@ -1,6 +1,7 @@
 #include "put.h"
 #include "files.h"
 #include "place.h"
+#include "setup.h"
 #include "tar.h"
 #include "words.h"
 
@@ -102,6 +103,12 @@ static bool save(struct Work* work, bool is_finished) {
 
 // ---- Looking ----
 
+static bool is_inside(const char* path, const char* folder) {
+    size_t length = strlen(folder);
+
+    return strlen(path) > length && memcmp(path, folder, length) == 0 && path[length] == '/';
+}
+
 enum Kind { NOTHING, A_FILE, A_FOLDER };
 
 static enum Kind get_kind(const char* path) {
@@ -121,14 +128,24 @@ static bool owns(const struct Work* work, const char* path) {
     return installed_has_path(&old, path) || installed_has_path(&new, path);
 }
 
+enum Place { FREE, LEFT_OUT, TAKEN };
+
 // Never replace something that someone else put there.
-static bool check_free(const struct Work* work, const char* path) {
+static enum Place look_at_place(const struct Work* work, const char* path) {
     if (get_kind(path) == NOTHING || owns(work, path)) {
-        return true;
+        return FREE;
     }
 
     struct Installed* other = installed_find_path(path);
     print(path);
+    // On Linux, names with other capital letters are other files. Most are never needed, but
+    // without a program, its name would start the one of the other package.
+    if (other != NULL && !installed_has_letters(other, path) && !is_inside(path, PROGRAM_FOLDER)) {
+        print(" is left out: ");
+        print_text(other->name);
+        print(" has this name.\n");
+        return LEFT_OUT;
+    }
     if (other != NULL) {
         print(" is there already, from the package ");
         print_text(other->name);
@@ -136,7 +153,7 @@ static bool check_free(const struct Work* work, const char* path) {
     } else {
         print(" is there already. Remove or rename it first.\n");
     }
-    return false;
+    return TAKEN;
 }
 
 // Two names can be the same here, but not on Linux. Then only the first one is used.
@@ -195,12 +212,6 @@ static void add_link(struct Work* work, const char* path, const char* target) {
     add_to_paths(work, path, false);
 }
 
-static bool is_inside(const char* path, const char* folder) {
-    size_t length = strlen(folder);
-
-    return strlen(path) > length && memcmp(path, folder, length) == 0 && path[length] == '/';
-}
-
 // Look at everything in the package, before anything on the disk changes.
 static bool read_items(struct Work* work, const struct Buffer* tar) {
     static struct TarItem item;
@@ -238,8 +249,12 @@ static bool read_items(struct Work* work, const struct Buffer* tar) {
             print("It has too many files.\n");
             return false;
         }
-        if (!check_free(work, path)) {
+        enum Place place = look_at_place(work, path);
+        if (place == TAKEN) {
             return false;
+        }
+        if (place == LEFT_OUT) {
+            continue;
         }
         if (item.is_link) {
             add_link(work, path, item.target);
@@ -323,13 +338,18 @@ static bool copy_folder(struct Work* work, const char* from, const char* to, boo
                     return false;
                 }
             } else if (is_real) {
-                if (!copy_file(next_from, next_to)) {
+                if (owns(work, next_to) && !copy_file(next_from, next_to)) {
                     return false;
                 }
-            } else if (!check_free(work, next_to)) {
-                return false;
             } else {
-                add_to_paths(work, next_to, false);
+                enum Place place = look_at_place(work, next_to);
+
+                if (place == TAKEN) {
+                    return false;
+                }
+                if (place == FREE) {
+                    add_to_paths(work, next_to, false);
+                }
             }
         }
     }
@@ -560,6 +580,7 @@ static bool finish(struct Work* work) {
         return false;
     }
     work->old_paths.size = 0;
+    setup_note(work->installed);
     return save(work, true);
 }
 

@@ -37,6 +37,7 @@ enum LinuxCall {
     CALL_sched_yield = 24,
     CALL_msync = 26,
     CALL_mincore = 27,
+    CALL_madvise = 28,
     CALL_shmget = 29,
     CALL_shmat = 30,
     CALL_shmctl = 31,
@@ -179,6 +180,7 @@ enum LinuxCall {
     CALL_inotify_init1 = 294,
     CALL_prlimit64 = 302,
     CALL_sendmmsg = 307,
+    CALL_sched_setattr = 314,
     CALL_renameat2 = 316,
     CALL_getrandom = 318,
     CALL_memfd_create = 319,
@@ -346,6 +348,7 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
         case CALL_munmap: return linux_unmap(a, b);
         case CALL_mprotect: return linux_protect(a, b, c);
         case CALL_mincore: return linux_check_memory(a, b, c);
+        case CALL_madvise: return linux_advise_memory(a, b, c);
         case CALL_msync: return linux_save_memory(a, b, c);
         case CALL_shmget: return linux_find_segment(a, b, c);
         case CALL_shmat: return linux_use_segment(a, b, c);
@@ -429,6 +432,7 @@ int64_t linux_run_call(uint64_t number, const uint64_t values[6]) {
             tasks_yield();
             return 0;
 
+        case CALL_sched_setattr: return 0; // every program is just as important here
         case CALL_sched_getaffinity: return linux_get_processors((int) a, b, c);
         case CALL_futex: return linux_use_number(a, b, c, d, e, f);
 

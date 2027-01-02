@@ -45,6 +45,7 @@ static const char* read_unsigned(const char* data, size_t size, char* room, stru
 #include "../programs/packages/linux/tar.c"
 #undef BLOCK
 #include "../programs/packages/linux/sources.c"
+#include "../programs/packages/linux/setup.c"
 #include "../programs/packages/linux/put.c"
 #define main linux_main
 #include "../programs/packages/linux.c"
@@ -158,6 +159,19 @@ static bool has(const char* path, const char* text) { // NULL: it isn't there
     if (text == NULL) return path_kind(path) == 0;
     return path_kind(path) == 1 && read_file(path, &data) >= 0 && !strcmp(data.data, text);
 }
+
+// The only one that it starts here makes lists of file types.
+static int program_result;
+int program_start(char** words, int count) {
+    CHECK(count == 2 && !strcmp(words[0], "/usr/bin/update-mime-database") && !strcmp(words[1], "/usr/share/mime") && path_kind(words[0]) == 1);
+    change();
+    folder_make("/usr/share/mime/text");
+    write_real("/usr/share/mime/text/plain.xml", "made"); write_real("/usr/share/mime/text/html.xml", "made"); write_real("/usr/share/mime/globs", "made");
+    change();
+    if (program_result == 0) write_real("/usr/share/mime/mime.cache", "made");
+    return 5;
+}
+int program_wait(int number) { CHECK(number == 5); return program_result; }
 
 // ---- A site with packages ----
 
@@ -289,9 +303,13 @@ static void make_first() {
     for (int i = 0; i < 12; i++) { char name[50]; sprintf(name, "./usr/lib/big/big-%d", i); link_to(name, "big"); }
     package("big", "1", "");
     file("./usr/bin/APP", "clash"); package("clash", "1", "Depends: big\n");
+    folder("./usr/share/app/"); file("./usr/share/app/oLD.txt", "other"); file("./usr/share/app/own", "own"); link_to("./usr/share/app/1.0/deep/X", "../../own"); package("similar", "1", "");
     folder("./usr/bin/"); file("./usr/bin/less", "less 1"); package("less", "1", "");
     for (int i = 0; i < 4; i++) { static const char* const names[] = { "coreutils", "findutils", "grep", "sed" }; char name[50]; sprintf(name, "./usr/sbin/%s", names[i]); file(name, "small"); package(names[i], "1", ""); }
     file("./usr/bin/git", "git 1"); package("git", "1", "");
+    folder("./usr/share/"); folder("./usr/share/mime/"); folder("./usr/share/mime/packages/"); file("./usr/share/mime/packages/types.xml", "types"); package("types", "1", "");
+    file("./usr/bin/update-mime-database", "program"); package("mimer", "1", "Depends: types\n");
+    folder("./usr/share/mime/packages/"); file("./usr/share/mime/packages/more.xml", "more"); package("typer", "1", "");
     package("needy", "1", "Depends: nowhere (>= 1)\n"); package("picky", "1", "Depends: liba (>= 1.5)\n");
     publish("21");
 }
@@ -381,6 +399,11 @@ static void test_commands() {
     RUN("remove liba", 0, "liba stays"); CHECK(!strstr(printed, "Done"));
     RUN("install clash", 1, "/usr/bin/APP is there already, from the package app"); check_first(); CHECK(path_kind("/usr/bin/big") == 1);
     CHECK(path_kind("/usr/lib/big/big") == 1 && path_kind("/usr/lib/big/big-3") == 0);
+    // other names that only differ in capital letters are left out
+    RUN("install similar", 0, "/usr/share/app/oLD.txt is left out: app has this name.");
+    check_first(); CHECK(has("/usr/share/app/own", "own") && strstr(printed, "/usr/share/app/1.0/deep/X is left out"));
+    RUN("list", 0, "similar 1\n"); CHECK(!strstr(printed, "not finished"));
+    RUN("remove similar", 0, "Done"); check_first(); CHECK(has("/usr/share/app/own", NULL));
     write_real("/etc/app.conf", "changed");
     RUN("install less", 0, "Done"); CHECK(has("/usr/bin/pager", "less 1")); RUN("remove less", 0, "Done"); CHECK(has("/usr/bin/pager", NULL));
     write_real("/usr/bin/pager", "mine"); RUN("install less", 0, "Done"); RUN("remove less", 0, "Done"); CHECK(has("/usr/bin/pager", "mine")); remove(real_path("/usr/bin/pager"));
@@ -397,6 +420,24 @@ static void test_commands() {
     CHECK(has("/lib/libb.so.1", "my own") && path_kind("/usr/bin/app") == 0);
     remove(real_path("/lib/libb.so.1")); RUN("install app", 0, "Done"); RUN("remove app", 0, "Done"); check_empty();
     is_site_broken = true; RUN("install app", 1, "this isn't the file that Debian signed"); check_empty(); is_site_broken = false;
+}
+
+// What scripts do on Debian
+static void test_setup() {
+    reset(); make_first();
+    RUN("install types", 0, "Done"); CHECK(!strstr(printed, "Preparing") && path_kind("/usr/share/mime/mime.cache") == 0);
+    RUN("install mimer", 0, "Preparing file types\nDone"); CHECK(has("/usr/share/mime/mime.cache", "made"));
+    RUN("install less", 0, "Done"); CHECK(!strstr(printed, "Preparing")); RUN("update", 0, "up to date"); CHECK(!strstr(printed, "Preparing"));
+    RUN("install typer", 0, "Preparing"); RUN("remove typer", 0, "Preparing"); CHECK(has("/usr/share/mime/text/plain.xml", "made") && has("/usr/share/mime/packages/types.xml", "types"));
+    remove(real_path("/usr/share/mime/mime.cache")); RUN("update", 0, "Preparing"); // it was stopped, or an older version didn't do it
+    program_result = 1; remove(real_path("/usr/share/mime/mime.cache")); RUN("update", 0, "That didn't work"); program_result = 0;
+    RUN("remove mimer", 0, "Done"); CHECK(!strstr(printed, "Preparing") && path_kind("/usr/share/mime/text") == 0); RUN("remove types less", 0, "Done"); check_empty();
+    for (int i = 0, code = 77; code == 77; i++) {
+        reset(); make_first(); code = run("install mimer types", i);
+        RUN("install mimer types", 0, ""); CHECK(has("/usr/share/mime/mime.cache", "made"));
+        code = run("remove mimer types", i) == 77 ? 77 : code; if (code == 77) RUN("install mimer types", 0, ""); else continue;
+        CHECK(has("/usr/share/mime/mime.cache", "made") && has("/usr/share/mime/packages/types.xml", "types")); RUN("remove mimer types", 0, "Done"); check_empty();
+    }
 }
 
 // Make everything as it was with version 1.0.
@@ -539,6 +580,7 @@ int main() {
     test_signature();
     test_damaged_packages();
     test_commands();
+    test_setup();
     test_moving();
     test_stops();
     snprintf(command, sizeof(command), "rm -r %s", folder);

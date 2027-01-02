@@ -260,7 +260,7 @@ int64_t linux_start_thread(uint64_t flags, uint64_t stack, uint64_t parent_numbe
     }
 
     program_start_thread(thread, linux_run_copy);
-    __asm__ volatile ("fxsave %0" : "=m"(thread->float_registers));
+    floats_save(thread->float_registers);
     return number;
 }
 

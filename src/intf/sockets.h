@@ -38,13 +38,19 @@ struct SocketAddress {
 #define SOCKET_TOO_LONG -117 // for one packet
 #define SOCKET_BUSY -118 // it is connecting already
 #define SOCKET_STARTED -119 // now it is connecting
+#define SOCKET_OTHER_TYPE -120 // that one sends bytes and this one messages, or the other way
 #define SOCKET_NET_PROBLEM -130
 
 struct Socket; // see sockets.c
 struct Gift; // see streams.h
 
 struct Socket* socket_make(enum SocketKind kind); // NULL if there is no memory
-bool socket_make_pair(struct Socket* pair[2]); // two local ones that are connected
+bool socket_make_pair(struct Socket* pair[2], bool has_messages); // two local ones that are connected
+
+// A local one sends bytes, like a pipe, unless this is called right after it was made. Then
+// everything that is written at once is also read at once.
+void socket_use_messages(struct Socket* socket);
+bool socket_has_messages(const struct Socket* socket); // also true for packets
 void socket_close(struct Socket* socket);
 
 enum SocketKind socket_kind(const struct Socket* socket);
@@ -84,7 +90,8 @@ int64_t socket_read(struct Socket* socket, uint8_t* data, uint64_t size, struct 
 // Write everything. to is only for packets, and NULL if it is connected.
 int64_t socket_write(struct Socket* socket, const uint8_t* data, uint64_t size, const struct SocketAddress* to, bool can_wait);
 
-// The same for a local one, with something else. If the result is above 0, the socket has it.
+// The same for a local one, with something else. If the result is above 0, the socket has it. With
+// messages, 0 is enough.
 int64_t socket_write_gift(struct Socket* socket, const uint8_t* data, uint64_t size, struct Gift* gift, bool can_wait);
 
 // Will this one, or one that is on its way to it, read what the other one writes? is_inside

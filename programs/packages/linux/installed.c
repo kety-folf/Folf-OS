@@ -144,7 +144,8 @@ int64_t installed_forget(struct Installed* installed) {
     return path_remove(path);
 }
 
-bool installed_has_path(const struct Installed* installed, const char* path) {
+// The path as the package writes it, or NULL
+static const char* find(const struct Installed* installed, const char* path) {
     struct Text rest = installed->paths;
     size_t size = strlen(path);
     struct Text line;
@@ -156,11 +157,21 @@ bool installed_has_path(const struct Installed* installed, const char* path) {
             memcpy(other, line.at, size);
             other[size] = '\0';
             if (same_path(other, path)) {
-                return true;
+                return line.at;
             }
         }
     }
-    return false;
+    return NULL;
+}
+
+bool installed_has_path(const struct Installed* installed, const char* path) {
+    return find(installed, path) != NULL;
+}
+
+bool installed_has_letters(const struct Installed* installed, const char* path) {
+    const char* found = find(installed, path);
+
+    return found != NULL && memcmp(found, path, strlen(path)) == 0;
 }
 
 struct Installed* installed_find_path(const char* path) {

@@ -84,7 +84,7 @@ int64_t linux_fork(uint64_t flags, uint64_t stack, uint64_t parent_number, uint6
     child->user_memory = memory;
     tasks_start(child, linux_run_copy);
     child->color = task->color;
-    __asm__ volatile ("fxsave %0" : "=m"(child->float_registers));
+    floats_save(child->float_registers);
     return number;
 }
 

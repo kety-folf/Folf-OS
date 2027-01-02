@@ -244,6 +244,83 @@ static int64_t write_pipe(struct Pipe* pipe, const uint8_t* data, uint64_t size,
     return done;
 }
 
+// Its size comes before each message.
+#define MESSAGE_START sizeof(uint32_t)
+
+static void add_to_pipe(struct Pipe* pipe, const void* data, uint32_t size) {
+    uint32_t end = (pipe->start + pipe->length) % PIPE_SIZE;
+    uint32_t first = size < PIPE_SIZE - end ? size : PIPE_SIZE - end;
+
+    memcpy(pipe->data + end, data, first);
+    memcpy(pipe->data, (const uint8_t*) data + first, size - first);
+    pipe->length += size;
+    pipe->written += size;
+}
+
+static void skip_in_pipe(struct Pipe* pipe, uint32_t size) {
+    pipe->start = (pipe->start + size) % PIPE_SIZE;
+    pipe->length -= size;
+}
+
+int64_t stream_write_message(struct Stream* stream, const uint8_t* data, uint64_t size, struct Gift* gift) {
+    struct Pipe* pipe = stream->pipe;
+    uint32_t start = size;
+
+    if (pipe->readers == 0) {
+        return STREAM_NO_READER;
+    }
+    if (size > MESSAGE_MOST) {
+        return SOCKET_TOO_LONG;
+    }
+    if (PIPE_SIZE - pipe->length < MESSAGE_START + size) {
+        return STREAM_MUST_WAIT;
+    }
+    add_to_pipe(pipe, &start, MESSAGE_START);
+    add_to_pipe(pipe, data, size);
+    if (gift != NULL) {
+        stream_give(stream, gift, MESSAGE_START + size);
+    }
+    return size;
+}
+
+uint32_t stream_message_size(const struct Stream* stream) {
+    uint32_t size = 0;
+
+    copy_from_pipe(stream->pipe, (uint8_t*) &size, MESSAGE_START);
+    return size;
+}
+
+int64_t stream_read_message(struct Stream* stream, uint8_t* data, uint64_t size, bool is_peek, struct Gift** gift, uint64_t* whole_size) {
+    struct Pipe* pipe = stream->pipe;
+    struct Gift* first = pipe->gifts;
+    uint64_t position = pipe->written - pipe->length;
+
+    *gift = NULL;
+    *whole_size = 0;
+    if (pipe->length == 0) {
+        return pipe->writers == 0 ? 0 : STREAM_MUST_WAIT;
+    }
+
+    uint32_t whole = stream_message_size(stream);
+    uint64_t length = size < whole ? size : whole;
+    skip_in_pipe(pipe, MESSAGE_START);
+    copy_from_pipe(pipe, data, length);
+    if (is_peek) {
+        pipe->start = (pipe->start + PIPE_SIZE - MESSAGE_START) % PIPE_SIZE;
+        pipe->length += MESSAGE_START;
+    } else {
+        skip_in_pipe(pipe, whole);
+    }
+    if (first != NULL && first->start == position) {
+        *gift = first;
+        if (!is_peek) {
+            pipe->gifts = first->next;
+        }
+    }
+    *whole_size = whole;
+    return length;
+}
+
 // ---- Files ----
 
 static int64_t use_file(struct Stream* stream, uint8_t* to, const uint8_t* from, uint64_t size) {

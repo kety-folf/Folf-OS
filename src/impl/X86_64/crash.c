@@ -191,7 +191,8 @@ static void stop_program(struct CpuState* state, const char* name, uint64_t addr
 
     interrupts_enable();
     kernel_lock();
-    if (state->exception == EXCEPTION_PAGE_FAULT && program->num_threads > 0 && user_memory_is_fine(address, state->error_code)) {
+    if (state->exception == EXCEPTION_PAGE_FAULT && (user_memory_keep_promise(address, state->error_code)
+        || (program->num_threads > 0 && user_memory_is_fine(address, state->error_code)))) {
         kernel_unlock();
         return;
     }
@@ -228,7 +229,13 @@ static void stop_program(struct CpuState* state, const char* name, uint64_t addr
 // Another thread can remove memory while a call uses it. That is a mistake of the program,
 // so it ends, but the call must finish first.
 static bool is_lost_memory(const struct CpuState* state, uint64_t address) {
-    if (state->exception != EXCEPTION_PAGE_FAULT || is_from_program(state->cs) || !user_memory_replace_lost(address)) {
+    if (state->exception != EXCEPTION_PAGE_FAULT || is_from_program(state->cs)) {
+        return false;
+    }
+    if (tasks_current() != NULL && user_memory_keep_promise(address, state->error_code & 2)) {
+        return true;
+    }
+    if (!user_memory_replace_lost(address)) {
         return false;
     }
     tasks_interrupt(tasks_current(), SIGNAL_KILL);

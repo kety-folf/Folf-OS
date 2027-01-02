@@ -19,7 +19,15 @@
 #define PLACE_START USER_HEAP_END
 #define PLACE_END (USER_STACK_END - 16 * 1024 * 1024) // leave room for the stack
 
+#define MAP_NO_LIMIT 0x4000 // it knows that this can be more than there is
+
 #define PAGES_PER_TURN 256
+#define SMALL (64 * 1024) // memory up to this is given at once
+#define TABLES_PER_TURN 64 // each is for 2 MB
+
+// Advice about memory
+#define ADVICE_EMPTY 4
+#define ADVICE_REMOVE 9
 
 static uint64_t round_up(uint64_t size) {
     return (size + PAGE_SIZE - 1) / PAGE_SIZE * PAGE_SIZE;
@@ -44,6 +52,23 @@ static bool set_pages(uint64_t start, uint64_t end, int access) {
         }
     }
 
+    user_memory_changed();
+    return true;
+}
+
+// Like set_pages, but memory is only used when the program touches it.
+static bool promise_pages(uint64_t start, uint64_t end, int access) {
+    uint64_t done = 0;
+
+    while (start < end) {
+        if (++done % TABLES_PER_TURN == 0) {
+            tasks_yield();
+        }
+        start = tasks_current()->is_stop_wanted ? 0 : user_memory_promise(start, end, access & CAN_READ, access & CAN_WRITE, access & CAN_RUN);
+        if (start == 0) {
+            return false;
+        }
+    }
     user_memory_changed();
     return true;
 }
@@ -194,10 +219,11 @@ static int64_t map(uint64_t address, uint64_t size, int access, int flags, uint6
         return map_shared_file(file, address, size, position / PAGE_SIZE, access);
     }
 
-    if (access != 0 && !is_enough_free(size)) {
+    if (access != 0 && (file != NULL || !(flags & MAP_NO_LIMIT)) && !is_enough_free(size)) {
         return LINUX_NO_MEMORY;
     }
-    if (!set_pages(address, address + size, file != NULL ? CAN_READ | CAN_WRITE : access)) {
+    if (file == NULL && (size > SMALL || access == 0) ? !promise_pages(address, address + size, access)
+        : !set_pages(address, address + size, file != NULL ? CAN_READ | CAN_WRITE : access)) {
         user_memory_remove(address, address + size);
         return LINUX_NO_MEMORY;
     }
@@ -298,7 +324,37 @@ static int64_t protect(uint64_t address, uint64_t size, int access) {
             return LINUX_NO_PERMISSION;
         }
     }
-    return set_pages(address, end, access) ? 0 : LINUX_NO_MEMORY;
+    return promise_pages(address, end, access) ? 0 : LINUX_NO_MEMORY;
+}
+
+int64_t linux_advise_memory(uint64_t address, uint64_t size, int advice) {
+    uint64_t end = address + round_up(size);
+
+    if (address % PAGE_SIZE != 0 || size > USER_STACK_END - USER_START) {
+        return LINUX_BAD_VALUE;
+    }
+    if (size == 0) {
+        return 0;
+    }
+    if (!is_good_place(address, round_up(size))) {
+        return LINUX_NO_MEMORY;
+    }
+    if (advice == ADVICE_REMOVE) {
+        return LINUX_BAD_VALUE; // only for some files
+    }
+    if (advice != ADVICE_EMPTY) {
+        return 0; // the rest doesn't have to do anything
+    }
+    if (!start_changing()) {
+        return LINUX_INTERRUPTED;
+    }
+    for (uint64_t done = 1; address < end && !tasks_current()->is_stop_wanted; done++) {
+        address = user_memory_empty(address, end);
+        if (done % TABLES_PER_TURN == 0) {
+            tasks_yield();
+        }
+    }
+    return stop_changing(0);
 }
 
 int64_t linux_protect(uint64_t address, uint64_t size, int access) {

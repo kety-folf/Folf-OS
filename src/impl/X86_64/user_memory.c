@@ -10,12 +10,15 @@
 #define PAGE_PRESENT (1ull << 0)
 #define PAGE_WRITABLE (1ull << 1)
 #define PAGE_USER (1ull << 2)
-#define PAGE_KEPT_FREE (1ull << 9) // the CPU ignores this; there is no page
+#define PAGE_KEPT_FREE (1ull << 9) // the CPU ignores this; there is no page. With PAGE_USER, it comes later.
 #define PAGE_LEAVING (1ull << 10) // ignored too: taken away, but not freed yet
 #define PAGE_SHARED (1ull << 11) // ignored: other programs may have it too
 #define PAGE_PROTECTED (1ull << 52) // ignored: shared, and must never become writable
 #define PAGE_NO_RUN (1ull << 63)
 #define ADDRESS_MASK 0x000FFFFFFFFFF000ull
+
+#define PROMISED (PAGE_KEPT_FREE | PAGE_USER)
+#define PAGES_AT_ONCE 16 // that are added for a promise
 
 #define TABLE_SIZE 512
 #define TABLE_PAGES (512ull * PAGE_SIZE) // what one table of pages covers
@@ -287,7 +290,7 @@ static uint64_t look_at(uint64_t memory, uint64_t address, uint64_t* next) {
 
         if (!(memory & PAGE_PRESENT)) {
             *next = (address / size + 1) * size;
-            return 0;
+            return shift == 12 ? memory : 0; // all pages of a missing table can be promised
         }
         memory = ((const uint64_t*) (memory & ADDRESS_MASK))[place >> shift & (TABLE_SIZE - 1)];
     }
@@ -296,7 +299,7 @@ static uint64_t look_at(uint64_t memory, uint64_t address, uint64_t* next) {
 }
 
 bool user_memory_next_part(uint64_t memory, struct MemoryPart* part) {
-    const uint64_t rights = PAGE_PRESENT | PAGE_USER | PAGE_WRITABLE | PAGE_NO_RUN;
+    const uint64_t rights = PAGE_USER | PAGE_WRITABLE | PAGE_NO_RUN;
     uint64_t address = part->end != 0 ? part->end : USER_LOW_START;
     uint64_t entry = 0;
     uint64_t next;
@@ -312,7 +315,7 @@ bool user_memory_next_part(uint64_t memory, struct MemoryPart* part) {
     }
 
     uint64_t last = address < USER_START ? low_end : USER_STACK_END;
-    bool is_usable = (entry & PAGE_PRESENT) && (entry & PAGE_USER);
+    bool is_usable = entry & PAGE_USER;
     *part = (struct MemoryPart) { address, next, is_usable, is_usable && (entry & PAGE_WRITABLE), is_usable && !(entry & PAGE_NO_RUN) };
     while (part->end < last) {
         uint64_t other = look_at(memory, part->end, &next);
@@ -343,22 +346,25 @@ uint64_t user_memory_current() {
     return processors_page_table()[USER_SLOT];
 }
 
-// Find the entry for a page. Missing tables are made if asked, otherwise the
-// result is NULL.
-static uint64_t* find_page(uint64_t address, bool make_tables) {
+// Find the entry for a page, or with 21 for a whole table of them. Missing tables are made if
+// asked, otherwise the result is NULL.
+static uint64_t* find_entry(uint64_t address, int last_shift, bool make_tables) {
     uint64_t low_address = address < USER_START ? address : 0;
 
     address += low_address != 0 ? LOW_PLACE : 0;
     uint64_t* entry = &processors_page_table()[address >> 39 & (TABLE_SIZE - 1)];
 
-    for (int shift = 30; shift >= 12; shift -= 9) {
+    for (int shift = 30; shift >= last_shift; shift -= 9) {
         if (!(*entry & PAGE_PRESENT)) {
             uint64_t* table = make_tables ? pages_alloc(1) : NULL;
 
             if (table == NULL) {
                 return NULL;
             }
-            memset(table, 0, PAGE_SIZE);
+            // the missing table could stand for pages that are kept free or promised
+            for (int i = 0; i < TABLE_SIZE; i++) {
+                table[i] = shift == 12 ? *entry : 0;
+            }
             *entry = (uint64_t) table | PAGE_PRESENT | PAGE_WRITABLE | PAGE_USER;
             if (low_address != 0 && shift == 12) {
                 const uint64_t* first = get_low_table(user_memory_current());
@@ -369,6 +375,17 @@ static uint64_t* find_page(uint64_t address, bool make_tables) {
     }
 
     return entry;
+}
+
+static uint64_t* find_page(uint64_t address, bool make_tables) {
+    return find_entry(address, 12, make_tables);
+}
+
+// What is in the entry of a page, also if its table is missing
+static uint64_t get_entry(uint64_t address) {
+    uint64_t next;
+
+    return look_at(user_memory_current(), address, &next);
 }
 
 // Where the part of memory with this address ends, or 0 if programs can't have it
@@ -417,6 +434,61 @@ uint8_t* user_memory_add_page(uint64_t address, bool can_write, bool can_run) {
     }
 
     return reach(*entry);
+}
+
+// Like user_memory_add_page, with the permissions that were promised
+static bool add_promised(uint64_t address) {
+    uint64_t rights = get_entry(address);
+
+    return user_memory_add_page(address, rights & PAGE_WRITABLE, !(rights & PAGE_NO_RUN)) != NULL;
+}
+
+bool user_memory_keep_promise(uint64_t address, uint64_t error_code) {
+    uint64_t rights = is_user_address(address) ? get_entry(address) : 0;
+    uint64_t first = address / PAGE_SIZE * PAGE_SIZE;
+    uint64_t block = address / (PAGES_AT_ONCE * PAGE_SIZE) * (PAGES_AT_ONCE * PAGE_SIZE);
+
+    if ((rights & PAGE_PRESENT) || (rights & PROMISED) != PROMISED || (error_code & 9)
+        || ((error_code & 2) && !(rights & PAGE_WRITABLE)) || ((error_code & 16) && (rights & PAGE_NO_RUN)) || !add_promised(first)) {
+        return false;
+    }
+    // the ones next to it are probably next
+    for (uint64_t page = block; page < block + PAGES_AT_ONCE * PAGE_SIZE; page += PAGE_SIZE) {
+        if (is_user_address(page) && get_entry(page) == rights && !add_promised(page)) {
+            break;
+        }
+    }
+    return true;
+}
+
+uint64_t user_memory_promise(uint64_t start, uint64_t end, bool can_read, bool can_write, bool can_run) {
+    uint64_t stop = (start / TABLE_PAGES + 1) * TABLE_PAGES;
+    uint64_t promise = can_read || can_write || can_run ? PROMISED | (can_write ? PAGE_WRITABLE : 0) | (has_no_run && !can_run ? PAGE_NO_RUN : 0)
+        : PAGE_KEPT_FREE;
+
+    if (stop <= end && start % TABLE_PAGES == 0 && start >= USER_START) {
+        uint64_t* table = find_entry(start, 21, true);
+
+        if (table == NULL) {
+            return 0;
+        }
+        if (!(*table & PAGE_PRESENT)) {
+            *table = promise;
+            return stop;
+        }
+    }
+    stop = stop < end ? stop : end;
+    for (uint64_t address = start; address < stop; address += PAGE_SIZE) {
+        uint64_t* entry = is_user_address(address) ? find_page(address, true) : NULL;
+
+        if (entry == NULL || ((*entry & PAGE_PRESENT) && !user_memory_set_page(address, can_read, can_write, can_run))) {
+            return 0;
+        }
+        if (!(*entry & PAGE_PRESENT)) {
+            *entry = promise;
+        }
+    }
+    return stop;
 }
 
 bool user_memory_set_page(uint64_t address, bool can_read, bool can_write, bool can_run) {
@@ -479,9 +551,7 @@ bool user_memory_is_protected(uint64_t address) {
 }
 
 bool user_memory_is_taken(uint64_t address) {
-    uint64_t* entry = is_user_address(address) ? find_page(address, false) : NULL;
-
-    return entry != NULL && *entry != 0;
+    return is_user_address(address) && get_entry(address) != 0;
 }
 
 uint64_t user_memory_find_free(uint64_t start, uint64_t end, uint64_t size) {
@@ -491,7 +561,10 @@ uint64_t user_memory_find_free(uint64_t start, uint64_t end, uint64_t size) {
         uint64_t* entry = find_page(address, false);
 
         if (entry == NULL) {
+            bool is_taken = get_entry(address) != 0;
+
             address = (address / TABLE_PAGES + 1) * TABLE_PAGES;
+            found = is_taken ? address : found;
             continue;
         }
         address += PAGE_SIZE;
@@ -509,9 +582,17 @@ static bool remove_pages(uint64_t start, uint64_t end, bool is_freeing) {
 
     for (uint64_t address = start; address < end;) {
         uint64_t* entry = find_page(address, false);
+        uint64_t next = (address / TABLE_PAGES + 1) * TABLE_PAGES;
 
+        if (entry == NULL && get_entry(address) != 0) {
+            if (address % TABLE_PAGES == 0 && next <= end) {
+                *find_entry(address, 21, false) = 0;
+            } else {
+                entry = find_page(address, true); // only a part of it
+            }
+        }
         if (entry == NULL) {
-            address = (address / TABLE_PAGES + 1) * TABLE_PAGES;
+            address = next;
             continue;
         }
         if (is_freeing && (*entry & PAGE_LEAVING)) {
@@ -529,6 +610,33 @@ static bool remove_pages(uint64_t start, uint64_t end, bool is_freeing) {
     }
 
     return is_any;
+}
+
+uint64_t user_memory_empty(uint64_t start, uint64_t end) {
+    uint64_t stop = (start / TABLE_PAGES + 1) * TABLE_PAGES;
+    uint64_t freed[TABLE_SIZE / 8]; // how many at once, because the stack is small
+    bool has_table = find_page(start, false) != NULL;
+    size_t count = 0;
+
+    stop = stop < end ? stop : end;
+    if (!has_table) {
+        return stop;
+    }
+    for (; start < stop && count < sizeof(freed) / sizeof(freed[0]); start += PAGE_SIZE) {
+        uint64_t* entry = find_page(start, false);
+
+        if ((*entry & PAGE_PRESENT) && (*entry & PAGE_USER) && !(*entry & PAGE_SHARED)) {
+            freed[count++] = *entry & ADDRESS_MASK;
+            *entry = (*entry & (PAGE_USER | PAGE_WRITABLE | PAGE_NO_RUN)) | PAGE_KEPT_FREE;
+        }
+    }
+    if (count > 0) {
+        user_memory_changed();
+    }
+    while (count > 0) {
+        pages_free((void*) freed[--count], 1);
+    }
+    return start;
 }
 
 void user_memory_remove(uint64_t start, uint64_t end) {
@@ -551,6 +659,9 @@ bool user_memory_check(uint64_t address, uint64_t size, bool can_write) {
     for (uint64_t page = address / PAGE_SIZE; page <= (address + size - 1) / PAGE_SIZE; page++) {
         uint64_t* entry = find_page(page * PAGE_SIZE, false);
 
+        if ((entry == NULL || !(*entry & PAGE_PRESENT)) && user_memory_keep_promise(page * PAGE_SIZE, can_write ? 2 : 0)) {
+            entry = find_page(page * PAGE_SIZE, false);
+        }
         if (entry == NULL || !(*entry & PAGE_PRESENT) || !(*entry & PAGE_USER) || (can_write && !(*entry & PAGE_WRITABLE))) {
             return false;
         }

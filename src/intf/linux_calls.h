@@ -51,6 +51,7 @@ enum LinuxProblem {
     LINUX_NOT_A_SOCKET = -88,
     LINUX_NO_RECEIVER = -89,
     LINUX_TOO_LONG_MESSAGE = -90,
+    LINUX_OTHER_TYPE = -91,
     LINUX_NO_SUCH_SETTING = -92,
     LINUX_NO_PROTOCOL = -93,
     LINUX_NO_SUCH_TYPE = -94,
@@ -174,6 +175,10 @@ int64_t linux_receive(uint64_t number, uint64_t data, uint64_t size, int flags, 
 int64_t linux_send_message(uint64_t number, uint64_t address, int flags);
 int64_t linux_send_messages(uint64_t number, uint64_t address, uint64_t count, int flags);
 int64_t linux_receive_message(uint64_t number, uint64_t address, int flags);
+
+// Lists that files are read and written with must be one message for some sockets.
+bool linux_list_is_message(uint64_t number);
+int64_t linux_use_list_message(uint64_t number, uint64_t list, uint64_t count, bool is_writing);
 int64_t linux_set_socket(uint64_t number, int level, int setting, uint64_t address, uint64_t size);
 int64_t linux_get_socket(uint64_t number, int level, int setting, uint64_t address, uint64_t size_address);
 
@@ -231,6 +236,7 @@ int64_t linux_set_memory_end(uint64_t address);
 int64_t linux_map(uint64_t address, uint64_t size, int access, int flags, uint64_t number, uint64_t position);
 int64_t linux_unmap(uint64_t address, uint64_t size);
 int64_t linux_protect(uint64_t address, uint64_t size, int access);
+int64_t linux_advise_memory(uint64_t address, uint64_t size, int advice);
 int64_t linux_check_memory(uint64_t address, uint64_t size, uint64_t answer);
 int64_t linux_save_memory(uint64_t address, uint64_t size, int flags);
 
