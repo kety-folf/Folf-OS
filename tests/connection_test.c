@@ -5,6 +5,8 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #define CHECK(condition) do { \
     if (!(condition)) { \
@@ -23,9 +25,11 @@ void timer_rest() { now++; }
 void* memory_alloc(size_t size) { if (rand() % 100 < fail_memory) return NULL; allocated++; return calloc(1, size); }
 void memory_free(void* memory) { allocated -= memory != NULL; free(memory); }
 enum NetResult dhcp_get_address(const uint8_t mac[6]) { (void) mac; return NET_NO_ADDRESS; }
-enum NetResult dns_find(const char* name, uint32_t* address) { (void) name; (void) address; return NET_BAD_NAME; }
+enum NetResult dns_find(const char* name, bool is_ip6, struct NetAddress* address) { (void) name; (void) is_ip6; (void) address; return NET_BAD_NAME; }
 
-#define HOME NET_THIS_COMPUTER
+static bool use_ip6 = false; // everything is tried with both
+#define HOME (use_ip6 ? net_loop_address() : net_v4(NET_THIS_COMPUTER))
+#define ANY net_v4(0)
 #define PAIRS 10
 #define SIZE 300000
 
@@ -102,11 +106,11 @@ static void use(struct Side* side, int pair, int number) {
 static void test_transfer(int trouble) {
     struct Side sides[PAIRS][2] = { 0 };
     uint16_t ports[PAIRS];
-    struct Connection* listener = connection_listen(rand() % 2 ? HOME : 0, 8000, PAIRS);
+    struct Connection* listener = connection_listen(rand() % 2 ? HOME : ANY, NET_BOTH, 8000, PAIRS);
     uint64_t start = now;
     int left = PAIRS * 2;
 
-    CHECK(listener != NULL && connection_listen(0, 8000, 1) == NULL && connection_start(HOME, 9, 8000) == NULL);
+    CHECK(listener != NULL && connection_listen(ANY, NET_BOTH, 8000, 1) == NULL && connection_start(HOME, 9, 8000) == NULL);
     for (int i = 0; i < PAIRS; i++) {
         sides[i][0].connection = connection_start(HOME, 8000, 0);
         CHECK(sides[i][0].connection != NULL);
@@ -120,7 +124,7 @@ static void test_transfer(int trouble) {
         if (visitor != NULL) {
             struct ConnectionInfo about = info(visitor);
             int i = 0;
-            CHECK(about.their_address == HOME && about.our_address == HOME && about.our_port == 8000);
+            CHECK(net_is_same(about.their_address, HOME) && net_is_same(about.our_address, HOME) && about.our_port == 8000);
             while (i < PAIRS && ports[i] != about.their_port) i++;
             CHECK(i < PAIRS && sides[i][1].connection == NULL);
             sides[i][1].connection = visitor;
@@ -140,7 +144,7 @@ static void test_refused() {
     CHECK(info(connection).state == CONNECTION_LOST && info(connection).problem == NET_REFUSED);
     connection_close(connection);
     // a closed listener lets go of its visitors
-    struct Connection* listener = connection_listen(0, 82, 1);
+    struct Connection* listener = connection_listen(ANY, NET_BOTH, 82, 1);
     connection = connection_start(HOME, 82, 0);
     struct Connection* second = connection_start(HOME, 82, 0);
     for (int i = 0; i < 20; i++) step(0);
@@ -150,7 +154,7 @@ static void test_refused() {
     CHECK(info(connection).state == CONNECTION_LOST && info(connection).problem == NET_CLOSED && info(second).problem == NET_REFUSED);
     connection_close(connection); connection_close(second);
     // others on the network can't pretend to be this computer
-    struct Connection* other = connection_start(0x08080808, 80, 0);
+    struct Connection* other = connection_start(net_v4(0x08080808), 80, 0);
     step(0);
     CHECK(info(other).problem == NET_NO_CARD);
     connection_close(other);
@@ -161,7 +165,7 @@ static void test_refused() {
 static void test_cut() {
     for (int kind = 0; kind < 3; kind++) {
         uint8_t data[1000] = { 0 };
-        struct Connection* listener = connection_listen(0, 90, 1);
+        struct Connection* listener = connection_listen(ANY, NET_BOTH, 90, 1);
         struct Connection* one = connection_start(HOME, 90, 0);
         for (int i = 0; i < 5; i++) step(0);
         struct Connection* two = connection_accept(listener);
@@ -182,7 +186,7 @@ static void test_cut() {
 // A reader that takes a long break must not lose the connection.
 static void test_slow_reader() {
     static uint8_t data[CONNECTION_ROOM * 3];
-    struct Connection* listener = connection_listen(0, 91, 1);
+    struct Connection* listener = connection_listen(ANY, NET_BOTH, 91, 1);
     struct Connection* one = connection_start(HOME, 91, 0);
     for (int i = 0; i < 5; i++) step(0);
     struct Connection* two = connection_accept(listener);
@@ -199,13 +203,13 @@ static void test_slow_reader() {
 static void test_full() {
     struct Connection* many[100];
     int count = 0;
-    while (count < 100 && (many[count] = connection_listen(0, 0, 5)) != NULL) count++;
+    while (count < 100 && (many[count] = connection_listen(ANY, NET_BOTH, 0, 5)) != NULL) count++;
     CHECK(count == 64);
     while (count > 0) connection_close(many[--count]);
     CHECK(allocated == 0);
     fail_memory = 30;
     for (int round = 0; round < 300; round++) {
-        struct Connection* listener = connection_listen(0, 92, 5);
+        struct Connection* listener = connection_listen(ANY, NET_BOTH, 92, 5);
         struct Connection* one = connection_start(HOME, 92, 0);
         for (int i = 0; i < 20; i++) step(5);
         struct Connection* two = listener ? connection_accept(listener) : NULL;
@@ -222,7 +226,7 @@ static void test_full() {
 static void test_noise() {
     for (int round = 0; round < 20000; round++) {
         seed = round; srand(seed);
-        struct Connection* listener = connection_listen(0, 93, 3);
+        struct Connection* listener = connection_listen(ANY, NET_BOTH, 93, 3);
         struct Connection* one = connection_start(HOME, 93, 5000);
         struct Connection* two = NULL;
         uint8_t data[300];
@@ -232,10 +236,14 @@ static void test_noise() {
             if (loop_count > 0 && loop_count < LOOP_SIZE) { // damage a copy of a real one
                 uint32_t from = (loop_start + rand() % loop_count) % LOOP_SIZE, to = (loop_start + loop_count++) % LOOP_SIZE;
                 loop[to] = loop[from];
-                if (loop[to].length >= 40) {
-                    uint8_t* packet = loop[to].data + 20;
-                    for (int j = rand() % 3; j >= 0; j--) packet[4 + rand() % (loop[to].length - 24)] = rand();
-                    set16(packet + 16, 0); set16(packet + 16, full_checksum(6, HOME, HOME, packet, loop[to].length - 20));
+                uint32_t start = use_ip6 ? 40 : 20;
+                if (loop[to].length >= start + 20) {
+                    uint8_t* packet = loop[to].data + start;
+                    uint32_t size = loop[to].length - start;
+                    for (int j = rand() % 3; j >= 0; j--) packet[4 + rand() % (size - 4)] = rand();
+                    set16(packet + 16, 0);
+                    // ::1 twice adds 2 to the sum
+                    set16(packet + 16, use_ip6 ? net_finish_sum(net_add_to_sum(6 + size + 2, packet, size)) : full_checksum(6, NET_THIS_COMPUTER, NET_THIS_COMPUTER, packet, size));
                 }
             }
             struct Connection* some = rand() % 2 ? one : two;
@@ -251,6 +259,8 @@ static void test_noise() {
 
 static void test_udp() {
     static struct UdpPort one, two, third;
+    memset(&one, 0, sizeof(one)); memset(&two, 0, sizeof(two)); memset(&third, 0, sizeof(third));
+    one.families = two.families = third.families = NET_BOTH;
     one.our_port = 700; one.our_address = HOME;
     two.their_address = HOME; two.their_port = 700;
     CHECK(udp_port_open(&one) && udp_port_open(&two) && two.our_port >= 49152);
@@ -259,7 +269,7 @@ static void test_udp() {
     net_poll();
     for (int i = 0; i < UDP_QUEUE_SIZE; i++) {
         const struct UdpPacket* packet = udp_port_first(&one);
-        CHECK(packet && packet->length == 1 && packet->data[0] == i && packet->from == HOME && packet->from_port == two.our_port);
+        CHECK(packet && packet->length == 1 && packet->data[0] == i && net_is_same(packet->from, HOME) && packet->from_port == two.our_port);
         udp_port_next(&one);
     }
     CHECK(udp_port_first(&one) == NULL);
@@ -269,8 +279,27 @@ static void test_udp() {
     udp_port_close(&one); udp_port_close(&two);
 }
 
-int main() {
-    net_init(NULL);
+// The same port for both kinds, or once for each
+static void test_families() {
+    struct Connection* old = connection_listen(ANY, NET_IP4, 94, 1);
+    CHECK(old && !connection_listen(ANY, NET_BOTH, 94, 1) && !connection_listen(net_v4(NET_THIS_COMPUTER), NET_BOTH, 94, 1));
+    struct Connection* one = connection_start(net_loop_address(), 94, 0);
+    for (int i = 0; i < 5; i++) step(0);
+    CHECK(info(one).problem == NET_REFUSED);
+    struct Connection* new = connection_listen(ANY, NET_IP6, 94, 1);
+    CHECK(new);
+    struct Connection* two = connection_start(net_loop_address(), 94, 0);
+    struct Connection* three = connection_start(net_v4(NET_THIS_COMPUTER), 94, 0);
+    for (int i = 0; i < 5; i++) step(0);
+    struct Connection* visitors[2] = { connection_accept(new), connection_accept(old) };
+    CHECK(visitors[0] && visitors[1] && net_is_same(info(visitors[0]).their_address, net_loop_address()) && net_is_v4(info(visitors[1]).their_address));
+    struct Connection* all[] = { old, new, one, two, three, visitors[0], visitors[1] };
+    for (int i = 0; i < 7; i++) connection_cut(all[i]);
+    connections_init(); loop_count = 0;
+    CHECK(allocated == 0);
+}
+
+static void test_all() {
     test_refused();
     test_cut();
     test_slow_reader();
@@ -278,6 +307,18 @@ int main() {
     test_udp();
     for (seed = 0; seed < 60; seed++) { srand(seed); test_transfer(seed % 4 * 5); }
     test_noise();
+}
+int main() {
+    net_init(NULL);
+    test_families();
+    // both kinds at the same time
+    fflush(stdout);
+    pid_t child = fork();
+    use_ip6 = child == 0;
+    test_all();
+    if (child == 0) _exit(0);
+    int status;
+    CHECK(waitpid(child, &status, 0) == child && status == 0);
     printf("connections: all tests passed\n");
     return 0;
 }

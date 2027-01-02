@@ -8,6 +8,8 @@
 #include "disk_call.h"
 #include "folder_call.h"
 #include "game.h"
+#include "mouse_call.h"
+#include "network_call.h"
 #include "open_files.h"
 #include "print.h"
 #include "processors.h"
@@ -91,6 +93,11 @@ enum SystemCall {
     CALL_DISK_CHECK = 63,
     CALL_CLIPBOARD_PUT = 64,
     CALL_CLIPBOARD_GET = 65,
+    CALL_NETWORK = 66,
+    CALL_NETWORK_CHANGE = 67,
+    CALL_NETWORK_CONNECT = 68,
+    CALL_MOUSE = 69,
+    CALL_WHO_EXACTLY = 70,
 };
 
 // Let others run after this much work
@@ -327,6 +334,16 @@ static int64_t run_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) {
             return clipboard_call_put(a, b, c);
         case CALL_CLIPBOARD_GET:
             return clipboard_call_get(a, b, c);
+        case CALL_NETWORK:
+            return network_call_get(a, b);
+        case CALL_NETWORK_CHANGE:
+            return network_call_change(a, b);
+        case CALL_NETWORK_CONNECT:
+            return network_call_connect();
+        case CALL_MOUSE:
+            return mouse_call_change(a, b, c);
+        case CALL_WHO_EXACTLY:
+            return socket_call_who_exactly(a, b);
         default:
             return PROBLEM_BAD_CALL;
     }

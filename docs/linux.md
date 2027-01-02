@@ -148,7 +148,7 @@ rustc -O --target x86_64-unknown-linux-musl hello.rs
 |---|---|
 | Text | `printf`, `scanf`, colors, reading single keys, and waiting for one |
 | Screen | What the `linux` terminal can do: moving, colors, lines, and a second screen |
-| Network | Connections, servers and packets (TCP and UDP, IPv4), and connections inside the computer |
+| Network | Connections, servers and packets (TCP and UDP, IPv4 and IPv6), and connections inside the computer |
 | Files | Everything usual, also changing a part, adding to the end, renaming and folders |
 | Memory | `malloc`, `mmap` and `mprotect` |
 | Libraries | Shared libraries, also when a program loads one later with `dlopen` |
@@ -170,7 +170,7 @@ windows work as usual. Ctrl+D ends what you type, as on Linux.
 - Pausing: Ctrl+Z moves a program to the background, where it goes on. So `bg` of a
   Linux shell has nothing to do.
 - Anything with its own windows
-- IPv6, and giving an open file to another program through a connection
+- Giving an open file to another program through a connection
 - Terminals made by a program, which `tmux`, `screen` and `ssh` servers need
 - Starting another program in place of this one (`exec`) from a thread that isn't the
   first. From the first one it works.

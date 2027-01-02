@@ -5,7 +5,6 @@
 #include "clock.h"
 #include "crash.h"
 #include "drives.h"
-#include "e1000.h"
 #include "fat.h"
 #include "file_date.h"
 #include "gdt.h"
@@ -15,6 +14,8 @@
 #include "layout.h"
 #include "login.h"
 #include "net.h"
+#include "network_drivers.h"
+#include "network_setup.h"
 #include "pages.h"
 #include "paging.h"
 #include "permissions.h"
@@ -74,6 +75,7 @@ static void run_installed() {
     }
     clean_drives_start();
     screen_size_start(&startup->volume);
+    network_setup_start(&startup->volume);
     system_update_started(startup);
     while (1) {
         login_run(drive);
@@ -169,8 +171,9 @@ void kernel_main(uint64_t boot_info_address) {
     fat_use_clock(file_date_now);
     processors_start();
     drives_init();
+    net_init(NULL);
+    network_drivers_start();
     usb_start();
-    net_init(e1000_find());
     keyboard_set_idle(idle);
     if (!keyboard_exists()) {
         print_str("\nNo keyboard was found. You can plug in one with USB now.\n");

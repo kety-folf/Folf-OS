@@ -3,8 +3,7 @@
 #include "picture.h"
 #include "window.h"
 
-// What is behind the windows, and the file that remembers it: settings.txt, in
-// the folder of each person.
+// What is behind the windows, and how settings.txt remembers it.
 
 enum PictureSize {
     SIZE_FILL, // no edges, but some of the picture may be cut off

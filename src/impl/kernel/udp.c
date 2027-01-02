@@ -9,9 +9,9 @@ static struct UdpPort* ports = NULL;
 static struct UdpPort one; // for the simple functions in net.h
 static bool is_one_open = false;
 
-static bool is_used(uint16_t number) {
+static bool is_used(uint16_t number, uint8_t families) {
     for (const struct UdpPort* port = ports; port != NULL; port = port->next) {
-        if (port->our_port == number) {
+        if (port->our_port == number && (port->families & families)) {
             return true;
         }
     }
@@ -25,10 +25,10 @@ void udp_init() {
 }
 
 bool udp_port_open(struct UdpPort* port) {
-    if (port->our_port != 0 && is_used(port->our_port)) {
+    if (port->our_port != 0 && is_used(port->our_port, port->families)) {
         return false;
     }
-    while (port->our_port == 0 || is_used(port->our_port)) {
+    while (port->our_port == 0 || is_used(port->our_port, NET_BOTH)) {
         port->our_port = 49152 + net_random() % 16384;
     }
     port->start = 0;
@@ -58,7 +58,7 @@ void udp_port_next(struct UdpPort* port) {
     }
 }
 
-enum NetResult udp_port_send(const struct UdpPort* port, uint32_t address, uint16_t their_port, const uint8_t* data, uint32_t length) {
+enum NetResult udp_port_send(const struct UdpPort* port, struct NetAddress address, uint16_t their_port, const uint8_t* data, uint32_t length) {
     uint8_t packet[UDP_HEADER_SIZE + UDP_MAX_DATA];
 
     if (length > UDP_MAX_DATA) {
@@ -73,12 +73,13 @@ enum NetResult udp_port_send(const struct UdpPort* port, uint32_t address, uint1
 }
 
 // The length and checksum are right already.
-void udp_packet(uint32_t from, uint32_t to, const uint8_t* packet, uint32_t length) {
+void udp_packet(struct NetAddress from, struct NetAddress to, const uint8_t* packet, uint32_t length) {
     uint16_t from_port = get16(packet);
 
     for (struct UdpPort* port = ports; port != NULL; port = port->next) {
-        if (port->our_port != get16(packet + 2) || (port->our_address != 0 && port->our_address != to)
-            || (port->their_port != 0 && port->their_port != from_port) || (port->their_address != 0 && port->their_address != from)) {
+        if (port->our_port != get16(packet + 2) || !(port->families & net_kind(to))
+            || (!net_is_none(port->our_address) && !net_is_same(port->our_address, to)) || (port->their_port != 0 && port->their_port != from_port)
+            || (!net_is_none(port->their_address) && !net_is_same(port->their_address, from))) {
             continue;
         }
 
@@ -98,8 +99,9 @@ void udp_packet(uint32_t from, uint32_t to, const uint8_t* packet, uint32_t leng
 
 // ---- One conversation at a time ----
 
-void udp_open(uint16_t our_port, uint32_t their_address, uint16_t their_port) {
+void udp_open(uint16_t our_port, struct NetAddress their_address, uint16_t their_port) {
     udp_close();
+    one.families = NET_BOTH;
     one.our_port = our_port;
     one.their_address = their_address;
     one.their_port = their_port;
@@ -117,7 +119,7 @@ void udp_close() {
     }
 }
 
-enum NetResult udp_send(uint32_t address, const uint8_t* data, uint32_t length) {
+enum NetResult udp_send(struct NetAddress address, const uint8_t* data, uint32_t length) {
     return udp_port_send(&one, address, one.their_port, data, length);
 }
 

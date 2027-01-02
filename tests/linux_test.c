@@ -894,6 +894,7 @@ static int64_t real6(long number, uint64_t a, uint64_t b, uint64_t c, uint64_t d
 }
 
 static int flow_kind; // what the pair is: 0 local, 1 a connection, 2 packets
+static bool flow_ip6; // and what addresses it uses
 
 // Two sockets that are connected to each other, on both systems
 static void make_pairs(int32_t ours[2], int32_t theirs[2]) {
@@ -902,27 +903,34 @@ static void make_pairs(int32_t ours[2], int32_t theirs[2]) {
         return;
     }
     int type = flow_kind == 1 ? SOCK_STREAM : SOCK_DGRAM;
-    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) }, b = a;
+    int family = flow_ip6 ? AF_INET6 : AF_INET;
+    socklen_t size = flow_ip6 ? 28 : 16;
+    struct sockaddr_in6 a = { 0 };
+    if (flow_ip6) a = (struct sockaddr_in6) { .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT };
+    else *(struct sockaddr_in*) &a = (struct sockaddr_in) { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    struct sockaddr_in6 b = a;
     socklen_t size_a = sizeof(a), size_b = sizeof(b);
-    int server = OURS(41, 2, type, 0), real_server = real(41, 2, type, 0, 0);
-    same(__LINE__, OURS(49, server, ADDRESS(&a), 16), real(49, real_server, ADDRESS(&b), 16, 0));
+    int server = OURS(41, family, type, 0), real_server = real(41, family, type, 0, 0);
+    same(__LINE__, OURS(49, server, ADDRESS(&a), size), real(49, real_server, ADDRESS(&b), size, 0));
     same(__LINE__, OURS(51, server, ADDRESS(&a), ADDRESS(&size_a)), real(51, real_server, ADDRESS(&b), ADDRESS(&size_b), 0));
-    CHECK(size_a == 16 && size_b == 16 && a.sin_port != 0 && a.sin_addr.s_addr == b.sin_addr.s_addr && a.sin_family == AF_INET);
+    CHECK(size_a == size && size_b == size && a.sin6_port != 0 && a.sin6_family == family);
+    b.sin6_port = a.sin6_port; CHECK(memcmp(&a, &b, size) == 0);
+    real(51, real_server, ADDRESS(&b), ADDRESS(&size_b), 0);
     if (flow_kind == 1) same(__LINE__, OURS(50, server, 5), real(50, real_server, 5, 0, 0));
-    ours[0] = OURS(41, 2, type, 0);
-    theirs[0] = real(41, 2, type, 0, 0);
-    same(__LINE__, OURS(42, ours[0], ADDRESS(&a), 16), real(42, theirs[0], ADDRESS(&b), 16, 0));
+    ours[0] = OURS(41, family, type, 0);
+    theirs[0] = real(41, family, type, 0, 0);
+    same(__LINE__, OURS(42, ours[0], ADDRESS(&a), size), real(42, theirs[0], ADDRESS(&b), size, 0));
     settle();
     if (flow_kind == 1) {
         ours[1] = OURS(288, server, ADDRESS(&a), ADDRESS(&size_a), 04000);
         theirs[1] = real(288, real_server, ADDRESS(&b), ADDRESS(&size_b), 04000);
-        CHECK(ours[1] >= 0 && theirs[1] >= 0 && size_a == 16 && a.sin_port != 0);
+        CHECK(ours[1] >= 0 && theirs[1] >= 0 && size_a == size && a.sin6_port != 0);
         same(__LINE__, OURS(3, server), real(3, real_server, 0, 0, 0));
     } else {
         ours[1] = server;
         theirs[1] = real_server;
         OURS(51, ours[0], ADDRESS(&a), ADDRESS(&size_a)); real(51, theirs[0], ADDRESS(&b), ADDRESS(&size_b), 0);
-        same(__LINE__, OURS(42, server, ADDRESS(&a), 16), real(42, real_server, ADDRESS(&b), 16, 0));
+        same(__LINE__, OURS(42, server, ADDRESS(&a), size), real(42, real_server, ADDRESS(&b), size, 0));
     }
     int yes = 1;
     for (int i = 0; i < 2 && flow_kind == 1; i++) real6(54, theirs[i], 6, 1, ADDRESS(&yes), 4, 0); // don't hold small parts back
@@ -958,6 +966,7 @@ static void test_sockets() {
         srand(round);
         new_disk();
         flow_kind = round % 3;
+        flow_ip6 = round / 3 % 2;
         snprintf(step, sizeof(step), "making sockets, kind %d, round %d", flow_kind, round);
         make_pairs(ours, theirs);
         for (int i = 0; i < 60; i++) {
@@ -1038,6 +1047,79 @@ static void test_sockets() {
     same(__LINE__, result, real6(call, theirs, values[1], values[2], values[3], values[4], values[5])); \
 } while (0)
 
+// Sockets for IPv6 also do IPv4, unless a program doesn't want that.
+static void test_both_families() {
+    struct sockaddr_in6 any = { .sin6_family = AF_INET6 }, them[2], loop = { .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT };
+    struct sockaddr_in old = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    new_disk();
+    snprintf(step, sizeof(step), "both families");
+    for (int is_only = 0; is_only < 2; is_only++) {
+        for (int type = 1; type < 3; type++) {
+            int32_t server[2] = { OURS(41, 10, type, 0), real(41, 10, type, 0, 0) }, client[2], value[2] = { 7, 7 };
+            socklen_t size[2] = { 4, 4 };
+            same(__LINE__, OURS(54, server[0], 41, 26, ADDRESS(&is_only), 4), real6(54, server[1], 41, 26, ADDRESS(&is_only), 4, 0));
+            same(__LINE__, OURS(55, server[0], 41, 26, ADDRESS(&value[0]), ADDRESS(&size[0])), real6(55, server[1], 41, 26, ADDRESS(&value[1]), ADDRESS(&size[1]), 0));
+            CHECK(value[0] == is_only && value[1] == is_only);
+            same(__LINE__, OURS(55, server[0], 1, 39, ADDRESS(&value[0]), ADDRESS(&size[0])), real6(55, server[1], 1, 39, ADDRESS(&value[1]), ADDRESS(&size[1]), 0));
+            CHECK(value[0] == 10 && value[1] == 10);
+            same(__LINE__, OURS(49, server[0], ADDRESS(&any), 16), real(49, server[1], ADDRESS(&any), 16, 0)); // too short
+            same(__LINE__, OURS(49, server[0], ADDRESS(&any), 28), real(49, server[1], ADDRESS(&any), 28, 0));
+            same(__LINE__, OURS(54, server[0], 41, 26, ADDRESS(&is_only), 4), real6(54, server[1], 41, 26, ADDRESS(&is_only), 4, 0)); // too late
+            uint16_t ports[2];
+            for (int i = 0; i < 2; i++) {
+                size[i] = 28;
+                CHECK((i ? real(51, server[1], ADDRESS(&them[1]), ADDRESS(&size[1]), 0) : OURS(51, server[0], ADDRESS(&them[0]), ADDRESS(&size[0]))) == 0 && size[i] == 28);
+                ports[i] = them[i].sin6_port;
+            }
+            if (type == 1) same(__LINE__, OURS(50, server[0], 5), real(50, server[1], 5, 0, 0));
+            // the port for IPv4 is only free if the other one doesn't use it
+            client[0] = OURS(41, 2, type, 0); client[1] = real(41, 2, type, 0, 0);
+            struct sockaddr_in same_port = { .sin_family = AF_INET, .sin_port = ports[0] }, real_port = { .sin_family = AF_INET, .sin_port = ports[1] };
+            same(__LINE__, OURS(49, client[0], ADDRESS(&same_port), 16), real(49, client[1], ADDRESS(&real_port), 16, 0));
+            OURS(3, client[0]); real(3, client[1], 0, 0, 0);
+
+            client[0] = OURS(41, 2, type, 0); client[1] = real(41, 2, type, 0, 0);
+            struct sockaddr_in real_old = old;
+            old.sin_port = ports[0]; real_old.sin_port = ports[1];
+            loop.sin6_port = ports[0];
+            CHECK(OURS(42, client[0], ADDRESS(&loop), 28) == -97); // not for this kind (Linux says so for some)
+            int64_t result = OURS(42, client[0], ADDRESS(&old), 16);
+            same(__LINE__, result, real(42, client[1], ADDRESS(&real_old), 16, 0));
+            CHECK(type == 2 || result == (is_only ? -111 : 0));
+            if (is_only == 0) {
+                char text[10];
+                same(__LINE__, OURS(44, client[0], ADDRESS("fox"), 3, 0, 0, 0), real6(44, client[1], ADDRESS("fox"), 3, 0, 0, 0));
+                settle();
+                for (int i = 0; i < 2; i++) {
+                    size[i] = 28;
+                    if (type == 1) value[i] = i ? real(288, server[1], ADDRESS(&them[1]), ADDRESS(&size[1]), 0) : OURS(288, server[0], ADDRESS(&them[0]), ADDRESS(&size[0]), 0);
+                    else CHECK((i ? real6(45, server[1], ADDRESS(text), 10, 0, ADDRESS(&them[1]), ADDRESS(&size[1])) : OURS(45, server[0], ADDRESS(text), 10, 0, ADDRESS(&them[0]), ADDRESS(&size[0]))) == 3);
+                    CHECK(size[i] == 28 && them[i].sin6_port != 0);
+                }
+                them[0].sin6_port = them[1].sin6_port;
+                CHECK(memcmp(&them[0], &them[1], 28) == 0 && IN6_IS_ADDR_V4MAPPED(&them[0].sin6_addr));
+                if (type == 1) { OURS(3, value[0]); real(3, value[1], 0, 0, 0); }
+            }
+            OURS(3, client[0]); real(3, client[1], 0, 0, 0);
+            // no address is this computer, and only-IPv6 can't reach the others
+            client[0] = OURS(41, 10, type, 0); client[1] = real(41, 10, type, 0, 0);
+            OURS(54, client[0], 41, 26, ADDRESS(&is_only), 4); real6(54, client[1], 41, 26, ADDRESS(&is_only), 4, 0);
+            struct sockaddr_in6 mapped = { .sin6_family = AF_INET6, .sin6_port = ports[0], .sin6_addr = { { { [10] = 255, 255, 127, 0, 0, 1 } } } };
+            if (is_only) CHECK(OURS(42, client[0], ADDRESS(&mapped), 28) < 0);
+            any.sin6_port = ports[0]; struct sockaddr_in6 real_any = any; real_any.sin6_port = ports[1];
+            same(__LINE__, OURS(42, client[0], ADDRESS(&any), 28), real(42, client[1], ADDRESS(&real_any), 28, 0));
+            any.sin6_port = 0;
+            for (int i = 0; i < 2; i++) { size[i] = 28; if (i) real(52, client[1], ADDRESS(&them[1]), ADDRESS(&size[1]), 0); else OURS(52, client[0], ADDRESS(&them[0]), ADDRESS(&size[0])); }
+            CHECK(memcmp(&them[0].sin6_addr, &them[1].sin6_addr, 16) == 0 && IN6_IS_ADDR_LOOPBACK(&them[0].sin6_addr));
+            OURS(3, client[0]); real(3, client[1], 0, 0, 0);
+            OURS(3, server[0]); real(3, server[1], 0, 0, 0);
+        }
+    }
+    linux_close_all(task.linux_program);
+    for (int i = 0; i < 200; i++) { now += 1000; net_poll(); }
+    end_program();
+}
+
 static void test_socket_cases() {
     uint8_t data[2000] = { 0 };
     struct sockaddr_in internet = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK), .sin_port = htons(45671) };
@@ -1053,7 +1135,7 @@ static void test_socket_cases() {
         snprintf(step, sizeof(step), "kind %zu", i);
         same(__LINE__, OURS(41, kinds[i][0], kinds[i][1], kinds[i][2]), real(41, kinds[i][0], kinds[i][1], kinds[i][2], 0));
     }
-    CHECK(OURS(41, 16, 3, 0) == -97 && OURS(41, 10, 1, 0) == -97);
+    CHECK(OURS(41, 16, 3, 0) == -97);
 
     for (int kind = 0; kind < 3; kind++) {
         int type = kind == 2 ? SOCK_DGRAM : SOCK_STREAM;
@@ -1214,7 +1296,7 @@ static void test_socket_cases() {
     CHECK(OURS(0, a, ADDRESS(data), 100) == 22 && memcmp(data, "nameserver 10.123.0.1\n", 22) == 0 && OURS(0, a, ADDRESS(data), 100) == 0);
     CHECK(OURS(8, a, 0, 2) == 22 && OURS(8, a, 100, 0) == 100 && OURS(0, a, ADDRESS(data), 100) == 0 && OURS(1, a, ADDRESS(data), 1) == -9);
     struct stat info;
-    CHECK(OURS(4, ADDRESS("/etc/hosts"), ADDRESS(&info)) == 0 && info.st_size == 20 && S_ISREG(info.st_mode) && OURS(2, ADDRESS("/etc/hosts"), 1) == -2);
+    CHECK(OURS(4, ADDRESS("/etc/hosts"), ADDRESS(&info)) == 0 && info.st_size == 34 && S_ISREG(info.st_mode) && OURS(2, ADDRESS("/etc/hosts"), 1) == -2);
     net_settings.name_server = 0;
 
     // no memory leaks with a closed listener that still has visitors
@@ -1845,6 +1927,7 @@ int main() {
     test_pipes();
     test_sockets();
     test_socket_cases();
+    test_both_families();
     test_lists();
     test_list_cases();
     test_events();

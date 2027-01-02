@@ -457,7 +457,7 @@ static void command_drives(char* unused1, char* unused2) {
 }
 
 static void command_usb(char* unused1, char* unused2) {
-    static const char* const kinds[] = { "keyboard", "mouse", "drive", "hub" };
+    static const char* const kinds[] = { "keyboard", "mouse", "drive", "hub", "network" };
     static const char* const speeds[] = { "", "12 Mbit/s", "1.5 Mbit/s", "480 Mbit/s", "5 Gbit/s", "10 Gbit/s" };
     const struct UsbDevice* device;
     int position = 0;
@@ -636,7 +636,7 @@ static const struct Command commands[] = {
     { "deluser", "<name>", "delete an account (admin only)", 1, command_deluser, false },
     { "drives", "", "list drives", 0, command_drives, false },
     { "usb", "", "list what is plugged in with USB", 0, command_usb, false },
-    { "net", "", "show network settings", 0, command_net, true },
+    { "net", "[auto|manual]", "show or change the network settings", 0, command_net, true },
     { "ping", "<address>", "check a computer answers, like github.com", 1, command_ping, true },
     { "get", "<url> [file]", "download a file from the web", 1, command_get, true },
     { "pkg", "<what> [name]", "get more programs (type pkg to see how)", 0, command_pkg, true },

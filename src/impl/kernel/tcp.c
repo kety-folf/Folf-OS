@@ -19,8 +19,9 @@ static struct ConnectionInfo get_info() {
     return info;
 }
 
-enum NetResult tcp_connect(uint32_t address, uint16_t port) {
+enum NetResult tcp_connect(struct NetAddress address, uint16_t port, uint32_t limit) {
     struct ConnectionInfo info;
+    uint64_t start = timer_ms();
 
     tcp_close(); // in case the last one was forgotten
     connection = connection_start(address, port, 0);
@@ -36,6 +37,9 @@ enum NetResult tcp_connect(uint32_t address, uint16_t port) {
         }
         if (net_is_stopped()) {
             return NET_STOPPED;
+        }
+        if (limit != 0 && timer_ms() - start >= limit) {
+            return NET_TIMEOUT;
         }
         timer_rest();
     }

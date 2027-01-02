@@ -1,4 +1,5 @@
 #include "linux_calls.h"
+#include "bytes.h"
 #include "net.h"
 #include "sockets.h"
 #include "streams.h"
@@ -10,12 +11,13 @@
 
 // Sockets, as Linux programs know them. What they do is in sockets.c.
 //
-// There is no IPv6, and programs can't send open files to each other. Programs that could
-// use those normally try without them.
+// Programs can't send open files to each other. Programs that could use that normally try
+// without it.
 
 #define FAMILY_NONE 0
 #define FAMILY_LOCAL 1
 #define FAMILY_INTERNET 2
+#define FAMILY_IP6 10
 
 #define TYPE_MASK 0xF // the rest are flags, the same as for files
 #define TYPE_CONNECTION 1
@@ -45,6 +47,16 @@ struct InternetAddress {
     uint8_t unused[8];
 };
 
+struct Ip6Address {
+    uint16_t family;
+    uint8_t port[2];
+    uint32_t flow;
+    uint8_t address[16];
+    uint32_t card; // for addresses that only work in one network
+};
+
+#define CARD_NUMBER 2 // the first one is for this computer itself
+
 struct ListItem {
     uint64_t address;
     uint64_t size;
@@ -64,6 +76,10 @@ struct MessageOfMany {
     struct Message message;
     uint32_t done;
 };
+
+static int get_family(const struct Socket* socket) {
+    return socket_kind(socket) == SOCKET_LOCAL ? FAMILY_LOCAL : socket_families(socket) == NET_IP4 ? FAMILY_INTERNET : FAMILY_IP6;
+}
 
 // Returns what is wrong, or 0.
 static int64_t get_socket(uint64_t number, struct Socket** socket) {
@@ -105,7 +121,7 @@ bool linux_find_socket_name(const char* text, struct SocketAddress* address) {
     return true;
 }
 
-static int64_t read_address(uint64_t from, uint64_t size, enum SocketKind kind, struct SocketAddress* address) {
+static int64_t read_address(uint64_t from, uint64_t size, const struct Socket* socket, struct SocketAddress* address) {
     uint8_t data[MAX_ADDRESS + 1] = { 0 }; // text in it always ends
     uint16_t family;
 
@@ -118,7 +134,7 @@ static int64_t read_address(uint64_t from, uint64_t size, enum SocketKind kind, 
     memcpy(data, (const void*) from, size);
     memcpy(&family, data, sizeof(family));
 
-    if (kind == SOCKET_LOCAL) {
+    if (socket_kind(socket) == SOCKET_LOCAL) {
         const char* name = (const char*) data + LOCAL_START;
 
         size -= LOCAL_START;
@@ -133,37 +149,46 @@ static int64_t read_address(uint64_t from, uint64_t size, enum SocketKind kind, 
         return 0;
     }
 
-    const struct InternetAddress* internet = (const struct InternetAddress*) data;
-    if (family != FAMILY_INTERNET) {
+    if (family != get_family(socket)) {
         return LINUX_WRONG_FAMILY;
     }
-    if (size < sizeof(*internet)) {
+    if (size < (family == FAMILY_IP6 ? offsetof(struct Ip6Address, card) : sizeof(struct InternetAddress))) {
         return LINUX_BAD_VALUE;
     }
-    *address = (struct SocketAddress) { .port = internet->port[0] << 8 | internet->port[1] };
-    for (int i = 0; i < 4; i++) {
-        address->address = address->address << 8 | internet->address[i];
+    // the port is at the same place in both
+    *address = (struct SocketAddress) { .port = data[2] << 8 | data[3] };
+    if (family == FAMILY_IP6) {
+        memcpy(address->address.bytes, data + offsetof(struct Ip6Address, address), sizeof(address->address.bytes));
+        if (net_is_v4(address->address) && net_v4_number(address->address) == 0) {
+            address->address = net_v4(0);
+        }
+    } else {
+        address->address = net_v4(get32(data + offsetof(struct InternetAddress, address)));
     }
     return 0;
 }
 
 // Give as much of an address as fits. Returns its whole size, or a problem.
-static int64_t write_address(uint64_t to, uint32_t room, enum SocketKind kind, const struct SocketAddress* address) {
+static int64_t write_address(uint64_t to, uint32_t room, const struct Socket* socket, const struct SocketAddress* address) {
     uint8_t data[MAX_ADDRESS] = { 0 };
-    uint16_t family = kind == SOCKET_LOCAL ? FAMILY_LOCAL : FAMILY_INTERNET;
+    uint16_t family = get_family(socket);
     uint32_t size;
 
-    if (kind == SOCKET_LOCAL) {
+    if (family == FAMILY_LOCAL) {
         size = LOCAL_START + address->name_length + (address->name_length > 0 && address->name[0] != '\0' ? 1 : 0);
         memcpy(data + LOCAL_START, address->name, address->name_length);
     } else {
-        struct InternetAddress internet = { .port = { address->port >> 8, address->port & 0xFF } };
+        set16(data + 2, address->port);
+        if (family == FAMILY_IP6) {
+            uint32_t card = net_is_link_local(address->address) ? CARD_NUMBER : 0;
 
-        for (int i = 0; i < 4; i++) {
-            internet.address[i] = address->address >> (24 - 8 * i);
+            size = sizeof(struct Ip6Address);
+            memcpy(data + offsetof(struct Ip6Address, address), address->address.bytes, sizeof(address->address.bytes));
+            memcpy(data + offsetof(struct Ip6Address, card), &card, sizeof(card));
+        } else {
+            size = sizeof(struct InternetAddress);
+            set32(data + offsetof(struct InternetAddress, address), net_v4_number(address->address));
         }
-        size = sizeof(internet);
-        memcpy(data, &internet, size);
     }
     memcpy(data, &family, sizeof(family));
 
@@ -177,7 +202,7 @@ static int64_t write_address(uint64_t to, uint32_t room, enum SocketKind kind, c
 
 // The same, but how much fits is in the program's memory, and is replaced. Without an
 // address there, this does nothing.
-static int64_t give_address(uint64_t to, uint64_t size_address, enum SocketKind kind, const struct SocketAddress* address) {
+static int64_t give_address(uint64_t to, uint64_t size_address, const struct Socket* socket, const struct SocketAddress* address) {
     int32_t size;
 
     if (to == 0) {
@@ -191,7 +216,7 @@ static int64_t give_address(uint64_t to, uint64_t size_address, enum SocketKind 
         return LINUX_BAD_VALUE;
     }
 
-    int64_t result = address == NULL ? 0 : write_address(to, size, kind, address);
+    int64_t result = address == NULL ? 0 : write_address(to, size, socket, address);
     if (result < 0) {
         return result;
     }
@@ -203,7 +228,7 @@ static int64_t give_address(uint64_t to, uint64_t size_address, enum SocketKind 
 // ---- Making and connecting ----
 
 static int64_t get_kind(int family, int type, int protocol, enum SocketKind* kind) {
-    if (family != FAMILY_LOCAL && family != FAMILY_INTERNET) {
+    if (family != FAMILY_LOCAL && family != FAMILY_INTERNET && family != FAMILY_IP6) {
         return LINUX_NO_FAMILY;
     }
     if (type & ~(TYPE_MASK | FLAG_DONT_WAIT | FLAG_CLOSE_ON_START)) {
@@ -211,7 +236,7 @@ static int64_t get_kind(int family, int type, int protocol, enum SocketKind* kin
     }
 
     type &= TYPE_MASK;
-    if (family == FAMILY_INTERNET && type == TYPE_RAW) {
+    if (family != FAMILY_LOCAL && type == TYPE_RAW) {
         return LINUX_NOT_PERMITTED;
     }
     if (type != TYPE_CONNECTION && (type != TYPE_PACKETS || family == FAMILY_LOCAL)) {
@@ -232,7 +257,11 @@ int64_t linux_make_socket(int family, int type, int protocol) {
         return problem;
     }
     struct Socket* socket = socket_make(kind);
-    return socket == NULL ? LINUX_NO_MEMORY : linux_add_socket(socket, FLAG_BOTH | (type & ~TYPE_MASK));
+    if (socket == NULL) {
+        return LINUX_NO_MEMORY;
+    }
+    socket_set_families(socket, family == FAMILY_IP6 ? NET_BOTH : NET_IP4);
+    return linux_add_socket(socket, FLAG_BOTH | (type & ~TYPE_MASK));
 }
 
 int64_t linux_make_socket_pair(int family, int type, int protocol, uint64_t address) {
@@ -276,7 +305,7 @@ int64_t linux_name_socket(uint64_t number, uint64_t address, uint64_t size) {
     int64_t problem = get_socket(number, &socket);
 
     if (problem == 0) {
-        problem = read_address(address, size, socket_kind(socket), &name);
+        problem = read_address(address, size, socket, &name);
     }
     return problem != 0 ? problem : translate_order(socket_name(socket, &name));
 }
@@ -305,7 +334,7 @@ int64_t linux_accept(uint64_t number, uint64_t address, uint64_t size_address, i
     }
 
     socket_get_address(visitor, true, &theirs);
-    result = give_address(address, size_address, socket_kind(visitor), &theirs);
+    result = give_address(address, size_address, visitor, &theirs);
     if (result != 0) {
         socket_close(visitor);
         return result;
@@ -330,7 +359,7 @@ int64_t linux_connect(uint64_t number, uint64_t address, uint64_t size) {
         }
     }
 
-    result = read_address(address, size, socket_kind(socket), &to);
+    result = read_address(address, size, socket, &to);
     if (result != 0) {
         return result;
     }
@@ -362,7 +391,7 @@ int64_t linux_get_socket_address(uint64_t number, uint64_t address, uint64_t siz
     if (!socket_get_address(socket, is_theirs, &found)) {
         return LINUX_NOT_CONNECTED;
     }
-    return address == 0 ? LINUX_BAD_ADDRESS : give_address(address, size_address, socket_kind(socket), &found);
+    return address == 0 ? LINUX_BAD_ADDRESS : give_address(address, size_address, socket, &found);
 }
 
 // ---- Sending and receiving ----
@@ -392,7 +421,7 @@ int64_t linux_send(uint64_t number, uint64_t data, uint64_t size, int flags, uin
     }
     bool has_address = address != 0 && socket_kind(socket) == SOCKET_PACKETS;
     if (has_address) {
-        problem = read_address(address, address_size, socket_kind(socket), &to);
+        problem = read_address(address, address_size, socket, &to);
         if (problem != 0) {
             return problem;
         }
@@ -438,7 +467,7 @@ int64_t linux_receive(uint64_t number, uint64_t data, uint64_t size, int flags, 
     result = receive(number, socket, (uint8_t*) data, size, &from, flags, &is_cut);
     if (result >= 0) {
         // only for packets, others know who it is
-        int64_t problem = give_address(address, size_address, socket_kind(socket), socket_kind(socket) == SOCKET_PACKETS ? &from : NULL);
+        int64_t problem = give_address(address, size_address, socket, socket_kind(socket) == SOCKET_PACKETS ? &from : NULL);
         return problem != 0 ? problem : result;
     }
     return result;
@@ -515,7 +544,7 @@ static int64_t send_packet(uint64_t number, struct Socket* socket, const struct 
         size += item.size;
     }
     if (message->address != 0) {
-        int64_t problem = read_address(message->address, message->address_size, socket_kind(socket), &to);
+        int64_t problem = read_address(message->address, message->address_size, socket, &to);
         if (problem != 0) {
             return problem;
         }
@@ -635,7 +664,7 @@ int64_t linux_receive_message(uint64_t number, uint64_t address, int flags) {
         return result;
     }
 
-    int64_t size = is_packet && message.address != 0 ? write_address(message.address, message.address_size, SOCKET_PACKETS, &from) : 0;
+    int64_t size = is_packet && message.address != 0 ? write_address(message.address, message.address_size, socket, &from) : 0;
     if (size < 0) {
         return size;
     }
@@ -651,6 +680,7 @@ int64_t linux_receive_message(uint64_t number, uint64_t address, int flags) {
 #define LEVEL_INTERNET 0
 #define LEVEL_SOCKET 1
 #define LEVEL_CONNECTION 6
+#define LEVEL_IP6 41
 
 #define SETTING_TYPE 3
 #define SETTING_PROBLEM 4
@@ -662,6 +692,8 @@ int64_t linux_receive_message(uint64_t number, uint64_t address, int flags) {
 #define SETTING_PROTOCOL 38
 #define SETTING_FAMILY 39
 #define SETTING_MAX_SEGMENT 2
+#define SETTING_ONLY_IP6 26
+#define SETTING_IMPORTANCE 67 // also harmless
 
 #define ROOM 65536
 #define MAX_SEGMENT 1460
@@ -677,7 +709,13 @@ static bool is_harmless(int level, int setting) {
     static const uint64_t sockets = 1 << 1 | 1 << 2 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 12 | 1 << 13 | 1 << 15 | 1 << 18;
     static const uint64_t internet = 1 << 1 | 1 << 2 | 1 << 10 | 1 << 11;
     static const uint64_t connections = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 9 | 1 << 10 | 1 << 12 | 1 << 18;
-    uint64_t known = level == LEVEL_SOCKET ? sockets : level == LEVEL_INTERNET ? internet : level == LEVEL_CONNECTION ? connections : 0;
+    static const uint64_t ip6 = 1 << 16 | 1 << 23 | 1 << 25;
+    uint64_t known = level == LEVEL_SOCKET ? sockets : level == LEVEL_INTERNET ? internet : level == LEVEL_CONNECTION ? connections
+        : level == LEVEL_IP6 ? ip6 : 0;
+
+    if (level == LEVEL_IP6 && setting == SETTING_IMPORTANCE) {
+        return true;
+    }
 
     return setting >= 0 && setting < 64 && (known >> setting & 1);
 }
@@ -708,8 +746,21 @@ int64_t linux_set_socket(uint64_t number, int level, int setting, uint64_t addre
         socket_set_limits(socket, setting == SETTING_RECEIVE_TIME ? &limit : NULL, setting == SETTING_SEND_TIME ? &limit : NULL);
         return 0;
     }
-    if (!is_harmless(level, setting)) {
+    bool is_only_ip6 = level == LEVEL_IP6 && setting == SETTING_ONLY_IP6 && get_family(socket) == FAMILY_IP6;
+    if (!is_only_ip6 && !is_harmless(level, setting)) {
         return LINUX_NO_SUCH_SETTING;
+    }
+    if (is_only_ip6 && size >= sizeof(int32_t) && user_memory_check(address, sizeof(int32_t), false)) {
+        struct SocketAddress ours;
+        int32_t value;
+
+        // too late once it has a port
+        if (!socket_get_address(socket, false, &ours) || ours.port != 0) {
+            return LINUX_BAD_VALUE;
+        }
+        memcpy(&value, (const void*) address, sizeof(value));
+        socket_set_families(socket, value != 0 ? NET_IP6 : NET_BOTH);
+        return 0;
     }
     return size < sizeof(int32_t) ? LINUX_BAD_VALUE : !user_memory_check(address, sizeof(int32_t), false) ? LINUX_BAD_ADDRESS : 0;
 }
@@ -726,11 +777,15 @@ static int64_t get_setting(struct Socket* socket, int level, int setting, int32_
             case SETTING_RECEIVE_ROOM: *value = ROOM; return 0;
             case SETTING_IS_LISTENING: *value = socket_is_listening(socket); return 0;
             case SETTING_PROTOCOL: *value = kind == SOCKET_LOCAL ? 0 : kind == SOCKET_PACKETS ? PROTOCOL_UDP : PROTOCOL_TCP; return 0;
-            case SETTING_FAMILY: *value = kind == SOCKET_LOCAL ? FAMILY_LOCAL : FAMILY_INTERNET; return 0;
+            case SETTING_FAMILY: *value = get_family(socket); return 0;
         }
     }
     if (level == LEVEL_CONNECTION && setting == SETTING_MAX_SEGMENT) {
         *value = MAX_SEGMENT;
+        return 0;
+    }
+    if (level == LEVEL_IP6 && setting == SETTING_ONLY_IP6 && get_family(socket) == FAMILY_IP6) {
+        *value = socket_families(socket) == NET_IP6;
         return 0;
     }
     return is_harmless(level, setting) ? 0 : LINUX_NO_SUCH_SETTING;

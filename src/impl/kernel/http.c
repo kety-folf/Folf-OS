@@ -60,6 +60,7 @@ static bool is_host_character(char character) {
 const char* http_read_url(const char* text, struct HttpUrl* url) {
     size_t length = 0;
 
+    url->host[0] = '\0';
     url->is_secure = starts_with(text, "https://");
     if (url->is_secure) {
         text += 8;
@@ -67,7 +68,22 @@ const char* http_read_url(const char* text, struct HttpUrl* url) {
         text += 7;
     }
 
-    while (is_host_character(*text)) {
+    if (*text == '[') {
+        // like [2001:db8::1]
+        struct NetAddress address;
+
+        do {
+            if (length == NET_ADDRESS_TEXT_SIZE || *text == '\0') {
+                return "not a web address";
+            }
+            url->host[length++] = *text;
+        } while (*text++ != ']');
+        url->host[length] = '\0';
+        if (!net_read_address(url->host, &address)) {
+            return "not a web address";
+        }
+    }
+    while (url->host[0] != '[' && is_host_character(*text)) {
         if (length == HTTP_HOST_SIZE - 1) {
             return "the address is too long";
         }
@@ -117,23 +133,31 @@ const char* http_read_url(const char* text, struct HttpUrl* url) {
 
 // ---- Connecting ----
 
-static enum NetResult connect(const struct HttpUrl* url) {
-    uint32_t address;
-
-    is_secure = url->is_secure;
-    enum NetResult result = net_find_address(url->host, &address);
-    if (result != NET_OK) {
-        return result;
-    }
-    return is_secure ? tls_connect(address, url->port, url->host) : tcp_connect(address, url->port);
-}
-
 static void close() {
     if (is_secure) {
         tls_close();
     } else {
         tcp_close();
     }
+}
+
+static enum NetResult connect(const struct HttpUrl* url) {
+    struct NetAddress addresses[NET_MOST_ADDRESSES];
+    int count;
+
+    is_secure = url->is_secure;
+    enum NetResult result = net_find_addresses(url->host, addresses, &count);
+    for (int i = 0; result == NET_OK && i < count; i++) {
+        bool is_last = i == count - 1;
+        uint32_t limit = is_last ? 0 : NET_HURRY;
+        enum NetResult problem = is_secure ? tls_connect(addresses[i], url->port, limit, url->host) : tcp_connect(addresses[i], url->port, limit);
+
+        if (problem == NET_OK || is_last || !net_should_try_next(addresses[i], problem)) {
+            return problem;
+        }
+        close();
+    }
+    return result;
 }
 
 // ---- Sending ----

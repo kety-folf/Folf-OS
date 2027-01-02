@@ -65,7 +65,7 @@ int64_t computer_call_details(uint64_t address, uint64_t size) {
     if (card != NULL) {
         copy_text(details.network_card, card->name, sizeof(details.network_card));
         memcpy(details.network_number, card->mac, sizeof(card->mac));
-        details.has_cable = card->has_link();
+        details.has_cable = card->has_link(card);
         details.address = net_settings.address;
     }
     add_disks(&details);

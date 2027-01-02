@@ -1,9 +1,8 @@
 #include "background.h"
-#include "folder.h"
 #include "room.h"
+#include "settings_file.h"
 
 #define NORMAL_COLOR 0x1F6F78 // also in src/impl/kernel/background.c
-#define FILE_SIZE 1024
 
 static const char* const size_names[NUM_SIZES] = { "fill", "fit", "center" };
 
@@ -28,32 +27,6 @@ bool read_color(const char* text, uint32_t* color) {
 }
 
 // ---- The file ----
-
-static bool get_settings_path(char path[PATH_SIZE]) {
-    return full_path(NULL, path) && folder_go(path, "settings.txt");
-}
-
-// Each line is a name, a space and a value.
-static void use_line(struct Background* background, char* line) {
-    char* value = line;
-
-    while (*value != '\0' && *value != ' ') {
-        value++;
-    }
-    if (*value == '\0') {
-        return;
-    }
-    *value++ = '\0';
-    if (strcmp(line, "color") == 0) {
-        read_color(value, &background->color);
-    } else if (strcmp(line, "picture") == 0 && strlen(value) < PATH_SIZE) {
-        memcpy(background->picture, value, strlen(value) + 1);
-    } else if (strcmp(line, "size") == 0) {
-        for (int i = 0; i < NUM_SIZES; i++) {
-            background->size = strcmp(value, size_names[i]) == 0 ? (enum PictureSize) i : background->size;
-        }
-    }
-}
 
 // A disk can get another name later. So for files on the same drive as the
 // settings, leave the name out. Returns where the rest starts.
@@ -83,64 +56,41 @@ static void add_drive(char picture[PATH_SIZE], const char* settings_path) {
 }
 
 void background_load(struct Background* background) {
-    char path[PATH_SIZE];
-    char text[FILE_SIZE];
+    struct SettingsFile file;
+    char value[PATH_SIZE];
 
     memset(background, 0, sizeof(*background));
     background->color = NORMAL_COLOR;
-    int file = get_settings_path(path) ? file_open(path) : -1;
-    if (file < 0) {
+    if (!settings_open(&file)) {
         return;
     }
-    int64_t size = file_read(file, text, sizeof(text) - 1);
-    file_close(file);
-
-    char* line = text;
-    for (int64_t i = 0; i < size; i++) {
-        if (text[i] == '\n' || text[i] == '\r') {
-            text[i] = '\0';
-            use_line(background, line);
-            line = text + i + 1;
+    if (settings_get(&file, "color", value, sizeof(value))) {
+        read_color(value, &background->color);
+    }
+    if (settings_get(&file, "size", value, sizeof(value))) {
+        for (int i = 0; i < NUM_SIZES; i++) {
+            background->size = strcmp(value, size_names[i]) == 0 ? (enum PictureSize) i : background->size;
         }
     }
-    add_drive(background->picture, path);
-}
-
-static size_t add(char* text, size_t length, const char* more) {
-    memcpy(text + length, more, strlen(more));
-    return length + strlen(more);
+    if (settings_get(&file, "picture", background->picture, sizeof(background->picture))) {
+        add_drive(background->picture, file.path);
+    }
 }
 
 bool background_save(const struct Background* background) {
-    char path[PATH_SIZE];
-    char text[FILE_SIZE];
+    struct SettingsFile file;
     char digits[7] = { 0 };
-    size_t length = 0;
 
-    if (!get_settings_path(path)) {
+    if (!settings_open(&file)) {
         return false;
     }
     for (int i = 0; i < 6; i++) {
         digits[i] = "0123456789ABCDEF"[background->color >> (20 - 4 * i) & 15];
     }
-    length = add(text, length, "color ");
-    length = add(text, length, digits);
-    length = add(text, length, "\nsize ");
-    length = add(text, length, size_names[background->size]);
-    length = add(text, length, "\n");
-    if (background->picture[0] != '\0') {
-        length = add(text, length, "picture ");
-        length = add(text, length, without_drive(background->picture, path));
-        length = add(text, length, "\n");
-    }
-
-    file_remove(path); // a new file can't have the name of an old one
-    int file = file_create(path);
-    if (file < 0) {
-        return false;
-    }
-    bool is_written = file_write(file, text, length) == (int64_t) length;
-    return file_close(file) >= 0 && is_written;
+    settings_set(&file, "color", digits);
+    settings_set(&file, "size", size_names[background->size]);
+    settings_set(&file, "picture", background->picture[0] != '\0' ? without_drive(background->picture, file.path) : NULL);
+    return settings_save(&file);
 }
 
 // ---- The picture ----

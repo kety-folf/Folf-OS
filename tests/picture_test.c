@@ -7,6 +7,7 @@
 char* strcpy(char* to, const char* from); // that was the one of the kernel
 
 #include "picture.h"
+#include "mouse_options.h"
 #include "room.h"
 #include "../programs/lib/picture.c"
 #include "../programs/lib/folder.c"
@@ -62,6 +63,9 @@ bool desktop_set_background(uint32_t color, const uint32_t* pixels, int width, i
     if (pixels) { CHECK(width == 200 && height == 100); memcpy(desktop, pixels, sizeof(desktop)); }
     return true;
 }
+
+static uint64_t mouse_now[3];
+int64_t system_call(uint64_t number, uint64_t a, uint64_t b, uint64_t c) { CHECK(number == 69); mouse_now[0] = a; mouse_now[1] = b; mouse_now[2] = c; return 0; }
 
 static const char* listing[2000]; static int num_listing;
 int64_t folder_next(const char* path, struct FolderItem* item) {
@@ -224,9 +228,24 @@ static void test_settings() {
     CHECK(background.color == 0xA1B2C3 && background.size == SIZE_FIT && !strcmp(background.picture, "hd1:/home/kety/my cat.png"));
     strcpy(background.picture, "hd0:/x.png"); CHECK(background_save(&background)); background_load(&background); CHECK(!strcmp(background.picture, "hd0:/x.png"));
     CHECK(background_apply_saved() == false && desktop_color == 0xA1B2C3 && !has_pixels); // no such picture
+
+    // the mouse is in the same file, and each leaves the lines of the other alone
+    struct MouseOptions mouse;
+    background = (struct Background) { .color = 0xA1B2C3, .picture = "hd1:/cat.png" };
+    CHECK(background_save(&background)); mouse_load(&mouse); CHECK(mouse.speed == 3 && !mouse.is_wheel_reversed && !mouse.is_left_handed);
+    mouse = (struct MouseOptions) { 5, true, true }; CHECK(mouse_save(&mouse)); background.color = 0; CHECK(background_save(&background));
+    file_data[file_size] = 0; CHECK(!strcmp((char*) file_data, "mouse_speed 5\nmouse_wheel other\nmouse_hand left\ncolor 000000\nsize fill\npicture /cat.png\n"));
+    memset(&mouse, 0, sizeof(mouse)); mouse_load(&mouse); CHECK(mouse.speed == 5 && mouse.is_wheel_reversed && mouse.is_left_handed);
+    CHECK(mouse_use(&mouse) && mouse_now[0] == 5 && mouse_now[1] == 1 && mouse_now[2] == 1);
+    mouse.is_left_handed = false; CHECK(mouse_save(&mouse)); mouse_load(&mouse); CHECK(!mouse.is_left_handed && mouse.is_wheel_reversed);
+    strcpy((char*) file_data, "mouse_speed 9\nmy own line\r\ncolor 123456"); file_size = strlen((char*) file_data); mouse_load(&mouse); CHECK(mouse.speed == 3);
+    background_load(&background); CHECK(background.color == 0x123456 && mouse_save(&mouse)); file_data[file_size] = 0;
+    CHECK(!strcmp((char*) file_data, "my own line\ncolor 123456\nmouse_speed 3\n"));
+
     for (int i = 0; i < 20000; i++) {
         file_size = rand() % 1200;
         for (size_t j = 0; j < file_size; j++) file_data[j] = "color size picture/\n\n \0fit0"[rand() % 28];
+        if (i % 9 == 0) { mouse_load(&mouse); CHECK(mouse.speed >= 1 && mouse.speed <= 5 && mouse_save(&mouse) && file_size <= 1024); }
         background_load(&background); CHECK(strlen(background.picture) < PATH_SIZE && background.size < NUM_SIZES);
     }
     uint32_t color; CHECK(read_color("00fFa9", &color) && color == 0x00FFA9 && !read_color("12345", &color) && !read_color("1234567", &color) && !read_color("12345g", &color));
